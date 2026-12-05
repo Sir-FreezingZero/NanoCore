@@ -161,6 +161,12 @@ pub struct Report {
     pub open_wires: u32,
     pub bad_tolerance: u32,
     pub bad_refs: u32,
+    /// vertices off their edge's curve ends, beyond tolerance
+    pub bad_vertices: u32,
+    /// pcurves missing or not matching the 3D curve within tolerance
+    pub bad_pcurves: u32,
+    /// face loops with the wrong orientation in (u,v)
+    pub bad_loops: u32,
     /// first problem found (code Ok when none)
     pub first: Option<Error>,
 }
@@ -168,7 +174,7 @@ impl Report {
     pub fn ok(&self) -> bool {
         self.first.is_none()
     }
-    fn note(&mut self, c: Code, ent: u32, info: f64) {
+    pub fn note(&mut self, c: Code, ent: u32, info: f64) {
         if self.first.is_none() {
             self.first = Some(Error::new(c, ent, info));
         }
@@ -422,15 +428,11 @@ impl Store {
 
     /// Unique sub-shapes of kind `k` (forward refs) in first-visit order.
     pub fn explore(&self, root: S, k: Kind) -> Vec<S> {
-        let mut seen = alloc::vec![0u64; self.count(k) / 64 + 1];
+        let mut seen = IdMap::new(64);
         let mut out = Vec::new();
         self.walk(root, &mut |s, _| {
-            if s.kind() == k {
-                let i = s.i();
-                if seen[i >> 6] & (1 << (i & 63)) == 0 {
-                    seen[i >> 6] |= 1 << (i & 63);
-                    out.push(s.fwd());
-                }
+            if s.kind() == k && seen.insert(s.idx(), 0) {
+                out.push(s.fwd());
             }
         });
         out
@@ -546,15 +548,15 @@ impl Store {
     fn check_shell(&self, sh: S, r: &mut Report) {
         // per edge: [forward uses, reverse uses]
         let edges = self.explore(sh, Kind::Edge);
-        let mut slot = alloc::vec![NONE; self.e.len()];
+        let mut slot = IdMap::new(edges.len());
         for (i, e) in edges.iter().enumerate() {
-            slot[e.i()] = i as u32;
+            slot.insert(e.idx(), i as u32);
         }
         let mut uses = alloc::vec![[0u32; 2]; edges.len()];
         self.walk(sh, &mut |s, path| {
             // count edge uses whose path goes through a wire (not edge->vertex visits)
             if s.kind() == Kind::Edge && path.last().map(|p| p.kind()) == Some(Kind::Wire) {
-                uses[slot[s.i()] as usize][s.rev() as usize] += 1;
+                uses[slot.get(s.idx()).unwrap() as usize][s.rev() as usize] += 1;
             }
         });
         for (i, e) in edges.iter().enumerate() {
@@ -713,6 +715,56 @@ impl Store {
             h.u(*b as u32);
         }
         h.0
+    }
+}
+
+/// Deterministic open-addressing map u32 -> u32 (no random state), sized to the data
+/// it holds rather than to the whole store.
+pub struct IdMap {
+    keys: Vec<u32>,
+    vals: Vec<u32>,
+    n: usize,
+}
+impl IdMap {
+    pub fn new(cap: usize) -> IdMap {
+        let c = (cap * 2).next_power_of_two().max(16);
+        IdMap { keys: alloc::vec![NONE; c], vals: alloc::vec![0; c], n: 0 }
+    }
+    #[inline]
+    fn slot(&self, k: u32) -> usize {
+        let m = self.keys.len() - 1;
+        let mut i = (k.wrapping_mul(0x9E37_79B1) as usize) & m;
+        while self.keys[i] != NONE && self.keys[i] != k {
+            i = (i + 1) & m;
+        }
+        i
+    }
+    pub fn get(&self, k: u32) -> Option<u32> {
+        let i = self.slot(k);
+        if self.keys[i] == k { Some(self.vals[i]) } else { None }
+    }
+    /// Insert if absent; returns true if newly inserted.
+    pub fn insert(&mut self, k: u32, v: u32) -> bool {
+        if 2 * (self.n + 1) > self.keys.len() {
+            let old_k = core::mem::take(&mut self.keys);
+            let old_v = core::mem::take(&mut self.vals);
+            self.keys = alloc::vec![NONE; old_k.len() * 2];
+            self.vals = alloc::vec![0; old_k.len() * 2];
+            self.n = 0;
+            for (a, b) in old_k.into_iter().zip(old_v) {
+                if a != NONE {
+                    self.insert(a, b);
+                }
+            }
+        }
+        let i = self.slot(k);
+        if self.keys[i] == k {
+            return false;
+        }
+        self.keys[i] = k;
+        self.vals[i] = v;
+        self.n += 1;
+        true
     }
 }
 

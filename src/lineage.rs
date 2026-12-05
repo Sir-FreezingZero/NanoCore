@@ -90,10 +90,9 @@ impl Store {
     }
     /// Direct ancestors of `tag` over all operations (Modified or Generated).
     pub fn parents(&self, tag: u32) -> Vec<u32> {
-        let mut v: Vec<u32> = self.hist.iter().filter(|r| r.to == tag && r.k != H::Deleted).map(|r| r.from).collect();
-        v.sort_unstable();
-        v.dedup();
-        v
+        let mut v: Vec<u64> = self.hist.iter().filter(|r| r.to == tag && r.k != H::Deleted).map(|r| r.from as u64).collect();
+        crate::math::sort_dedup_u64(&mut v);
+        v.into_iter().map(|x| x as u32).collect()
     }
     /// All tags that descend from `tag` through any chain of later operations.
     pub fn descendants(&self, tag: u32) -> Vec<u32> {
@@ -114,8 +113,9 @@ impl Store {
                 }
             }
         }
-        out.sort_unstable();
-        out
+        let mut o: Vec<u64> = out.into_iter().map(|x| x as u64).collect();
+        crate::math::sort_u64(&mut o);
+        o.into_iter().map(|x| x as u32).collect()
     }
     pub fn op_params(&self, op: u32) -> &[u8] {
         let p = self.ops[op as usize].params;

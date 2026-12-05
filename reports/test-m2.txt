@@ -1,0 +1,131 @@
+== native unit + integration tests (cargo test -- --nocapture --test-threads=1)
+
+running 12 tests
+.........worst errors sin,cos(abs) atan,atan2(rel) exp(rel) ln asin acos(abs) pow(rel): [1.1102230246251565e-16, 1.1102230246251565e-16, 6.226734301010954e-16, 6.431772498337314e-16, 2.2112993357449806e-16, 2.2134149872522665e-16, 5.551115123125783e-16, 8.881784197001252e-16, 1.8089452588661967e-15]
+...
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+running 10 tests
+holed box euler Euler { v: 16, e: 24, f: 10, l: 12, s: 1, genus: Some(1) }
+holed box check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: None }
+...cube euler Euler { v: 8, e: 12, f: 6, l: 6, s: 1, genus: Some(0) }
+cube check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: None }
+.cylinder euler Euler { v: 2, e: 3, f: 3, l: 3, s: 1, genus: Some(0) } check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: None }
+.open box Report { free_edges: 4, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: NotClosed, entity: 536870912, info: 0.0 }) }
+flipped face Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 4, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: Orientation, entity: 536870915, info: 0.0 }) }
+nonmanifold Report { free_edges: 0, nonmanifold_edges: 4, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: NotManifold, entity: 536870912, info: 3.0 }) }
+tolerance Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 2, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: Tolerance, entity: 0, info: 0.001 }) }
+.hash 20df630e185869a7 20df630e185869a7
+...sphere euler Euler { v: 2, e: 1, f: 1, l: 1, s: 1, genus: Some(0) } check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: None }
+torus euler Euler { v: 1, e: 2, f: 1, l: 1, s: 1, genus: Some(1) }
+.
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 8 tests
+pointed cone vol 150.79644737231024 (150.79644737231007) area 174.02987972293107 (174.02987972292934)
+.slot with hole: straight vol 30.42477796076937 oblique vol 30.424777960769386 expected 30.42477796076938
+.bad pcurve report Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 1, bad_loops: 0, first: Some(Error { code: Geometry, entity: 536870939, info: 0.5 }) }
+.before fixing: Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 6, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: Orientation, entity: 536870913, info: 0.0 }) }
+.box                    vol   6000.000000000 (occt   6000.000000000)  area  2200.00000000 (occt  2200.00000000)  worst rel 1.45e-15
+cylinder               vol    942.477796077 (occt    942.477796077)  area   534.07075111 (occt   534.07075111)  worst rel 4.51e-14
+cone                   vol    544.542726622 (occt    544.542726623)  area   396.35161329 (occt   396.35161329)  worst rel 1.02e-12
+sphere                 vol   1436.755040242 (occt   1436.755040242)  area   615.75216010 (occt   615.75216010)  worst rel 6.96e-15
+torus                  vol    789.568352087 (occt    789.568352087)  area   789.56835209 (occt   789.56835209)  worst rel 6.84e-14
+primitives: worst relative difference to OCCT 1.02e-12
+.revolved rectangle angle 6.2832: vol 226.19467105846508 (Pappus 226.1946710584651) faces 4
+revolved rectangle angle 1.5708: vol 56.54866776461626 (Pappus 56.548667764616276) faces 6
+revolved rectangle angle 3.0000: vol 108.00000000000051 (Pappus 108) faces 6
+revolved rectangle angle 5.5000: vol 198.000000000001 (Pappus 198) faces 6
+bezier revolve vol 25.575930192349677 pappus 25.575930192349762
+.star_extrude           vol    621.165708246 (occt    621.165708246)  area   995.22825884 (occt   995.22825884)  worst rel 2.51e-13
+..
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 3 tests
+cdt triangles 22 area 12
+.star+hole    defl 0.01   tris    260 verts    310 open 0 bad 0 vol 558.579508 exact 558.333855 (rel 4.4e-4) max centroid dev 0.0052 time 0.33 ms
+vase         defl 0.01   tris   3808 verts   1985 open 0 bad 0 vol 25.506633 exact 25.575930 (rel 2.7e-3) max centroid dev 0.0058 time 3.31 ms
+vase 2 rad   defl 0.01   tris   1236 verts    688 open 0 bad 0 vol 8.119026 exact 8.141071 (rel 2.7e-3) max centroid dev 0.0058 time 0.95 ms
+wedge        defl 0.01   tris   1320 verts    748 open 0 bad 0 vol 10.623955 exact 10.666667 (rel 4.0e-3) max centroid dev 0.0062 time 0.75 ms
+.box          defl 0.1    tris     12 verts     24 open 0 bad 0 vol 6000.000000 exact 6000.000000 (rel 9.1e-16) max centroid dev 0.0000 time 0.03 ms
+cylinder     defl 0.1    tris     80 verts     86 open 0 bad 0 vol 928.478810 exact 942.477796 (rel 1.5e-2) max centroid dev 0.0496 time 0.08 ms
+cone         defl 0.1    tris     68 verts     74 open 0 bad 0 vol 536.648526 exact 544.542727 (rel 1.4e-2) max centroid dev 0.0500 time 0.08 ms
+pointed cone defl 0.1    tris     44 verts     80 open 0 bad 0 vol 372.319539 exact 376.991118 (rel 1.2e-2) max centroid dev 0.0319 time 0.08 ms
+sphere       defl 0.1    tris   1354 verts    766 open 0 bad 0 vol 1420.225333 exact 1436.755040 (rel 1.2e-2) max centroid dev 0.0627 time 0.93 ms
+torus        defl 0.1    tris   1928 verts   1010 open 0 bad 0 vol 774.777587 exact 789.568352 (rel 1.9e-2) max centroid dev 0.0637 time 1.11 ms
+box          defl 0.01   tris     12 verts     24 open 0 bad 0 vol 6000.000000 exact 6000.000000 (rel 9.1e-16) max centroid dev 0.0000 time 0.04 ms
+cylinder     defl 0.01   tris    256 verts    262 open 0 bad 0 vol 941.010723 exact 942.477796 (rel 1.6e-3) max centroid dev 0.0052 time 0.25 ms
+cone         defl 0.01   tris    220 verts    226 open 0 bad 0 vol 543.723149 exact 544.542727 (rel 1.5e-3) max centroid dev 0.0052 time 0.22 ms
+pointed cone defl 0.01   tris    140 verts    243 open 0 bad 0 vol 376.499247 exact 376.991118 (rel 1.3e-3) max centroid dev 0.0034 time 0.28 ms
+sphere       defl 0.01   tris  13998 verts   7276 open 0 bad 0 vol 1435.095973 exact 1436.755040 (rel 1.2e-3) max centroid dev 0.0064 time 17.27 ms
+torus        defl 0.01   tris  18676 verts   9480 open 0 bad 0 vol 788.036041 exact 789.568352 (rel 1.9e-3) max centroid dev 0.0067 time 21.11 ms
+.
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit: 0
+
+== release build + JS end-to-end tests on the shipped package
+-- tests/js/m1.test.mjs
+PASS version 0.1.0
+PASS kind solid
+PASS counts {"vertices":8,"edges":12,"wires":6,"faces":6,"shells":1,"solids":1,"compounds":0}
+PASS euler {"vertices":8,"edges":12,"faces":6,"loops":6,"shells":1,"genus":0}
+PASS check {"valid":true,"freeEdges":0,"nonManifoldEdges":0,"badOrientation":0,"openWires":0,"badTolerance":0,"badRefs":0,"badVertices":0,"badPcurves":0,"badLoops":0,"first":null}
+PASS flipped face detected {"valid":false,"freeEdges":0,"nonManifoldEdges":0,"badOrientation":4,"openWires":0,"badTolerance":0,"badRefs":0,"badVertices":0,"badPcurves":0,"badLoops":0,"first":{"code":16,"codeName":"Orientation","entity":536870912}}
+PASS input solid unchanged (non-destructive)
+PASS error Degenerate (entity -, info -1)
+PASS error WrongKind (entity 1610612736, info 0)
+PASS error InvalidArg (entity -, info -1)
+PASS error InvalidArg (entity -, info 3)
+PASS geometry ids 14,15,13,6,7,8,9,10,11,12,24,25,26
+PASS tolerance {"lin":0.000001,"ang":1e-12,"par":1e-9,"approx":0.000001}
+PASS state changed
+PASS rollback restores hash c45b4bdeac58065f
+PASS deterministic hash a7661a4d58076f6f
+PASS memory {"used":8320,"peak":20800,"footprint":1114112,"cap":268435456}
+PASS tags
+INFO 200 hand-built cubes: 16.7 ms, heap used 1577472 B, peak 1741344 B
+ALL PASS
+exit: 0
+-- tests/js/m2.test.mjs
+PASS box: V/E/F 8/12/6, volume 6000.000000000 (OCCT 6000.000000000), worst rel diff 1.45e-15, build 1.797 ms
+PASS cylinder: V/E/F 2/3/3, volume 942.477796077 (OCCT 942.477796077), worst rel diff 4.51e-14, build 0.219 ms
+PASS cone: V/E/F 2/3/3, volume 544.542726622 (OCCT 544.542726623), worst rel diff 1.02e-12, build 0.565 ms
+PASS sphere: V/E/F 2/3/1, volume 1436.755040242 (OCCT 1436.755040242), worst rel diff 6.96e-15, build 0.204 ms
+PASS torus: V/E/F 1/2/1, volume 789.568352087 (OCCT 789.568352087), worst rel diff 6.84e-14, build 0.213 ms
+PASS extruded JS profile: valid, volume = area x 3 (45.424778)
+PASS revolved JS profile 90 deg: valid, Pappus volume
+PASS sphere mesh: 13998 triangles, 1 faces, 1 edge polylines, watertight, 69.9 ms
+PASS torus mesh: 18676 triangles, 1 faces, 2 edge polylines, watertight, 68.3 ms
+PASS revolved mesh: 884 triangles, 7 faces, 15 edge polylines, watertight, 1.1 ms
+PASS explore + faceSurface + surfaceEval find the cylindrical face
+PASS surface normal at (0,0): 1.000,0.000,0.000
+PASS children of an edge are vertices
+PASS zero extrusion -> Degenerate
+PASS torus r > R -> Degenerate
+INFO 100 primitives: 0.032 ms each; heap used 380160 B, peak 405248 B
+INFO sphere r=50 at deflection 0.01: 100374 triangles in 465.7 ms; peak heap 12210800 B
+INFO sphere mass properties: 0.69 ms
+ALL PASS
+exit: 0
+
+== benchmarks (tests/js/bench.mjs)
+model A: 1000 faces (extruded 998-gon); model B: 10 tori
+peak heap during model A tessellation: 3142608 B, total used 1990176 B
+| Benchmark | Host median (ms) | Host threshold (ms) | LE-1 estimate (x8) | Met |
+|---|---|---|---|---|
+| primitive (avg of box/cyl/cone/sphere/torus) | 0.047 | 0.125 | 0.37 ms | yes |
+| extrude 32-edge profile | 0.338 | 0.625 | 2.70 ms | yes |
+| revolve 32-edge profile (full turn) | 0.399 | 0.625 | 3.19 ms | yes |
+| mass properties, 1000-face model A | 3.365 | 12.5 | 26.92 ms | yes |
+| tessellate 1000-face model A (defl 0.1) | 12.519 | 25 | 100.16 ms | yes |
+| tessellate 10 tori (defl 0.1, curved) | 26.848 | 25 | 214.79 ms | NO |
+| bounding box, model A | 1.198 | 12.5 | 9.58 ms | yes |

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nano Kernel demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --bg: #f6f6f4; --fg: #1d1d1b; --mut: #6b6b66; --line: #d9d9d4; --acc: #2f6fde; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #18181a; --fg: #ececea; --mut: #9a9a95; --line: #333336; --acc: #7aa7ff; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); display: grid; grid-template-columns: 300px 1fr; height: 100vh; }
+  aside { padding: 16px; border-right: 1px solid var(--line); overflow: auto; }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { color: var(--mut); margin: 0 0 16px; font-size: 12px; }
+  label { display: block; font-size: 12px; color: var(--mut); margin: 12px 0 4px; }
+  select, input[type=range] { width: 100%; }
+  select { padding: 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; font-variant-numeric: tabular-nums; font-size: 12px; }
+  td { padding: 3px 0; border-bottom: 1px solid var(--line); }
+  td:last-child { text-align: right; }
+  .ok { color: #2e8b57; } .bad { color: #c0392b; }
+  canvas { width: 100%; height: 100vh; display: block; cursor: grab; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Nano Kernel</h1>
+  <p class="sub">B-rep kernel in WebAssembly. Drag to rotate, wheel to zoom.</p>
+  <label for="shape">Shape</label>
+  <select id="shape">
+    <option value="box">Box 10 x 20 x 30</option>
+    <option value="cylinder">Cylinder r 5, h 12</option>
+    <option value="cone">Cone r 6 / 2, h 10</option>
+    <option value="sphere" selected>Sphere r 7</option>
+    <option value="torus">Torus R 10, r 2</option>
+    <option value="star">Star with hole, extruded</option>
+    <option value="vase">Bezier profile, revolved 270 deg</option>
+  </select>
+  <label for="defl">Deflection <span id="dv"></span></label>
+  <input id="defl" type="range" min="-3" max="0" step="0.25" value="-1.5">
+  <table id="info"></table>
+</aside>
+<canvas id="c"></canvas>
+<script type="module">
+import { init } from '../dist/nano.js';
+const k = await init(fetch('../dist/nano.wasm'));
+const $ = id => document.getElementById(id);
+
+function build(name) {
+  switch (name) {
+    case 'box': return k.box(10, 20, 30);
+    case 'cylinder': return k.cylinder(5, 12);
+    case 'cone': return k.cone(6, 2, 10);
+    case 'sphere': return k.sphere(7);
+    case 'torus': return k.torus(10, 2);
+    case 'star': {
+      const pts = Array.from({ length: 24 }, (_, i) => { const r = i % 2 ? 4 : 10, a = i * Math.PI / 12; return [r * Math.cos(a), r * Math.sin(a), 0]; });
+      const hv = k.vertex([2, 0, 0]);
+      const hole = k.wire([k.edge(k.circle({}, 2), 0, 2 * Math.PI, hv, hv)]);
+      return k.extrude(k.planarFace([k.polygon(pts), hole]), [0, 0, 5]);
+    }
+    case 'vase': {
+      const p0 = k.vertex([3, 0, 0]), p1 = k.vertex([2, 0, 12]), a0 = k.vertex([0, 0, 0]), a1 = k.vertex([0, 0, 12]);
+      const c = k.nurbsCurve({ degree: 3, points: [[3, 0, 0], [8, 0, 3], [1, 0, 8], [2, 0, 12]], knots: [0, 0, 0, 0, 1, 1, 1, 1] });
+      const w = k.wire([k.lineEdge(a0, p0), k.edge(c, 0, 1, p0, p1), k.lineEdge(p1, a1), k.lineEdge(a1, a0)]);
+      return k.revolve(k.planarFace([w]), [0, 0, 0], [0, 0, 1], 1.5 * Math.PI);
+    }
+  }
+}
+
+// ---- minimal WebGL renderer
+const cv = $('c'), gl = cv.getContext('webgl2', { antialias: true });
+const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; };
+const prog = (vs, fs) => { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; };
+const P = prog(`#version 300 es
+in vec3 p; in vec3 n; uniform mat4 m; out vec3 vn;
+void main(){ vn = mat3(m) * n; gl_Position = m * vec4(p, 1.0) * vec4(1,1,-0.02,1) + vec4(0,0,0,0); }`,
+`#version 300 es
+precision mediump float; in vec3 vn; uniform vec3 col; out vec4 o;
+void main(){ vec3 N = normalize(vn); float d = max(dot(N, normalize(vec3(0.4,0.5,1.0))), 0.0); float b = abs(N.z);
+o = vec4(col * (0.25 + 0.6 * d) + 0.15 * pow(b, 24.0), 1.0); }`);
+const L = prog(`#version 300 es
+in vec3 p; uniform mat4 m; void main(){ gl_Position = m * vec4(p, 1.0) * vec4(1,1,-0.02,1) + vec4(0,0,-0.0005,0); }`,
+`#version 300 es
+precision mediump float; uniform vec3 col; out vec4 o; void main(){ o = vec4(col, 1.0); }`);
+let geo = null, rx = -1.0, rz = 0.6, zoom = 1, center = [0, 0, 0], radius = 1;
+function upload(mesh) {
+  const buf = (d, t = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(t, b); gl.bufferData(t, d, gl.STATIC_DRAW); return b; };
+  // edges as line segments
+  const seg = [];
+  for (const e of mesh.edges) for (let i = 0; i < e.count - 1; i++) { const a = 3 * (e.start + i); seg.push(...mesh.edgePoints.slice(a, a + 6)); }
+  geo = { p: buf(mesh.positions), n: buf(mesh.normals), i: buf(mesh.indices, gl.ELEMENT_ARRAY_BUFFER), count: mesh.indices.length, l: buf(new Float32Array(seg)), lc: seg.length / 3 };
+}
+function mat() {
+  // column-major M with M * [p, 1] = S * Rx(rx) * Rz(rz) * (p - centre), x scaled by aspect
+  const s = 1 / (radius * zoom), asp = cv.clientHeight / cv.clientWidth;
+  const [cx, sx, cz, sz] = [Math.cos(rx), Math.sin(rx), Math.cos(rz), Math.sin(rz)];
+  const R = [[cz, -sz, 0], [cx * sz, cx * cz, -sx], [sx * sz, sx * cz, cx]];
+  const sc = [s * asp, s, s];
+  const M = new Array(16).fill(0);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) M[c * 4 + r] = R[r][c] * sc[r];
+    M[12 + r] = -(R[r][0] * center[0] + R[r][1] * center[1] + R[r][2] * center[2]) * sc[r];
+  }
+  M[15] = 1;
+  return M;
+}
+function draw() {
+  const dpr = devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+  gl.viewport(0, 0, cv.width, cv.height);
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  gl.clearColor(...(dark ? [0.094, 0.094, 0.1] : [0.965, 0.965, 0.955]), 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (!geo) return;
+  gl.enable(gl.DEPTH_TEST);
+  const m = mat();
+  gl.useProgram(P);
+  gl.uniformMatrix4fv(gl.getUniformLocation(P, 'm'), false, m);
+  gl.uniform3f(gl.getUniformLocation(P, 'col'), 0.55, 0.68, 0.9);
+  const at = (pr, name, b) => { const l = gl.getAttribLocation(pr, name); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 0, 0); return l; };
+  const lp = at(P, 'p', geo.p), ln = at(P, 'n', geo.n);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, geo.i);
+  gl.drawElements(gl.TRIANGLES, geo.count, gl.UNSIGNED_INT, 0);
+  gl.disableVertexAttribArray(ln);
+  gl.useProgram(L);
+  gl.uniformMatrix4fv(gl.getUniformLocation(L, 'm'), false, m);
+  gl.uniform3f(gl.getUniformLocation(L, 'col'), ...(dark ? [0.9, 0.9, 0.9] : [0.1, 0.1, 0.12]));
+  at(L, 'p', geo.l);
+  gl.drawArrays(gl.LINES, 0, geo.lc);
+  gl.disableVertexAttribArray(lp);
+}
+
+function refresh() {
+  const defl = Math.pow(10, +$('defl').value);
+  $('dv').textContent = defl.toPrecision(2);
+  k.reset();
+  const t0 = performance.now(); const s = build($('shape').value); const t1 = performance.now();
+  const mp = k.massProperties(s); const t2 = performance.now();
+  const mesh = k.tessellate(s, { deflection: defl, angle: 0.35 }); const t3 = performance.now();
+  const bb = k.boundingBox(s), c = k.counts(s), chk = k.check(s), eu = k.euler(s);
+  center = bb.min.map((v, i) => (v + bb.max[i]) / 2);
+  radius = Math.hypot(...bb.max.map((v, i) => v - bb.min[i])) / 2 * 1.15;
+  upload(mesh); draw();
+  const f = x => x.toFixed(4);
+  const rows = [
+    ['Valid', chk.valid ? '<span class=ok>yes</span>' : `<span class=bad>${chk.first.codeName}</span>`],
+    ['Vertices / edges / faces', `${c.vertices} / ${c.edges} / ${c.faces}`], ['Genus', eu.genus],
+    ['Volume', f(mp.volume)], ['Area', f(mp.area)], ['Centre', mp.center.map(f).join(', ')],
+    ['Ixx Iyy Izz', mp.inertia.map((r, i) => r[i].toFixed(1)).join(' ')],
+    ['Box min', bb.min.map(x => x.toFixed(3)).join(', ')], ['Box max', bb.max.map(x => x.toFixed(3)).join(', ')],
+    ['Triangles', mesh.indices.length / 3], ['Build', (t1 - t0).toFixed(2) + ' ms'], ['Mass props', (t2 - t1).toFixed(2) + ' ms'],
+    ['Tessellate', (t3 - t2).toFixed(2) + ' ms'], ['Heap in use', (k.memory().used / 1024).toFixed(0) + ' KiB'],
+  ];
+  $('info').innerHTML = rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('');
+}
+$('shape').onchange = refresh; $('defl').oninput = refresh;
+let drag = null;
+cv.onpointerdown = e => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); };
+cv.onpointermove = e => { if (!drag) return; rz += (e.clientX - drag[0]) * 0.01; rx += (e.clientY - drag[1]) * 0.01; drag = [e.clientX, e.clientY]; draw(); };
+cv.onpointerup = () => drag = null;
+cv.onwheel = e => { zoom *= Math.exp(e.deltaY * 0.001); draw(); e.preventDefault(); };
+addEventListener('resize', draw);
+refresh();
+window.demoReady = true;
+</script>
+</body>
+</html>

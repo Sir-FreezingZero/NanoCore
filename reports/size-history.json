@@ -28,5 +28,65 @@
    "io": 0,
    "reserve": 0
   }
+ },
+ {
+  "label": "m2-pre",
+  "files": {
+   "dist/nano.wasm": 107661,
+   "dist/nano.js": 6897
+  },
+  "total": 114558,
+  "gzip": 49348,
+  "modules": {
+   "js_glue": 6897,
+   "runtime": 8477,
+   "math": 2366,
+   "core_types": 509,
+   "topo": 12490,
+   "lineage": 603,
+   "api": 3950,
+   "geom": 17100,
+   "build": 34035,
+   "isect": 0,
+   "bool": 0,
+   "blend": 0,
+   "offset": 0,
+   "heal": 3615,
+   "mesh": 16349,
+   "query": 8168,
+   "step": 0,
+   "io": 0,
+   "reserve": 0
+  }
+ },
+ {
+  "label": "m2",
+  "files": {
+   "dist/nano.wasm": 107661,
+   "dist/nano.js": 6897
+  },
+  "total": 114558,
+  "gzip": 49348,
+  "modules": {
+   "js_glue": 6897,
+   "runtime": 8477,
+   "math": 2366,
+   "core_types": 509,
+   "topo": 12490,
+   "lineage": 603,
+   "api": 3950,
+   "geom": 17100,
+   "build": 34035,
+   "isect": 0,
+   "bool": 0,
+   "blend": 0,
+   "offset": 0,
+   "heal": 3615,
+   "mesh": 16349,
+   "query": 8168,
+   "step": 0,
+   "io": 0,
+   "reserve": 0
+  }
  }
 ]

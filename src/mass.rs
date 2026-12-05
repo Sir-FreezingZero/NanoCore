@@ -1,0 +1,440 @@
+//! Mass properties and bounding boxes of B-rep shapes, computed on the exact geometry.
+//!
+//! Integration: every surface integral over a trimmed face D in (u,v) is turned into a
+//! boundary integral by Green's theorem, as OCCT's BRepGProp does:
+//!     integral_D f du dv = loop_integral_{dD} F(u,v) dv,  F(u,v) = int_{u_ref}^{u} f(s,v) ds
+//! The outer integral follows each edge's pcurve; both use 8-point Gauss-Legendre on
+//! segments short enough that trigonometric and rational integrands converge to
+//! round-off. Volume integrals use the divergence theorem on the face integrands.
+//! Faces must have pcurves and loops that run counter-clockwise in (u,v) with material
+//! on the left (the kernel's face convention); the face reference's orientation flips
+//! the normal.
+
+use crate::err::{fail, Code, R, NONE};
+use crate::eval;
+use crate::geom::{Curve, Curve2, Geo, Surf};
+use crate::math::*;
+use crate::topo::{Kind, Store, S};
+use alloc::vec::Vec;
+
+const GX: [f64; 4] = [0.183_434_642_495_649_8, 0.525_532_409_916_329, 0.796_666_477_413_626_7, 0.960_289_856_497_536_3];
+const GW: [f64; 4] = [0.362_683_783_378_362, 0.313_706_645_877_887_3, 0.222_381_034_453_374_5, 0.101_228_536_290_376_3];
+
+// 4-point rule (exact to degree 7) for polynomial integrands (planar faces)
+const G4X: [f64; 2] = [0.339_981_043_584_856_3, 0.861_136_311_594_052_6];
+const G4W: [f64; 2] = [0.652_145_154_862_546_1, 0.347_854_845_137_453_9];
+
+/// Gauss-Legendre nodes mapped to [a, b]: 8 points, or 4 when `low`.
+fn gauss_n(a: f64, b: f64, low: bool, f: &mut dyn FnMut(f64, f64)) {
+    let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+    let (x, w): (&[f64], &[f64]) = if low { (&G4X, &G4W) } else { (&GX, &GW) };
+    for i in 0..x.len() {
+        f(m - h * x[i], h * w[i]);
+        f(m + h * x[i], h * w[i]);
+    }
+}
+#[cfg(test)]
+fn gauss(a: f64, b: f64, f: &mut dyn FnMut(f64, f64)) {
+    gauss_n(a, b, false, f)
+}
+
+const SEG: f64 = PI / 8.0;
+const INF: f64 = f64::INFINITY;
+
+fn curve_step(g: &Geo, c: u32) -> f64 {
+    match &g.curves[c as usize] {
+        Curve::Line { .. } => INF,
+        Curve::Conic { .. } => SEG,
+        Curve::Nurbs(h) => {
+            let d = g.domain(h, 0);
+            (d[1] - d[0]) / (2 * (h.n[0] - h.deg[0] as u32)) as f64
+        }
+    }
+}
+
+/// Largest u and v step over which integrands of surface s are smooth enough for one
+/// 8-point Gauss segment.
+pub fn steps(g: &Geo, s: u32) -> [f64; 2] {
+    match &g.surfs[s as usize] {
+        Surf::Plane { .. } => [INF, INF],
+        Surf::Cyl { .. } | Surf::Cone { .. } => [SEG, INF],
+        Surf::Sphere { .. } | Surf::Torus { .. } => [SEG, SEG],
+        Surf::Nurbs(h) => {
+            let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+            [(du[1] - du[0]) / (2 * (h.n[0] - h.deg[0] as u32)) as f64, (dv[1] - dv[0]) / (2 * (h.n[1] - h.deg[1] as u32)) as f64]
+        }
+        Surf::Extrusion { c, .. } => [curve_step(g, *c), INF],
+        Surf::Revolution { c, .. } => [SEG, curve_step(g, *c)],
+        Surf::Offset { s: b, .. } => {
+            let t = steps(g, *b);
+            [t[0].min(SEG * 2.0), t[1].min(SEG * 2.0)]
+        }
+    }
+}
+
+/// One oriented boundary use of an edge in a face: 2D curve and traversal range.
+#[derive(Clone, Copy, Debug)]
+pub struct Use {
+    pub e: S,
+    pub c2: u32,
+    pub t0: f64,
+    pub t1: f64,
+    pub wire: u32,
+}
+
+/// The face's boundary as pcurve uses, in loop order, ignoring the face reference's own
+/// orientation (loops are intrinsic to the face entity).
+pub fn uses(st: &Store, f: S) -> R<Vec<Use>> {
+    let s = st.f[f.i()].s;
+    let mut out = Vec::new();
+    for (wi, w) in st.kids(f.fwd()).iter().enumerate() {
+        for &e in st.kids(*w) {
+            let r = e.rev() ^ w.rev();
+            let pc = match st.pcurve(e, s) {
+                Some(p) => p,
+                None => return fail(Code::Geometry, e.0, s as f64),
+            };
+            let c2 = if r && pc[1] != NONE { pc[1] } else { pc[0] };
+            let t = st.e[e.i()].t;
+            let (t0, t1) = if r { (t[1], t[0]) } else { (t[0], t[1]) };
+            out.push(Use { e: S(e.0 ^ if w.rev() { 0x1000_0000 } else { 0 }), c2, t0, t1, wire: wi as u32 });
+        }
+    }
+    Ok(out)
+}
+
+/// Number of Gauss segments for a pcurve use.
+pub fn nseg(g: &Geo, u: &Use, st: [f64; 2]) -> usize {
+    let span = (u.t1 - u.t0).abs();
+    let n = match &g.curves2[u.c2 as usize] {
+        Curve2::Line { d, .. } => {
+            let du = (d[0] * span).abs() / st[0];
+            let dv = (d[1] * span).abs() / st[1];
+            du.max(dv)
+        }
+        Curve2::Conic { a, .. } => {
+            let k = (a * span / st[0].min(st[1])).max(span / SEG);
+            k.max(span / (SEG * 0.5))
+        }
+        Curve2::Nurbs(h) => {
+            let d = g.domain(h, 0);
+            (span / (d[1] - d[0]) * 3.0 * (h.n[0] - h.deg[0] as u32) as f64).max(span / SEG)
+        }
+    };
+    let n = if n.is_finite() { n } else { 1.0 };
+    (ceil(n) as usize).clamp(1, 1024)
+}
+
+/// Integrated quantities (all relative to the reference point c0):
+/// 0 area, 1 volume, 2..5 first volume moments, 5..8 int x^2,y^2,z^2 dV,
+/// 8..11 int xy, xz, yz dV, 11..14 first area moments.
+pub type Acc = [f64; 14];
+
+#[inline]
+fn integrand(e: &eval::SD, sgn: f64, c0: V3, w: f64, a: &mut Acc) {
+    let n = scale(eval::normal(e), sgn);
+    let q = sub(e.p, c0);
+    let da = len(n);
+    let [x, y, z] = q;
+    a[0] += w * da;
+    a[1] += w * dot(q, n) / 3.0;
+    a[2] += w * 0.5 * x * x * n[0];
+    a[3] += w * 0.5 * y * y * n[1];
+    a[4] += w * 0.5 * z * z * n[2];
+    a[5] += w * x * x * x * n[0] / 3.0;
+    a[6] += w * y * y * y * n[1] / 3.0;
+    a[7] += w * z * z * z * n[2] / 3.0;
+    a[8] += w * 0.5 * x * x * y * n[0];
+    a[9] += w * 0.5 * x * x * z * n[0];
+    a[10] += w * 0.5 * y * y * z * n[1];
+    a[11] += w * x * da;
+    a[12] += w * y * da;
+    a[13] += w * z * da;
+}
+
+/// Accumulate one face (with its orientation) into `acc`. `fast` uses one coarse
+/// Gauss rule per boundary use (enough for the sign of a volume).
+pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
+    let s = st.f[f.i()].s;
+    let g = &st.g;
+    let sgn = if f.rev() { -1.0 } else { 1.0 };
+    let stp = steps(g, s);
+    let us = uses(st, f)?;
+    let mut uref = f64::NAN;
+    // integrands on a plane are polynomials of degree <= 4 per direction (plus the
+    // pcurve's degree for lines): the 4-point rule is exact there
+    let low = fast || matches!(g.surfs[s as usize], Surf::Plane { .. });
+    for u in &us {
+        let n = if fast { nseg(g, u, stp).min(2) } else { nseg(g, u, stp) };
+        let dt = (u.t1 - u.t0) / n as f64;
+        for k in 0..n {
+            let a = u.t0 + dt * k as f64;
+            gauss_n(a, a + dt, low && !matches!(g.curves2[u.c2 as usize], Curve2::Nurbs(_)), &mut |t, w| {
+                let [p, d, _] = eval::curve2(g, u.c2, t);
+                if uref.is_nan() {
+                    uref = p[0];
+                }
+                let wv = w * d[1];
+                if wv == 0.0 {
+                    return;
+                }
+                // inner integral along u from uref to p[0] at fixed v
+                let span = p[0] - uref;
+                let m = if fast { (ceil(span.abs() / stp[0]) as usize).clamp(1, 2) } else { (ceil(span.abs() / stp[0]) as usize).clamp(1, 1024) };
+                let h = span / m as f64;
+                for j in 0..m {
+                    let ua = uref + h * j as f64;
+                    gauss_n(ua, ua + h, low, &mut |uu, wu| {
+                        let e = eval::surf(g, s, uu, p[1]);
+                        integrand(&e, sgn, c0, wu * wv, acc);
+                    });
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mass {
+    pub area: f64,
+    pub volume: f64,
+    /// centre of mass (of the volume; of the surface when the volume is ~0)
+    pub center: V3,
+    /// matrix of inertia about the centre, unit density (OCCT MatrixOfInertia convention)
+    pub inertia: [V3; 3],
+    /// centre of the surface area
+    pub area_center: V3,
+}
+
+/// Faces under root with composed orientation, one entry per use.
+pub fn face_uses(st: &Store, root: S) -> Vec<S> {
+    let mut v = Vec::new();
+    st.walk(root, &mut |s, _| {
+        if s.kind() == Kind::Face {
+            v.push(s)
+        }
+    });
+    v
+}
+
+pub fn props(st: &Store, root: S) -> R<Mass> {
+    st.chk(root, None)?;
+    let faces = face_uses(st, root);
+    // reference point: first vertex (reduces cancellation for models far from the origin)
+    let c0 = st.explore(root, Kind::Vertex).first().map(|v| st.v[v.i()].p).unwrap_or([0.0; 3]);
+    let mut a: Acc = [0.0; 14];
+    for f in faces {
+        face(st, f, c0, &mut a, false)?;
+    }
+    let (area, vol) = (a[0], a[1]);
+    let ac = if area != 0.0 { [a[11] / area, a[12] / area, a[13] / area] } else { [0.0; 3] };
+    let mut inertia = [[0.0; 3]; 3];
+    let center;
+    if vol.abs() > 1e-300 {
+        let c = [a[2] / vol, a[3] / vol, a[4] / vol];
+        let (sx, sy, sz) = (a[5] - vol * c[0] * c[0], a[6] - vol * c[1] * c[1], a[7] - vol * c[2] * c[2]);
+        let pxy = a[8] - vol * c[0] * c[1];
+        let pxz = a[9] - vol * c[0] * c[2];
+        let pyz = a[10] - vol * c[1] * c[2];
+        inertia = [[sy + sz, -pxy, -pxz], [-pxy, sx + sz, -pyz], [-pxz, -pyz, sx + sy]];
+        center = add(c0, c);
+    } else {
+        center = add(c0, ac);
+    }
+    Ok(Mass { area, volume: vol, center, inertia, area_center: add(c0, ac) })
+}
+
+/// Signed volume only.
+pub fn volume(st: &Store, root: S) -> R<f64> {
+    Ok(props(st, root)?.volume)
+}
+
+/// Coarse signed volume, for deciding a closed shell's orientation.
+pub fn volume_sign(st: &Store, root: S) -> R<f64> {
+    let c0 = st.explore(root, Kind::Vertex).first().map(|v| st.v[v.i()].p).unwrap_or([0.0; 3]);
+    let mut a: Acc = [0.0; 14];
+    for f in face_uses(st, root) {
+        face(st, f, c0, &mut a, true)?;
+    }
+    Ok(a[1])
+}
+
+// ------------------------------------------------------------------ boundary polygons
+
+/// Sampled uv boundary of a face, one polyline per wire (closed).
+pub fn uv_loops(st: &Store, f: S, per_seg: usize) -> R<Vec<Vec<V2>>> {
+    let s = st.f[f.i()].s;
+    let stp = steps(&st.g, s);
+    let mut out: Vec<Vec<V2>> = Vec::new();
+    for u in uses(st, f)? {
+        if out.len() <= u.wire as usize {
+            out.push(Vec::new());
+        }
+        let n = nseg(&st.g, &u, stp) * per_seg;
+        let l = &mut out[u.wire as usize];
+        for k in 0..n {
+            let t = u.t0 + (u.t1 - u.t0) * k as f64 / n as f64;
+            l.push(eval::curve2(&st.g, u.c2, t)[0]);
+        }
+    }
+    Ok(out)
+}
+
+/// Winding-number point-in-region test over closed polylines.
+pub fn inside_uv(loops: &[Vec<V2>], p: V2) -> bool {
+    let mut w = 0i32;
+    for l in loops {
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+            let side = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+            if a[1] <= p[1] {
+                if b[1] > p[1] && side > 0.0 {
+                    w += 1;
+                }
+            } else if b[1] <= p[1] && side < 0.0 {
+                w -= 1;
+            }
+        }
+    }
+    w != 0
+}
+
+// ------------------------------------------------------------------ bounding boxes
+
+fn grow(b: &mut [f64; 6], p: V3) {
+    for k in 0..3 {
+        b[k] = min(b[k], p[k]);
+        b[k + 3] = max(b[k + 3], p[k]);
+    }
+}
+
+/// Extremes of an edge's curve along each axis inside its range.
+fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
+    let ed = &st.e[e.i()];
+    for v in ed.v {
+        grow(b, st.v[v as usize].p);
+    }
+    if ed.c == NONE {
+        return;
+    }
+    let g = &st.g;
+    let [t0, t1] = ed.t;
+    match &g.curves[ed.c as usize] {
+        Curve::Line { .. } => {}
+        Curve::Conic { f, a, b: bb } => {
+            let y = f.y();
+            for k in 0..3 {
+                let base = atan2(bb * y[k], a * f.x[k]);
+                for j in -4..=4 {
+                    let t = base + PI * j as f64;
+                    if t > t0 && t < t1 {
+                        grow(b, eval::curve(g, ed.c, t).p);
+                    }
+                }
+            }
+        }
+        Curve::Nurbs(_) => {
+            let n = 64;
+            for k in 0..3 {
+                let mut prev = eval::curve(g, ed.c, t0).d1[k];
+                for i in 1..=n {
+                    let t = t0 + (t1 - t0) * i as f64 / n as f64;
+                    let d = eval::curve(g, ed.c, t).d1[k];
+                    if prev * d < 0.0 {
+                        // bisect + Newton on the derivative's root
+                        let (mut lo, mut hi) = (t - (t1 - t0) / n as f64, t);
+                        for _ in 0..60 {
+                            let m = 0.5 * (lo + hi);
+                            let dm = eval::curve(g, ed.c, m).d1[k];
+                            if (dm < 0.0) == (prev < 0.0) { lo = m } else { hi = m }
+                        }
+                        grow(b, eval::curve(g, ed.c, 0.5 * (lo + hi)).p);
+                    }
+                    prev = d;
+                }
+            }
+        }
+    }
+}
+
+/// Interior critical points of each coordinate on curved faces.
+fn face_box(st: &Store, f: S, b: &mut [f64; 6]) -> R<()> {
+    let s = st.f[f.i()].s;
+    let g = &st.g;
+    if matches!(g.surfs[s as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Extrusion { .. }) {
+        return Ok(()); // ruled: extremes lie on the boundary
+    }
+    let loops = uv_loops(st, f, 4)?;
+    let mut r = [INF, -INF, INF, -INF];
+    for l in &loops {
+        for p in l {
+            r = [min(r[0], p[0]), max(r[1], p[0]), min(r[2], p[1]), max(r[3], p[1])];
+        }
+    }
+    const N: usize = 6;
+    for k in 0..3 {
+        for i in 0..N {
+            for j in 0..N {
+                let (mut u, mut v) = (r[0] + (r[1] - r[0]) * (i as f64 + 0.5) / N as f64, r[2] + (r[3] - r[2]) * (j as f64 + 0.5) / N as f64);
+                let mut ok = false;
+                for _ in 0..30 {
+                    let e = eval::surf(g, s, u, v);
+                    let (gu, gv) = (e.su[k], e.sv[k]);
+                    let (a, bb, c) = (e.suu[k], e.suv[k], e.svv[k]);
+                    let det = a * c - bb * bb;
+                    if det.abs() < 1e-300 {
+                        break;
+                    }
+                    let du = (c * gu - bb * gv) / det;
+                    let dv = (a * gv - bb * gu) / det;
+                    u -= du;
+                    v -= dv;
+                    if du.abs() + dv.abs() < 1e-14 * (1.0 + u.abs() + v.abs()) {
+                        ok = true;
+                        break;
+                    }
+                }
+                if ok && u >= r[0] && u <= r[1] && v >= r[2] && v <= r[3] && inside_uv(&loops, [u, v]) {
+                    grow(b, eval::surf(g, s, u, v).p);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Tight axis-aligned box [xmin, ymin, zmin, xmax, ymax, zmax] on exact geometry.
+pub fn bbox(st: &Store, root: S) -> R<[f64; 6]> {
+    st.chk(root, None)?;
+    let mut b = [INF, INF, INF, -INF, -INF, -INF];
+    for v in st.explore(root, Kind::Vertex) {
+        grow(&mut b, st.v[v.i()].p);
+    }
+    for e in st.explore(root, Kind::Edge) {
+        edge_box(st, e, &mut b);
+    }
+    for f in st.explore(root, Kind::Face) {
+        face_box(st, f, &mut b)?;
+    }
+    Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gauss_rule_is_exact_to_degree_15() {
+        let mut s = 0.0;
+        gauss(-1.0, 1.0, &mut |x, w| s += w * x.powi(14));
+        assert!((s - 2.0 / 15.0).abs() < 1e-15, "{}", s);
+        let mut s = 0.0;
+        gauss(0.0, 1.0, &mut |_, w| s += w);
+        assert!((s - 1.0).abs() < 1e-15);
+    }
+    #[test]
+    fn winding() {
+        let sq = alloc::vec![alloc::vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]];
+        assert!(inside_uv(&sq, [1.0, 1.0]) && !inside_uv(&sq, [3.0, 1.0]));
+    }
+}

@@ -1,0 +1,693 @@
+//! Tessellation of B-rep shapes for display (meshes are output only, never stored).
+//!
+//! 1. Every edge is discretised once (chord deflection + angle), so faces sharing an
+//!    edge share identical points: the mesh is watertight across faces.
+//! 2. Each face is triangulated in its (u,v) domain: boundary points come from the
+//!    shared edge samples mapped through the pcurves, interior points from a grid whose
+//!    steps follow the surface's normal curvature, and a constrained Delaunay
+//!    triangulation (incremental Lawson insertion, constraint recovery by flips,
+//!    inside/outside by crossing parity) connects them. uv is scaled by the average
+//!    metric so triangles are well shaped in 3D.
+//! Output: per-face vertex arrays (positions, normals, a global point id for welding),
+//! triangles, per-face triangle ranges, and edge polylines.
+
+use crate::err::{fail, Code, R, NONE};
+use crate::eval;
+use crate::geom::Curve;
+use crate::mass;
+use crate::math::*;
+use crate::topo::{Kind, Store, S};
+use alloc::vec::Vec;
+
+#[derive(Default, Debug, Clone)]
+pub struct Mesh {
+    pub pos: Vec<f32>,
+    pub nrm: Vec<f32>,
+    /// global point id of each vertex (same id = same 3D point, for welding / checks)
+    pub gid: Vec<u32>,
+    pub tri: Vec<u32>,
+    /// per face: face reference, first triangle, triangle count
+    pub faces: Vec<[u32; 3]>,
+    /// edge polylines: points (xyz) and per edge [edge ref, first point, count]
+    pub edge_pts: Vec<f32>,
+    pub edges: Vec<[u32; 3]>,
+}
+
+pub const MAX_FACE_POINTS: usize = 200_000;
+
+// ------------------------------------------------------------------ edges
+
+/// Parameters of an edge discretisation.
+fn edge_params(st: &Store, e: S, defl: f64, ang: f64) -> Vec<f64> {
+    let ed = &st.e[e.i()];
+    let [t0, t1] = ed.t;
+    if ed.c == NONE {
+        return alloc::vec![t0, t1];
+    }
+    let g = &st.g;
+    match &g.curves[ed.c as usize] {
+        Curve::Line { .. } => alloc::vec![t0, t1],
+        Curve::Conic { a, .. } => {
+            let step = ang.min(2.0 * acos(max(-1.0, 1.0 - 0.6 * defl / a)));
+            let n = (ceil((t1 - t0) / step) as usize).clamp(1, 100_000);
+            (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect()
+        }
+        Curve::Nurbs(h) => {
+            // start from the distinct knots inside the range, then refine adaptively
+            let (ko, nk) = h.knots_u();
+            let mut seeds = alloc::vec![t0];
+            for &k in &g.reals[ko..ko + nk] {
+                if k > t0 && k < t1 && k > *seeds.last().unwrap() {
+                    seeds.push(k);
+                }
+            }
+            seeds.push(t1);
+            let mut out = alloc::vec![t0];
+            for w in seeds.windows(2) {
+                refine(g, ed.c, w[0], w[1], defl, ang, 0, &mut out);
+            }
+            out
+        }
+    }
+}
+
+fn refine(g: &crate::geom::Geo, c: u32, a: f64, b: f64, defl: f64, ang: f64, depth: u32, out: &mut Vec<f64>) {
+    let (pa, pb) = (eval::curve(g, c, a), eval::curve(g, c, b));
+    let m = 0.5 * (a + b);
+    let pm = eval::curve(g, c, m).p;
+    let chord = sub(pb.p, pa.p);
+    let l2 = dot(chord, chord);
+    let dev = if l2 > 0.0 {
+        let t = dot(sub(pm, pa.p), chord) / l2;
+        dist(pm, madd(pa.p, chord, t))
+    } else {
+        dist(pm, pa.p)
+    };
+    let ta = unit(pa.d1, 0.0);
+    let tb = unit(pb.d1, 0.0);
+    let turn = match (ta, tb) {
+        (Some(x), Some(y)) => acos(clamp(dot(x, y), -1.0, 1.0)),
+        _ => 0.0,
+    };
+    if depth < 12 && (dev > 0.6 * defl || turn > ang || depth < 1) {
+        refine(g, c, a, m, defl, ang, depth + 1, out);
+        refine(g, c, m, b, defl, ang, depth + 1, out);
+    } else {
+        out.push(b);
+    }
+}
+
+// ------------------------------------------------------------------ CDT in the plane
+
+struct Tri {
+    v: Vec<[u32; 3]>,
+    n: Vec<[u32; 3]>,
+    /// one triangle incident to each point (for edge lookup by fan walk)
+    vt: Vec<u32>,
+}
+
+#[inline]
+fn orient(a: V2, b: V2, c: V2) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn incircle(a: V2, b: V2, c: V2, d: V2) -> f64 {
+    let (adx, ady) = (a[0] - d[0], a[1] - d[1]);
+    let (bdx, bdy) = (b[0] - d[0], b[1] - d[1]);
+    let (cdx, cdy) = (c[0] - d[0], c[1] - d[1]);
+    let ad = adx * adx + ady * ady;
+    let bd = bdx * bdx + bdy * bdy;
+    let cd = cdx * cdx + cdy * cdy;
+    adx * (bdy * cd - bd * cdy) - ady * (bdx * cd - bd * cdx) + ad * (bdx * cdy - bdy * cdx)
+}
+
+impl Tri {
+    fn opp(&self, t: u32, a: u32, b: u32) -> usize {
+        let v = self.v[t as usize];
+        (0..3).find(|&k| (v[(k + 1) % 3] == a && v[(k + 2) % 3] == b) || (v[(k + 1) % 3] == b && v[(k + 2) % 3] == a)).unwrap_or(0)
+    }
+    /// set t's neighbour across edge k to u, and u's back link
+    fn link(&mut self, t: u32, k: usize, u: u32) {
+        self.n[t as usize][k] = u;
+        if u != NONE {
+            let v = self.v[t as usize];
+            let kk = self.opp(u, v[(k + 1) % 3], v[(k + 2) % 3]);
+            self.n[u as usize][kk] = t;
+        }
+    }
+    fn rot(&self, t: u32, k: usize) -> ([u32; 3], [u32; 3]) {
+        let (v, n) = (self.v[t as usize], self.n[t as usize]);
+        ([v[k], v[(k + 1) % 3], v[(k + 2) % 3]], [n[k], n[(k + 1) % 3], n[(k + 2) % 3]])
+    }
+    /// flip the edge opposite vertex k of t; afterwards t = (a, b, d), u = (a, d, c)
+    fn flip(&mut self, t: u32, k: usize) -> u32 {
+        let ([a, b, c], [u, n_ca, n_ab]) = self.rot(t, k);
+        let j = (0..3).find(|&j| { let x = self.v[u as usize][j]; x != b && x != c }).unwrap();
+        let ([d, _, _], [_, n_bd, n_dc]) = self.rot(u, j);
+        self.v[t as usize] = [a, b, d];
+        self.v[u as usize] = [a, d, c];
+        self.n[t as usize] = [n_bd, u, n_ab];
+        self.n[u as usize] = [n_dc, n_ca, t];
+        self.link(t, 0, n_bd);
+        self.link(u, 1, n_ca);
+        self.touch(t);
+        self.touch(u);
+        u
+    }
+    fn push(&mut self, v: [u32; 3]) -> u32 {
+        self.v.push(v);
+        self.n.push([NONE; 3]);
+        let t = self.v.len() as u32 - 1;
+        self.touch(t);
+        t
+    }
+    fn touch(&mut self, t: u32) {
+        for q in self.v[t as usize] {
+            self.vt[q as usize] = t;
+        }
+    }
+    /// Is (a, b) an edge? Walk the fan of triangles around a.
+    fn has_edge(&self, a: u32, b: u32) -> bool {
+        let start = self.vt[a as usize];
+        let mut t = start;
+        for _ in 0..4096 {
+            let v = self.v[t as usize];
+            if v.contains(&b) {
+                return true;
+            }
+            // next triangle around a: across the edge (a, v[k+1]) where v[k] == a
+            let k = (0..3).find(|&k| v[k] == a).unwrap();
+            let nb = self.n[t as usize][(k + 2) % 3];
+            if nb == NONE || nb == start {
+                break;
+            }
+            t = nb;
+        }
+        // open fan (or very high valence): fall back to a scan
+        self.v.iter().any(|v| v.contains(&a) && v.contains(&b))
+    }
+}
+
+/// Constrained Delaunay triangulation. `segs` are constraint edges (point indices);
+/// returns triangles inside the constraint loops (crossing parity), CCW.
+pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
+    let n = p.len();
+    if n < 3 {
+        return Ok(Vec::new());
+    }
+    let mut lo = [INF2, INF2];
+    let mut hi = [-INF2, -INF2];
+    for q in p {
+        lo = [min(lo[0], q[0]), min(lo[1], q[1])];
+        hi = [max(hi[0], q[0]), max(hi[1], q[1])];
+    }
+    let sz = max(hi[0] - lo[0], hi[1] - lo[1]).max(1e-300);
+    // normalise to the unit square for conditioning; super triangle far outside
+    let mut pts: Vec<V2> = p.iter().map(|q| [(q[0] - lo[0]) / sz, (q[1] - lo[1]) / sz]).collect();
+    pts.push([-100.0, -100.0]);
+    pts.push([100.0, -100.0]);
+    pts.push([0.5, 100.0]);
+    let (s0, s1, s2) = (n as u32, n as u32 + 1, n as u32 + 2);
+    let mut t = Tri { v: Vec::new(), n: Vec::new(), vt: alloc::vec![0; n + 3] };
+    t.push([s0, s1, s2]);
+    let mut last = 0u32;
+    let mut stack: Vec<(u32, usize)> = Vec::new();
+    let eps = 1e-14;
+    // coincident points are merged onto an existing vertex when inserted
+    let mut alias: Vec<u32> = (0..n as u32).collect();
+    for i in 0..n as u32 {
+        let q = pts[i as usize];
+        // walk to the containing triangle
+        let mut cur = last;
+        let mut steps = 0usize;
+        let found = loop {
+            steps += 1;
+            if steps > 4 * t.v.len() + 16 {
+                break None;
+            }
+            let v = t.v[cur as usize];
+            let mut moved = false;
+            for k in 0..3 {
+                let (a, b) = (pts[v[(k + 1) % 3] as usize], pts[v[(k + 2) % 3] as usize]);
+                if orient(a, b, q) < 0.0 {
+                    let nb = t.n[cur as usize][k];
+                    if nb != NONE {
+                        cur = nb;
+                        moved = true;
+                        break;
+                    }
+                }
+            }
+            if !moved {
+                break Some(cur);
+            }
+        };
+        let tt = match found {
+            Some(x) => x,
+            None => {
+                // fallback: linear scan
+                let mut r = NONE;
+                for (j, v) in t.v.iter().enumerate() {
+                    if (0..3).all(|k| orient(pts[v[(k + 1) % 3] as usize], pts[v[(k + 2) % 3] as usize], q) >= 0.0) {
+                        r = j as u32;
+                        break;
+                    }
+                }
+                if r == NONE {
+                    return fail(Code::Internal, i, 1.0);
+                }
+                r
+            }
+        };
+        let v = t.v[tt as usize];
+        if let Some(&dup) = v.iter().find(|&&x| x < n as u32 && dist2(pts[x as usize], q) < 1e-26) {
+            alias[i as usize] = alias[dup as usize];
+            continue;
+        }
+        let o = [
+            orient(pts[v[1] as usize], pts[v[2] as usize], q),
+            orient(pts[v[2] as usize], pts[v[0] as usize], q),
+            orient(pts[v[0] as usize], pts[v[1] as usize], q),
+        ];
+        let on = (0..3).find(|&k| o[k].abs() <= eps * 1e-2);
+        match on {
+            Some(k) if t.n[tt as usize][k] != NONE => {
+                // on edge opposite k: split both triangles into four
+                let ([a, b, c], [u, n_ca, n_ab]) = t.rot(tt, k);
+                let j = (0..3).find(|&j| { let x = t.v[u as usize][j]; x != b && x != c }).unwrap();
+                let ([d, _, _], [_, n_bd, n_dc]) = t.rot(u, j);
+                let t2 = t.push([a, i, c]);
+                let u2 = t.push([d, i, b]);
+                t.v[tt as usize] = [a, b, i];
+                t.v[u as usize] = [d, c, i];
+                t.touch(tt);
+                t.touch(u);
+                t.n[tt as usize] = [u2, t2, n_ab];
+                t.n[t2 as usize] = [u, n_ca, tt];
+                t.n[u as usize] = [t2, u2, n_dc];
+                t.n[u2 as usize] = [tt, n_bd, u];
+                t.link(t2, 1, n_ca);
+                t.link(u2, 1, n_bd);
+                t.link(tt, 2, n_ab);
+                t.link(u, 2, n_dc);
+                for x in [tt, t2, u, u2] {
+                    let kk = (0..3).find(|&m| t.v[x as usize][m] == i).unwrap();
+                    stack.push((x, kk));
+                }
+                last = tt;
+            }
+            _ => {
+                let ([a, b, c], [n_bc, n_ca, n_ab]) = t.rot(tt, 0);
+                let t1 = t.push([b, c, i]);
+                let t2 = t.push([c, a, i]);
+                t.v[tt as usize] = [a, b, i];
+                t.touch(tt);
+                t.n[tt as usize] = [t1, t2, n_ab];
+                t.n[t1 as usize] = [t2, tt, n_bc];
+                t.n[t2 as usize] = [tt, t1, n_ca];
+                t.link(t1, 2, n_bc);
+                t.link(t2, 2, n_ca);
+                t.link(tt, 2, n_ab);
+                stack.push((tt, 2));
+                stack.push((t1, 2));
+                stack.push((t2, 2));
+                last = tt;
+            }
+        }
+        // Lawson legalisation; the new point sits opposite the tested edge
+        while let Some((x, k)) = stack.pop() {
+            let u = t.n[x as usize][k];
+            if u == NONE {
+                continue;
+            }
+            let v = t.v[x as usize];
+            if v[k] != i {
+                continue;
+            }
+            let j = t.opp(u, v[(k + 1) % 3], v[(k + 2) % 3]);
+            let d = t.v[u as usize][j];
+            if incircle(pts[v[0] as usize], pts[v[1] as usize], pts[v[2] as usize], pts[d as usize]) > 0.0 {
+                let u2 = t.flip(x, k);
+                stack.push((x, 0));
+                stack.push((u2, 0));
+            }
+        }
+    }
+    // constraint recovery
+    let key = |a: u32, b: u32| ((a.min(b) as u64) << 32) | a.max(b) as u64;
+    let mut cons: Vec<u64> = Vec::new();
+    for s in segs {
+        let (a, b) = (alias[s[0] as usize], alias[s[1] as usize]);
+        if a != b {
+            cons.push(key(a, b));
+        }
+    }
+    sort_dedup_u64(&mut cons);
+    let has = |t: &Tri, a: u32, b: u32| -> bool { t.has_edge(a, b) };
+    let cross_seg = |pa: V2, pb: V2, pc: V2, pd: V2| -> bool {
+        let (o1, o2) = (orient(pa, pb, pc), orient(pa, pb, pd));
+        let (o3, o4) = (orient(pc, pd, pa), orient(pc, pd, pb));
+        o1 * o2 < 0.0 && o3 * o4 < 0.0
+    };
+    for &cb in &cons {
+        let (a, b) = ((cb >> 32) as u32, cb as u32);
+        if has(&t, a, b) {
+            continue;
+        }
+        let (pa, pb) = (pts[a as usize], pts[b as usize]);
+        let mut guard = 0usize;
+        loop {
+            guard += 1;
+            if guard > 100_000 {
+                return fail(Code::NotConverged, a, b as f64);
+            }
+            // find one edge crossing (a, b) that can be flipped
+            let mut done = true;
+            let mut flipped = false;
+            for x in 0..t.v.len() as u32 {
+                for k in 0..3 {
+                    let v = t.v[x as usize];
+                    let (c, d) = (v[(k + 1) % 3], v[(k + 2) % 3]);
+                    if c == a || c == b || d == a || d == b {
+                        continue;
+                    }
+                    if !cross_seg(pa, pb, pts[c as usize], pts[d as usize]) {
+                        continue;
+                    }
+                    done = false;
+                    let u = t.n[x as usize][k];
+                    if u == NONE {
+                        continue;
+                    }
+                    let j = t.opp(u, c, d);
+                    let e = t.v[u as usize][j];
+                    let f = v[k];
+                    // convex quad (f, c, e, d)?
+                    let (pf, pc, pe, pd) = (pts[f as usize], pts[c as usize], pts[e as usize], pts[d as usize]);
+                    if orient(pf, pc, pe) > 0.0 && orient(pf, pe, pd) > 0.0 {
+                        t.flip(x, k);
+                        flipped = true;
+                        break;
+                    }
+                }
+                if flipped {
+                    break;
+                }
+            }
+            if done || has(&t, a, b) {
+                break;
+            }
+            if !flipped {
+                return fail(Code::NotConverged, a, b as f64);
+            }
+        }
+    }
+    // inside/outside by crossing parity from the super triangle
+    let is_con = |a: u32, b: u32| { let k = key(a, b); let i = lower_bound(&cons, k); i < cons.len() && cons[i] == k };
+    let nt = t.v.len();
+    let mut depth = alloc::vec![-1i32; nt];
+    let mut dq: alloc::collections::VecDeque<u32> = alloc::collections::VecDeque::new();
+    for x in 0..nt {
+        if t.v[x].iter().any(|&q| q >= n as u32) {
+            depth[x] = 0;
+            dq.push_back(x as u32);
+        }
+    }
+    while let Some(x) = dq.pop_front() {
+        let dx = depth[x as usize];
+        for k in 0..3 {
+            let u = t.n[x as usize][k];
+            if u == NONE {
+                continue;
+            }
+            let v = t.v[x as usize];
+            let c = is_con(v[(k + 1) % 3], v[(k + 2) % 3]);
+            let du = dx + c as i32;
+            if depth[u as usize] < 0 || depth[u as usize] > du {
+                depth[u as usize] = du;
+                if c {
+                    dq.push_back(u);
+                } else {
+                    dq.push_front(u);
+                }
+            }
+        }
+    }
+    Ok(t.v.iter().zip(depth.iter()).filter(|(v, d)| **d % 2 == 1 && v.iter().all(|&q| q < n as u32)).map(|(v, _)| *v).collect())
+}
+
+const INF2: f64 = f64::INFINITY;
+#[inline]
+fn dist2(a: V2, b: V2) -> f64 {
+    (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])
+}
+
+// ------------------------------------------------------------------ faces
+
+/// Parameter steps (u, v) for chord deflection and normal angle, estimated from the
+/// normal curvature sampled over the uv box.
+fn face_steps(st: &Store, s: u32, r: [f64; 4], defl: f64, ang: f64) -> [f64; 2] {
+    let mut h = [INF2, INF2];
+    const N: usize = 7;
+    for i in 0..N {
+        for j in 0..N {
+            let u = r[0] + (r[1] - r[0]) * (i as f64 + 0.5) / N as f64;
+            let v = r[2] + (r[3] - r[2]) * (j as f64 + 0.5) / N as f64;
+            let e = eval::surf(&st.g, s, u, v);
+            let Some(nh) = unit(eval::normal(&e), 0.0) else { continue };
+            for (k, (d1, d2)) in [(e.su, e.suu), (e.sv, e.svv)].iter().enumerate() {
+                let kn = abs(dot(*d2, nh));
+                if kn < 1e-300 {
+                    continue;
+                }
+                let l = len(*d1);
+                // a grid cell split in two has centroid deviation ~ h^2 kn / 4; 0.7 leaves room
+                // for the larger triangles that bridge to the boundary
+                let hk = (0.7 * sqrt(4.0 * defl / kn)).min(if l > 0.0 { ang * l / kn } else { INF2 });
+                h[k] = min(h[k], hk);
+            }
+        }
+    }
+    h
+}
+
+pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
+    st.chk(root, None)?;
+    if !(defl > 0.0) || !(ang > 0.0) {
+        return fail(Code::InvalidArg, NONE, defl);
+    }
+    let g = &st.g;
+    let mut m = Mesh::default();
+    // global points: vertices first, then edge interiors, then face interiors
+    let verts = st.explore(root, Kind::Vertex);
+    let mut vid = crate::build::M::default();
+    for (i, v) in verts.iter().enumerate() {
+        vid.set(v.idx(), i as u32);
+    }
+    let mut next_gid = verts.len() as u32;
+    // per edge: params and gids (endpoints are vertex gids)
+    let edges = st.explore(root, Kind::Edge);
+    let mut eslot = crate::build::M::default();
+    let mut eparams: Vec<(Vec<f64>, Vec<u32>, Vec<V3>)> = Vec::new();
+    for e in &edges {
+        let ed = &st.e[e.i()];
+        let ts = edge_params(st, *e, defl, ang);
+        let mut gid = Vec::with_capacity(ts.len());
+        let mut ps = Vec::with_capacity(ts.len());
+        for (k, &t) in ts.iter().enumerate() {
+            if k == 0 || k == ts.len() - 1 {
+                let vi = ed.v[if k == 0 { 0 } else { 1 }];
+                gid.push(vid.get(vi).unwrap());
+                ps.push(st.v[vi as usize].p);
+            } else {
+                gid.push(next_gid);
+                next_gid += 1;
+                ps.push(eval::curve(g, ed.c, t).p);
+            }
+        }
+        let first = (m.edge_pts.len() / 3) as u32;
+        if ed.c != NONE {
+            for p in &ps {
+                m.edge_pts.extend_from_slice(&[p[0] as f32, p[1] as f32, p[2] as f32]);
+            }
+            m.edges.push([e.0, first, ps.len() as u32]);
+        }
+        eslot.set(e.idx(), eparams.len() as u32);
+        eparams.push((ts, gid, ps));
+    }
+    for f in mass::face_uses(st, root) {
+        let s = st.f[f.i()].s;
+        let us = mass::uses(st, f)?;
+        // uv box from boundary samples
+        let loops0 = mass::uv_loops(st, f, 1)?;
+        let mut r = [INF2, -INF2, INF2, -INF2];
+        for l in &loops0 {
+            for p in l {
+                r = [min(r[0], p[0]), max(r[1], p[0]), min(r[2], p[1]), max(r[3], p[1])];
+            }
+        }
+        let mut h = face_steps(st, s, r, defl, ang);
+        // boundary points
+        let mut uv: Vec<V2> = Vec::new();
+        let mut gids: Vec<u32> = Vec::new();
+        let mut p3: Vec<V3> = Vec::new();
+        let mut segs: Vec<[u32; 2]> = Vec::new();
+        let mut wire = u32::MAX;
+        let mut loop_start = 0usize;
+        for (ui, u) in us.iter().enumerate() {
+            if u.wire != wire {
+                wire = u.wire;
+                loop_start = uv.len();
+            }
+            let (ts, gs, ps) = &eparams[eslot.get(u.e.idx()).unwrap() as usize];
+            let ed = &st.e[u.e.i()];
+            let rev = u.t0 > u.t1;
+            let cnt = ts.len();
+            if ed.c == NONE {
+                // degenerate: sample in uv with the face's steps; all map to the vertex
+                let a = eval::curve2(g, u.c2, u.t0)[0];
+                let b = eval::curve2(g, u.c2, u.t1)[0];
+                let k = (abs(b[0] - a[0]) / h[0]).max(abs(b[1] - a[1]) / h[1]);
+                let k = if k.is_finite() { (ceil(k) as usize).clamp(1, 10_000) } else { 1 };
+                for j in 0..k {
+                    let t = u.t0 + (u.t1 - u.t0) * j as f64 / k as f64;
+                    uv.push(eval::curve2(g, u.c2, t)[0]);
+                    gids.push(gs[0]);
+                    p3.push(ps[0]);
+                }
+            } else {
+                for j in 0..cnt - 1 {
+                    let idx = if rev { cnt - 1 - j } else { j };
+                    uv.push(eval::curve2(g, u.c2, ts[idx])[0]);
+                    gids.push(gs[idx]);
+                    p3.push(ps[idx]);
+                }
+            }
+            let end_of_loop = ui + 1 == us.len() || us[ui + 1].wire != wire;
+            let n = uv.len();
+            if end_of_loop {
+                for j in loop_start..n {
+                    segs.push([j as u32, if j + 1 == n { loop_start } else { j + 1 } as u32]);
+                }
+            }
+        }
+        // interior grid
+        let (mut nu, mut nv) = (ceil((r[1] - r[0]) / h[0]), ceil((r[3] - r[2]) / h[1]));
+        nu = if nu.is_finite() { nu.max(1.0) } else { 1.0 };
+        nv = if nv.is_finite() { nv.max(1.0) } else { 1.0 };
+        while nu * nv > MAX_FACE_POINTS as f64 {
+            nu = ceil(nu * 0.7);
+            nv = ceil(nv * 0.7);
+        }
+        h = [(r[1] - r[0]) / nu, (r[3] - r[2]) / nv];
+        // metric scale for triangulation
+        let mid = eval::surf(g, s, 0.5 * (r[0] + r[1]), 0.5 * (r[2] + r[3]));
+        let (mu, mv) = (len(mid.su).max(1e-12), len(mid.sv).max(1e-12));
+        let loops = {
+            let mut ls: Vec<Vec<V2>> = Vec::new();
+            let mut cur: Vec<V2> = Vec::new();
+            for (k, sg) in segs.iter().enumerate() {
+                cur.push(uv[sg[0] as usize]);
+                if sg[1] as usize <= sg[0] as usize || k + 1 == segs.len() {
+                    ls.push(core::mem::take(&mut cur));
+                }
+            }
+            ls
+        };
+        let clear = 0.3 * min(h[0] * mu, h[1] * mv);
+        for i in 1..nu as usize {
+            for j in 1..nv as usize {
+                let q = [r[0] + h[0] * i as f64, r[2] + h[1] * j as f64];
+                if !mass::inside_uv(&loops, q) {
+                    continue;
+                }
+                // keep away from the boundary to avoid slivers
+                let near = segs.iter().any(|sg| {
+                    let (a, b) = (uv[sg[0] as usize], uv[sg[1] as usize]);
+                    seg_dist([(q[0] - a[0]) * mu, (q[1] - a[1]) * mv], [(b[0] - a[0]) * mu, (b[1] - a[1]) * mv]) < clear
+                });
+                if near {
+                    continue;
+                }
+                uv.push(q);
+                gids.push(next_gid);
+                next_gid += 1;
+                p3.push(eval::surf(g, s, q[0], q[1]).p);
+            }
+        }
+        if uv.len() > MAX_FACE_POINTS {
+            return fail(Code::Limit, f.0, uv.len() as f64);
+        }
+        let scaled: Vec<V2> = uv.iter().map(|q| [q[0] * mu, q[1] * mv]).collect();
+        let tris = cdt(&scaled, &segs)?;
+        let base = (m.pos.len() / 3) as u32;
+        let sgn = if f.rev() { -1.0 } else { 1.0 };
+        for (k, q) in uv.iter().enumerate() {
+            let e = eval::surf(g, s, q[0], q[1]);
+            let n = unit(scale(eval::normal(&e), sgn), 0.0).unwrap_or([0.0, 0.0, 0.0]);
+            let p = p3[k];
+            m.pos.extend_from_slice(&[p[0] as f32, p[1] as f32, p[2] as f32]);
+            m.nrm.extend_from_slice(&[n[0] as f32, n[1] as f32, n[2] as f32]);
+            m.gid.push(gids[k]);
+        }
+        let t0 = (m.tri.len() / 3) as u32;
+        for tr in tris {
+            let [a, b, c] = tr;
+            let (ga, gb, gc) = (gids[a as usize], gids[b as usize], gids[c as usize]);
+            if ga == gb || gb == gc || ga == gc {
+                continue; // collapsed at a pole
+            }
+            if f.rev() {
+                m.tri.extend_from_slice(&[base + a, base + c, base + b]);
+            } else {
+                m.tri.extend_from_slice(&[base + a, base + b, base + c]);
+            }
+        }
+        m.faces.push([f.0, t0, (m.tri.len() / 3) as u32 - t0]);
+    }
+    Ok(m)
+}
+
+fn seg_dist(q: V2, b: V2) -> f64 {
+    let l2 = b[0] * b[0] + b[1] * b[1];
+    let t = if l2 > 0.0 { clamp((q[0] * b[0] + q[1] * b[1]) / l2, 0.0, 1.0) } else { 0.0 };
+    sqrt(dist2(q, [b[0] * t, b[1] * t]))
+}
+
+impl Mesh {
+    /// Welded check: every mesh edge (by global ids) used exactly twice, in opposite
+    /// directions. Returns (edges used once, edges used >2 times or same direction).
+    pub fn manifold_errors(&self) -> (usize, usize) {
+        // (min << 33 | max << 1 | direction) per triangle edge
+        let mut es: Vec<u64> = Vec::new();
+        for t in self.tri.chunks(3) {
+            for k in 0..3 {
+                let (a, b) = (self.gid[t[k] as usize] as u64, self.gid[t[(k + 1) % 3] as usize] as u64);
+                es.push((a.min(b) << 33) | (a.max(b) << 1) | (a < b) as u64);
+            }
+        }
+        sort_u64(&mut es);
+        let (mut open, mut bad) = (0, 0);
+        let mut i = 0;
+        while i < es.len() {
+            let mut j = i;
+            let mut s = 0i32;
+            while j < es.len() && es[j] >> 1 == es[i] >> 1 {
+                s += if es[j] & 1 == 1 { 1 } else { -1 };
+                j += 1;
+            }
+            match j - i {
+                1 => open += 1,
+                2 if s == 0 => {}
+                _ => bad += 1,
+            }
+            i = j;
+        }
+        (open, bad)
+    }
+    /// Enclosed volume of the triangle mesh (divergence theorem).
+    pub fn volume(&self) -> f64 {
+        let p = |i: u32| [self.pos[3 * i as usize] as f64, self.pos[3 * i as usize + 1] as f64, self.pos[3 * i as usize + 2] as f64];
+        self.tri.chunks(3).map(|t| dot(p(t[0]), cross(p(t[1]), p(t[2]))) / 6.0).sum()
+    }
+}

@@ -76,11 +76,11 @@ export class Kernel {
     return this._geom(22, [degree, points.length, weights ? 1 : 0, points, weights || [], knots]);
   }
   // ---- surfaces
-  plane(f) { return this._geom(10, [frame(f)]); }
-  cylinder(f, r) { return this._geom(11, [frame(f), r]); }
-  cone(f, r, semiAngle) { return this._geom(12, [frame(f), r, semiAngle]); }
-  sphere(f, r) { return this._geom(13, [frame(f), r]); }
-  torus(f, R, r) { return this._geom(14, [frame(f), R, r]); }
+  planeSurface(f) { return this._geom(10, [frame(f)]); }
+  cylinderSurface(f, r) { return this._geom(11, [frame(f), r]); }
+  coneSurface(f, r, semiAngle) { return this._geom(12, [frame(f), r, semiAngle]); }
+  sphereSurface(f, r) { return this._geom(13, [frame(f), r]); }
+  torusSurface(f, R, r) { return this._geom(14, [frame(f), R, r]); }
   /** points: rows along u, each row nv points along v */
   nurbsSurface({ degree: [du, dv], points, weights, knotsU, knotsV }) {
     return this._geom(15, [du, dv, points.length, points[0].length, weights ? 1 : 0, points, (weights || []).flat(), knotsU, knotsV]);
@@ -110,8 +110,8 @@ export class Kernel {
   }
   check(s) {
     const valid = !!this.x.nk_check(s);
-    const [freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs, code, entity] = this._out(8);
-    return { valid, freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs,
+    const [freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs, badVertices, badPcurves, badLoops, code, entity] = this._out(11);
+    return { valid, freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs, badVertices, badPcurves, badLoops,
       first: valid ? null : { code, codeName: ERRORS[code], entity } };
   }
   euler(s) {
@@ -119,6 +119,52 @@ export class Kernel {
     const [v, e, f, l, sh, g] = this._out(6, Int32Array);
     return { vertices: v, edges: e, faces: f, loops: l, shells: sh, genus: g === -2147483648 ? null : g };
   }
+  explore(s, kind) { const n = this.x.nk_explore(s, KINDS.indexOf(kind)); if (n === NONE || n === -1) throw this._err(); return this._out(n >>> 0); }
+  children(s) { const n = this.x.nk_children(s) >>> 0; if (n === NONE) throw this._err(); return this._out(n); }
+  _info(s, n) { this._st(this.x.nk_info(s)); return this._out(n, Float64Array); }
+  vertexPoint(v) { return this._info(v, 3); }
+  edgeInfo(e) { const [c, t0, t1, tol] = this._info(e, 4); return { curve: c < 0 ? null : c, range: [t0, t1], tolerance: tol }; }
+  faceSurface(f) { return this._info(f, 1)[0]; }
+  surfaceEval(s, u, v) { this._st(this.x.nk_surf_eval(s, u, v)); const o = this._out(12, Float64Array); return { point: o.slice(0, 3), du: o.slice(3, 6), dv: o.slice(6, 9), normal: o.slice(9, 12) }; }
+  curveEval(c, t) { this._st(this.x.nk_curve_eval(c, t)); const o = this._out(9, Float64Array); return { point: o.slice(0, 3), d1: o.slice(3, 6), d2: o.slice(6, 9) }; }
+
+  // ---- solids and sweeps (frame optional: {origin, axis, xDir})
+  _prim(t, f, p) { return this._h(this.x.nk_prim(t, this._f64([...frame(f), ...p]))); }
+  box(dx, dy, dz, f) { return this._prim(0, f, [dx, dy, dz]); }
+  cylinder(r, h, f) { return this._prim(1, f, [r, h]); }
+  cone(r1, r2, h, f) { return this._prim(2, f, [r1, r2, h]); }
+  sphere(r, f) { return this._prim(3, f, [r]); }
+  torus(R, r, f) { return this._prim(4, f, [R, r]); }
+  polygon(points, closed = true) { return this._h(this.x.nk_polygon(this._f64(points.flat()) / 3, closed ? 1 : 0)); }
+  lineEdge(v0, v1) { return this._h(this.x.nk_line_edge(v0, v1)); }
+  arc3(v0, mid, v1) { return this._h(this.x.nk_arc3(v0, mid[0], mid[1], mid[2], v1)); }
+  planarFace(wires) { return this._h(this.x.nk_planar_face(this._u32(wires))); }
+  extrude(face, v) { return this._h(this.x.nk_extrude(face, v[0], v[1], v[2])); }
+  revolve(face, origin, axis, angle = 2 * Math.PI) { return this._h(this.x.nk_revolve(face, ...origin, ...axis, angle)); }
+
+  // ---- properties and display
+  massProperties(s) {
+    this._st(this.x.nk_mass(s));
+    const o = this._out(17, Float64Array);
+    return { area: o[0], volume: o[1], center: o.slice(2, 5), inertia: [o.slice(5, 8), o.slice(8, 11), o.slice(11, 14)], areaCenter: o.slice(14, 17) };
+  }
+  boundingBox(s) { this._st(this.x.nk_bbox(s)); const o = this._out(6, Float64Array); return { min: o.slice(0, 3), max: o.slice(3, 6) }; }
+  /** Triangle mesh for display; deflection = max chord distance, angle in radians. */
+  tessellate(s, { deflection = 0.1, angle = 0.5 } = {}) {
+    const x = this.x;
+    this._h(x.nk_mesh(s, deflection, angle));
+    const arr = (i, T) => new T(x.memory.buffer, x.nk_mesh_ptr(i), x.nk_mesh_len(i)).slice();
+    const f = arr(4, Uint32Array), e = arr(6, Uint32Array);
+    const m = {
+      positions: arr(0, Float32Array), normals: arr(1, Float32Array), ids: arr(2, Uint32Array), indices: arr(3, Uint32Array),
+      faces: Array.from({ length: f.length / 3 }, (_, i) => ({ face: f[3 * i], start: f[3 * i + 1], count: f[3 * i + 2] })),
+      edgePoints: arr(5, Float32Array),
+      edges: Array.from({ length: e.length / 3 }, (_, i) => ({ edge: e[3 * i], start: e[3 * i + 1], count: e[3 * i + 2] })),
+    };
+    x.nk_mesh_free();
+    return m;
+  }
+
   tag(s) { const t = this.x.nk_tag(s) >>> 0; if (t === NONE) throw new NanoError(2, s, 0); return t; }
   modified(op, tag) { return this._out(this.x.nk_hist(op, 0, tag)); }
   generated(op, tag) { return this._out(this.x.nk_hist(op, 1, tag)); }

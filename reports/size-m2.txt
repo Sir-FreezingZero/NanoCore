@@ -1,0 +1,53 @@
+Nano Kernel size report: m2  (2026-12-05T15:09:35)
+Command: tools/size.py m2   (runs tools/build.sh: cargo --profile wasm -Oz LTO panic=immediate-abort, wasm-opt -Oz, terser)
+
+Shipped files (uncompressed bytes):
+  dist/nano.wasm     107,661   gzip -9:   46,822
+  dist/nano.js         6,897   gzip -9:    2,526
+  TOTAL              114,558   gzip -9:   49,348
+  Hard limit 1,000,000: headroom 885,442 bytes (88.5%)
+  Target     900,000: headroom 785,442 bytes
+
+wasm sections: code 105,700, data 686, export 578, type 352, function 291, elem 20, global 11, table 7, memory 5, datacount 3
+
+Per-module budget (estimated shipped bytes; see tools/size.py docstring):
+  module            used    budget   use%
+  js_glue          6,897    25,000  27.6%
+  runtime          8,477    25,000  33.9%
+  math             2,366     8,000  29.6%
+  core_types         509     3,000  17.0%
+  topo            12,490    30,000  41.6%
+  lineage            603    20,000   3.0%
+  api              3,950    45,000   8.8%
+  geom            17,100    95,000  18.0%
+  build           34,035    60,000  56.7%
+  isect                0   140,000   0.0%
+  bool                 0   100,000   0.0%
+  blend                0    70,000   0.0%
+  offset               0    50,000   0.0%
+  heal             3,615    45,000   8.0%
+  mesh            16,349    35,000  46.7%
+  query            8,168    30,000  27.2%
+  step                 0    90,000   0.0%
+  io                   0    20,000   0.0%
+  reserve              0     9,000   0.0%
+  sum            114,559   900,000
+
+twiggy top (shipped code with names, after inlining):
+ Shallow Bytes │ Shallow % │ Item
+───────────────┼───────────┼─────────────────────────────────────────────────────
+         20231 ┊    15.77% ┊ "function names" subsection
+         13956 ┊    10.88% ┊ nk_mesh
+         10895 ┊     8.49% ┊ nano_kernel[c085c86c9732944d]::build::revolve
+          6361 ┊     4.96% ┊ nano_kernel[c085c86c9732944d]::build::extrude
+          4936 ┊     3.85% ┊ nano_kernel[c085c86c9732944d]::eval::surf
+          3735 ┊     2.91% ┊ nk_prim
+          3682 ┊     2.87% ┊ nk_check
+          2457 ┊     1.92% ┊ nk_bbox
+          2316 ┊     1.81% ┊ nk_geom
+          2127 ┊     1.66% ┊ nk_hash
+          1776 ┊     1.38% ┊ nano_kernel[c085c86c9732944d]::build::oriented_shell
+          1718 ┊     1.34% ┊ nano_kernel[c085c86c9732944d]::build::planar_face
+         54076 ┊    42.16% ┊ ... and 399 more.
+        128266 ┊   100.00% ┊ Σ [411 Total Rows]
+

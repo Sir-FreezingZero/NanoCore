@@ -299,7 +299,7 @@ pub extern "C" fn nk_make(kind: u32, n: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn nk_face(s: u32, n: u32, tol: f64) -> u32 {
     let r = buf_refs(n as usize);
-    ret(k().face(s, &r, tol))
+    ret(crate::build::face_auto(k(), s, &r, tol))
 }
 /// Reverse an oriented reference (no new entity).
 #[no_mangle]
@@ -317,16 +317,17 @@ pub extern "C" fn nk_counts(root: u32) -> u32 {
     out_u32(&st.counts(S(root)));
     0
 }
-/// Topology check. Buffer: free, nonmanifold, orientation, open wires, tolerance,
-/// bad refs, first error code, first entity. Returns 1 if valid.
+/// Full validity check (topology + geometry). Buffer: free, nonmanifold, orientation,
+/// open wires, tolerance, bad refs, bad vertices, bad pcurves, bad loops, first error
+/// code, first entity. Returns 1 if valid.
 #[no_mangle]
 pub extern "C" fn nk_check(root: u32) -> u32 {
-    let r = k().check(S(root));
+    let r = crate::valid::check(k(), S(root));
     let (c, e) = match r.first {
         Some(x) => (x.code as u32, x.entity),
         None => (0, NONE),
     };
-    out_u32(&[r.free_edges, r.nonmanifold_edges, r.bad_orientation, r.open_wires, r.bad_tolerance, r.bad_refs, c, e]);
+    out_u32(&[r.free_edges, r.nonmanifold_edges, r.bad_orientation, r.open_wires, r.bad_tolerance, r.bad_refs, r.bad_vertices, r.bad_pcurves, r.bad_loops, c, e]);
     r.ok() as u32
 }
 /// Euler data to buffer as i32: V E F L S genus (i32::MIN if not integral).
@@ -393,4 +394,259 @@ pub extern "C" fn nk_hist(op: u32, kind: u32, tag: u32) -> u32 {
         }
         _ => st.deleted(op, tag) as u32,
     }
+}
+
+// ------------------------------------------------------------------ milestone 2
+
+#[allow(static_mut_refs)]
+fn out_f64(v: &[f64]) {
+    unsafe {
+        if BUF.len() < v.len() {
+            BUF.resize(v.len(), 0);
+        }
+        for (i, x) in v.iter().enumerate() {
+            BUF[i] = x.to_bits();
+        }
+    }
+}
+
+/// Refuse heavy work when the heap is within 1/8 of the memory cap.
+fn guard() -> R<()> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (u, c) = (crate::rt::used(), crate::rt::cap());
+        if u > c - c / 8 {
+            return Err(Error::new(Code::OutOfMemory, NONE, u as f64));
+        }
+    }
+    Ok(())
+}
+
+/// Primitive solids. Buffer: frame (origin, axis, x dir) then parameters.
+/// 0 box dx dy dz | 1 cylinder r h | 2 cone r1 r2 h | 3 sphere r | 4 torus R r
+#[no_mangle]
+pub extern "C" fn nk_prim(t: u32, n: u32) -> u32 {
+    let a = buf_f64(n as usize);
+    ret((|| {
+        guard()?;
+        need(&a, 9 + [3, 2, 3, 1, 2][(t as usize).min(4)])?;
+        let f = frame(&a, 0)?;
+        let st = k();
+        match t {
+            0 => crate::build::make_box(st, f, a[9], a[10], a[11]),
+            1 => crate::build::cylinder(st, f, a[9], a[10]),
+            2 => crate::build::cone(st, f, a[9], a[10], a[11]),
+            3 => crate::build::sphere(st, f, a[9]),
+            4 => crate::build::torus(st, f, a[9], a[10]),
+            _ => Err(Error::new(Code::InvalidArg, NONE, t as f64)),
+        }
+    })())
+}
+/// Wire through n points (3n f64 in the buffer); closed if `closed` != 0.
+#[no_mangle]
+pub extern "C" fn nk_polygon(n: u32, closed: u32) -> u32 {
+    let a = buf_f64(3 * n as usize);
+    let p: Vec<V3> = a.chunks(3).map(|q| [q[0], q[1], q[2]]).collect();
+    ret(crate::build::polygon(k(), &p, closed != 0))
+}
+#[no_mangle]
+pub extern "C" fn nk_line_edge(a: u32, b: u32) -> u32 {
+    let st = k();
+    ret(st.chk(S(a), Some(crate::topo::Kind::Vertex)).and_then(|_| st.chk(S(b), Some(crate::topo::Kind::Vertex))).and_then(|_| crate::build::line_edge(st, S(a), S(b))))
+}
+/// Arc from vertex a through point (x, y, z) to vertex b.
+#[no_mangle]
+pub extern "C" fn nk_arc3(a: u32, x: f64, y: f64, z: f64, b: u32) -> u32 {
+    let st = k();
+    ret(st.chk(S(a), Some(crate::topo::Kind::Vertex)).and_then(|_| st.chk(S(b), Some(crate::topo::Kind::Vertex))).and_then(|_| crate::build::arc3(st, S(a), [x, y, z], S(b))))
+}
+/// Planar face from n wires in the buffer (first = outer).
+#[no_mangle]
+pub extern "C" fn nk_planar_face(n: u32) -> u32 {
+    let w = buf_refs(n as usize);
+    ret(crate::build::planar_face(k(), &w))
+}
+#[no_mangle]
+pub extern "C" fn nk_extrude(face: u32, x: f64, y: f64, z: f64) -> u32 {
+    ret(guard().and_then(|_| crate::build::extrude(k(), S(face), [x, y, z])))
+}
+#[no_mangle]
+pub extern "C" fn nk_revolve(face: u32, ox: f64, oy: f64, oz: f64, ax: f64, ay: f64, az: f64, ang: f64) -> u32 {
+    ret(guard().and_then(|_| crate::build::revolve(k(), S(face), [ox, oy, oz], [ax, ay, az], ang)))
+}
+/// Mass properties to buffer: area, volume, centre(3), inertia(9), area centre(3).
+#[no_mangle]
+pub extern "C" fn nk_mass(root: u32) -> u32 {
+    match crate::mass::props(k(), S(root)) {
+        Ok(m) => {
+            let mut v = alloc::vec![m.area, m.volume];
+            v.extend_from_slice(&m.center);
+            for r in m.inertia {
+                v.extend_from_slice(&r);
+            }
+            v.extend_from_slice(&m.area_center);
+            out_f64(&v);
+            0
+        }
+        Err(e) => status(Err(e)),
+    }
+}
+/// Exact bounding box to buffer: xmin ymin zmin xmax ymax zmax.
+#[no_mangle]
+pub extern "C" fn nk_bbox(root: u32) -> u32 {
+    match crate::mass::bbox(k(), S(root)) {
+        Ok(b) => {
+            out_f64(&b);
+            0
+        }
+        Err(e) => status(Err(e)),
+    }
+}
+
+static mut MESH: Option<crate::mesh::Mesh> = None;
+
+/// Tessellate; returns the triangle count (NONE on error). Arrays via nk_mesh_ptr/len.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_mesh(root: u32, defl: f64, ang: f64) -> u32 {
+    unsafe { MESH = None };
+    match guard().and_then(|_| crate::mesh::tessellate(k(), S(root), defl, ang)) {
+        Ok(m) => {
+            let n = (m.tri.len() / 3) as u32;
+            unsafe { MESH = Some(m) };
+            n
+        }
+        Err(e) => {
+            set_err(e);
+            NONE
+        }
+    }
+}
+/// Mesh arrays: 0 pos f32, 1 nrm f32, 2 gid u32, 3 tri u32, 4 faces u32 x3,
+/// 5 edge points f32, 6 edges u32 x3. Pointer and element count.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_mesh_ptr(i: u32) -> u32 {
+    unsafe {
+        match &MESH {
+            Some(m) => match i {
+                0 => m.pos.as_ptr() as u32,
+                1 => m.nrm.as_ptr() as u32,
+                2 => m.gid.as_ptr() as u32,
+                3 => m.tri.as_ptr() as u32,
+                4 => m.faces.as_ptr() as u32,
+                5 => m.edge_pts.as_ptr() as u32,
+                _ => m.edges.as_ptr() as u32,
+            },
+            None => 0,
+        }
+    }
+}
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_mesh_len(i: u32) -> u32 {
+    unsafe {
+        match &MESH {
+            Some(m) => (match i {
+                0 => m.pos.len(),
+                1 => m.nrm.len(),
+                2 => m.gid.len(),
+                3 => m.tri.len(),
+                4 => m.faces.len() * 3,
+                5 => m.edge_pts.len(),
+                _ => m.edges.len() * 3,
+            }) as u32,
+            None => 0,
+        }
+    }
+}
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_mesh_free() {
+    unsafe { MESH = None };
+}
+
+/// Unique sub-shapes of a kind; count returned, refs in the buffer.
+#[no_mangle]
+pub extern "C" fn nk_explore(root: u32, kind: u32) -> u32 {
+    let st = k();
+    if let Err(e) = st.chk(S(root), None) {
+        return status(Err(e));
+    }
+    let v: Vec<u32> = st.explore(S(root), crate::topo::KINDS[(kind as usize).min(6)]).iter().map(|s| s.0).collect();
+    out_u32(&v);
+    v.len() as u32
+}
+/// Direct children (with orientation); count returned, refs in the buffer.
+#[no_mangle]
+pub extern "C" fn nk_children(s: u32) -> u32 {
+    let st = k();
+    if let Err(e) = st.chk(S(s), None) {
+        return status(Err(e));
+    }
+    let v: Vec<u32> = if S(s).kind() == crate::topo::Kind::Edge {
+        st.e[S(s).i()].v.iter().map(|v| S::new(crate::topo::Kind::Vertex, *v).0).collect()
+    } else {
+        st.kids(S(s)).iter().map(|c| c.xor(S(s).rev()).0).collect()
+    };
+    out_u32(&v);
+    v.len() as u32
+}
+/// Entity data to buffer (f64): vertex: x y z tol | edge: curve t0 t1 tol (curve = -1 if
+/// degenerate) | face: surface tol. Returns 0 or error code.
+#[no_mangle]
+pub extern "C" fn nk_info(s: u32) -> u32 {
+    let st = k();
+    if let Err(e) = st.chk(S(s), None) {
+        return status(Err(e));
+    }
+    let x = S(s);
+    let v: Vec<f64> = match x.kind() {
+        crate::topo::Kind::Vertex => {
+            let v = &st.v[x.i()];
+            alloc::vec![v.p[0], v.p[1], v.p[2], v.tol]
+        }
+        crate::topo::Kind::Edge => {
+            let e = &st.e[x.i()];
+            alloc::vec![if e.c == NONE { -1.0 } else { e.c as f64 }, e.t[0], e.t[1], e.tol]
+        }
+        crate::topo::Kind::Face => {
+            let f = &st.f[x.i()];
+            alloc::vec![f.s as f64, f.tol]
+        }
+        _ => alloc::vec![],
+    };
+    out_f64(&v);
+    0
+}
+/// Surface evaluation: buffer gets point, Su, Sv, unit normal (12 f64).
+#[no_mangle]
+pub extern "C" fn nk_surf_eval(s: u32, u: f64, v: f64) -> u32 {
+    let st = k();
+    if let Err(e) = st.g.chk_surf(s) {
+        return status(Err(e));
+    }
+    let e = crate::eval::surf(&st.g, s, u, v);
+    let n = crate::math::unit(crate::eval::normal(&e), 0.0).unwrap_or([0.0; 3]);
+    let mut o = Vec::with_capacity(12);
+    for x in [e.p, e.su, e.sv, n] {
+        o.extend_from_slice(&x);
+    }
+    out_f64(&o);
+    0
+}
+/// Curve evaluation: buffer gets point, first and second derivative (9 f64).
+#[no_mangle]
+pub extern "C" fn nk_curve_eval(c: u32, t: f64) -> u32 {
+    let st = k();
+    if let Err(e) = st.g.chk_curve(c) {
+        return status(Err(e));
+    }
+    let e = crate::eval::curve(&st.g, c, t);
+    let mut o = Vec::with_capacity(9);
+    for x in [e.p, e.d1, e.d2] {
+        o.extend_from_slice(&x);
+    }
+    out_f64(&o);
+    0
 }

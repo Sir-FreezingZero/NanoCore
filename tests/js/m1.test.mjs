@@ -27,7 +27,7 @@ function cube(s) {
     const [p0, p1, p3] = [P[f[0]], P[f[1]], P[f[3]]];
     const u = p1.map((x, j) => x - p0[j]), v = p3.map((x, j) => x - p0[j]);
     const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    return k.face(k.plane({ origin: p0, axis: n, xDir: u }), [k.wire(es)]);
+    return k.face(k.planeSurface({ origin: p0, axis: n, xDir: u }), [k.wire(es)]);
   });
   return { solid: k.solid([k.shell(faces)]), faces };
 }
@@ -48,7 +48,7 @@ ok(!chk2.valid && chk2.badOrientation === 4 && chk2.first.codeName === 'Orientat
 ok(k.check(solid).valid, 'input solid unchanged (non-destructive)');
 
 // structured errors
-try { k.cylinder({}, -1); ok(false, 'negative radius rejected'); }
+try { k.cylinderSurface({}, -1); ok(false, 'negative radius rejected'); }
 catch (e) { ok(e instanceof NanoError && e.codeName === 'Degenerate' && e.info === -1 && e.entity === null, `error ${e.message}`); }
 try { k.edge(k.line([0, 0, 0], [1, 0, 0]), 0, 1, faces[0], faces[1]); ok(false, 'wrong kind'); }
 catch (e) { ok(e.codeName === 'WrongKind' && e.entity === faces[0], `error ${e.message}`); }
@@ -60,7 +60,7 @@ catch (e) { ok(e.codeName === 'InvalidArg', `error ${e.message}`); }
 // geometry table entries all construct
 const curve = k.nurbsCurve({ degree: 2, points: [[1, 0, 0], [1, 1, 0], [0, 1, 0]], weights: [1, Math.SQRT1_2, 1], knots: [0, 0, 0, 1, 1, 1] });
 const surf = k.nurbsSurface({ degree: [1, 1], points: [[[0, 0, 0], [0, 1, 0]], [[1, 0, 0], [1, 1, 1]]], knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1] });
-const ids = [k.circle({}, 2), k.ellipse({ axis: [0, 1, 0] }, 3, 1), curve, surf, k.cone({}, 1, 0.3), k.sphere({}, 2), k.torus({}, 5, 1),
+const ids = [k.circle({}, 2), k.ellipse({ axis: [0, 1, 0] }, 3, 1), curve, surf, k.coneSurface({}, 1, 0.3), k.sphereSurface({}, 2), k.torusSurface({}, 5, 1),
   k.extrusionSurface(curve, [0, 0, 1]), k.revolutionSurface(curve, [0, 0, 0], [0, 0, 1]), k.offsetSurface(surf, 0.5),
   k.line2([0, 0], [1, 0]), k.circle2([0, 0], [1, 0], 1), k.nurbsCurve2({ degree: 1, points: [[0, 0], [1, 1]], knots: [0, 0, 1, 1] })];
 ok(ids.every(i => Number.isInteger(i) && i >= 0), `geometry ids ${ids}`);

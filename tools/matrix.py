@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Regenerates the parity matrix and summary in CAPABILITIES.md from the table below.
+
+Status: Done = implemented and verified by passing tests (counts toward the score);
+Partial = some behaviour exists and is tested but not usable end to end (does not
+count); Planned Mx = not started. Edit ROWS when a capability changes, then run
+  tools/matrix.py <label>   (reads reports/size-<label>.txt for the package size)
+"""
+import os, re, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+T1, T2 = "tests/m1_data_model.rs", "tests/m2_build.rs"
+TM, TE, TJ = "tests/m2_mesh.rs", "src/eval.rs tests", "tests/js/m2.test.mjs"
+GEO = f"Evaluation with 1st/2nd derivatives checked against finite differences ({TE}); used end to end by primitives and sweeps matched to OCCT ({T2})"
+
+ROWS = []
+def R(tier, cap, occt, status, ev, bytes_):
+    ROWS.append((cap, occt, tier, status, ev, bytes_))
+
+for cap, occt in [("Vertex", "TopoDS_Vertex"), ("Edge (incl. degenerate, closed, seam)", "TopoDS_Edge"), ("Wire", "TopoDS_Wire"),
+                  ("Face (bounded by wires; natural bounds for closed surfaces)", "TopoDS_Face"), ("Shell", "TopoDS_Shell"),
+                  ("Solid (outer shell + voids)", "TopoDS_Solid"), ("Compound (nested, shared children)", "TopoDS_Compound")]:
+    R(1, "Topology: " + cap, occt, "Done", f"{T1} (cube, holed box genus 1, seams, poles, torus, compounds); voids in {T2} revolve_variants", "topo")
+for cap, occt in [("Lines, circles, ellipses", "Geom_Line / Geom_Circle / Geom_Ellipse"), ("Plane", "Geom_Plane"), ("Cylinder", "Geom_CylindricalSurface"),
+                  ("Cone", "Geom_ConicalSurface"), ("Sphere", "Geom_SphericalSurface"), ("Torus", "Geom_ToroidalSurface"),
+                  ("Bezier curves", "Geom_BezierCurve"), ("Bezier surfaces", "Geom_BezierSurface"), ("B-spline/NURBS curves", "Geom_BSplineCurve"),
+                  ("B-spline/NURBS surfaces", "Geom_BSplineSurface")]:
+    R(1, "Geometry: " + cap, occt, "Done", GEO, "geom")
+R(1, "Geometry: pcurves (2D curves on surfaces, seams)", "Geom2d_* / BRep_CurveOnSurface", "Done",
+  f"Exact plane pcurves for lines/conics/NURBS; seam pairs on periodic faces; consistency with 3D curves checked by valid::check ({T2} geometric_validity)", "build, heal")
+R(1, "Geometry: trimmed surfaces (face bounds)", "Geom_RectangularTrimmedSurface / face bounds", "Done",
+  f"Mass properties and tessellation integrate/triangulate trimmed (u,v) domains incl. holes ({T2} extrude_variants, {TM} complex_profiles)", "query, mesh")
+for cap, occt, ev in [("Box", "BRepPrimAPI_MakeBox", "OCCT match"), ("Cylinder", "BRepPrimAPI_MakeCylinder", "OCCT match"), ("Cone", "BRepPrimAPI_MakeCone", "OCCT match; pointed and inverted cones analytic"),
+                      ("Sphere", "BRepPrimAPI_MakeSphere", "OCCT match"), ("Torus", "BRepPrimAPI_MakeTorus", "OCCT match")]:
+    R(1, "Primitive: " + cap, occt, "Done", f"Topology counts, volume, area, centre, inertia, bbox vs OCCT within 1e-9 (worst 1e-12): {T2} primitives_match_occt; {TJ}; {ev}", "build")
+R(1, "Primitive: prism / extrude", "BRepPrimAPI_MakePrism", "Done", f"24-edge star vs OCCT; slot with arcs + hole straight/oblique/downward (analytic volumes); lineage: {T2}", "build")
+R(1, "Primitive: revolve", "BRepPrimAPI_MakeRevol", "Done", f"Full/partial, Pappus volumes, poles shared by caps, void shells, NURBS profile: {T2} revolve_variants", "build")
+for cap, occt in [("Union", "BRepAlgoAPI_Fuse"), ("Subtract", "BRepAlgoAPI_Cut"), ("Intersect", "BRepAlgoAPI_Common"), ("Section", "BRepAlgoAPI_Section"),
+                  ("Split", "BRepAlgoAPI_Splitter"), ("General fuse", "BOPAlgo_Builder")]:
+    R(1, "Boolean: " + cap, occt, "Planned M4", "-", "0")
+R(1, "Fillet, constant radius", "BRepFilletAPI_MakeFillet", "Planned M5", "-", "0")
+R(1, "Chamfer, two distances", "BRepFilletAPI_MakeChamfer", "Planned M5", "-", "0")
+R(1, "Chamfer, distance and angle", "BRepFilletAPI_MakeChamfer (AddDA)", "Planned M5", "-", "0")
+for cap in ["Translate", "Rotate"]:
+    R(1, "Transform: " + cap, "BRepBuilderAPI_Transform / gp_Trsf", "Partial", "Rigid geometry transforms implemented and tested (src/xform.rs tests); shape-level operation in M5", "build")
+for cap in ["Scale", "Mirror"]:
+    R(1, "Transform: " + cap, "BRepBuilderAPI_Transform / gp_Trsf", "Planned M5", "-", "0")
+for cap, occt in [("STEP AP203 import", "STEPControl_Reader"), ("STEP AP203 export", "STEPControl_Writer"), ("STEP AP214 import", "STEPControl_Reader"), ("STEP AP214 export", "STEPControl_Writer")]:
+    R(1, cap, occt, "Planned M3", "-", "0")
+R(1, "Tessellation (deflection and angle)", "BRepMesh_IncrementalMesh", "Done",
+  f"Watertight (welded edge check) on all primitives and sweeps, every triangle centroid within the requested deflection of the exact surface: {TM}; {TJ}", "mesh")
+for cap in ["Volume", "Area", "Center of mass", "Inertia"]:
+    R(1, "Mass properties: " + cap, "BRepGProp / GProp_GProps", "Done", f"vs OCCT within 1e-12 on 6 models, analytic cones/spheres: {T2}; {TJ}", "query")
+R(1, "Bounding boxes", "BRepBndLib::AddOptimal", "Done", f"Exact extremes of edges and curved faces; vs OCCT (which pads by 1e-7): {T2}", "query")
+R(1, "Point-in-solid", "BRepClass3d_SolidClassifier", "Planned M7", "-", "0")
+R(1, "Shape validity checking", "BRepCheck_Analyzer", "Partial",
+  f"Topology + vertex-on-curve + pcurve consistency + loop orientation done ({T2} geometric_validity); wire self-intersection and SameRange checks in M5", "topo, heal")
+R(1, "History: Generated", "BRepBuilderAPI_MakeShape::Generated", "Done", f"Extrude/revolve record Generated for every face/edge/vertex: {T2} sweep_lineage_and_sharing", "lineage, build")
+for cap in ["Modified", "Deleted"]:
+    R(1, "History: " + cap, "BRepBuilderAPI_MakeShape::" + cap, "Partial", f"Records and queries tested ({T1}); first operations that modify/delete are Booleans (M4)", "lineage")
+R(1, "Structured error reporting", "Standard_Failure / BRepCheck_Status", "Done", f"{T1}; {TJ} (Degenerate etc. from sweeps and primitives)", "err, js")
+# Tier 2
+for cap, occt in [("Sweep with guide curves", "BRepOffsetAPI_MakePipeShell"), ("Sweep, Frenet orientation", "BRepOffsetAPI_MakePipeShell"), ("Sweep, fixed orientation", "BRepOffsetAPI_MakePipeShell"),
+                  ("Loft", "BRepOffsetAPI_ThruSections"), ("Shell (hollow)", "BRepOffsetAPI_MakeThickSolid"), ("Thicken", "BRepOffset_MakeOffset"),
+                  ("Offset", "BRepOffsetAPI_MakeOffsetShape"), ("Draft", "BRepOffsetAPI_DraftAngle")]:
+    R(2, cap, occt, "Planned M6", "-", "0")
+R(2, "Variable-radius fillet", "BRepFilletAPI_MakeFillet (law)", "Planned M5/M8", "-", "0")
+R(2, "Linear pattern", "gp_Trsf + fuse", "Planned M6", "-", "0")
+R(2, "Circular pattern", "gp_Trsf + fuse", "Planned M6", "-", "0")
+R(2, "Minimum distance", "BRepExtrema_DistShapeShape", "Planned M7", "-", "0")
+R(2, "Closest point", "BRepExtrema / GeomAPI_ProjectPointOnSurf", "Partial", "Point-to-curve and point-to-surface projection (robust multi-seed Newton): src/eval.rs tests; shape-level query in M7", "geom")
+R(2, "Ray casting", "IntCurvesFace_ShapeIntersector", "Planned M7", "-", "0")
+R(2, "Healing: sewing", "BRepBuilderAPI_Sewing", "Planned M5", "-", "0")
+R(2, "Healing: gap fixing", "ShapeFix_Wire", "Planned M5", "-", "0")
+R(2, "Healing: orientation fixing", "ShapeFix_Shell", "Done", f"Propagation across shared edges + outward by volume sign: {T2} orientation_fixing (6 mis-oriented faces repaired)", "build")
+R(2, "Native serialization format", "BRepTools::Write / BinTools", "Planned M7", "-", "0")
+R(2, "STL export", "StlAPI_Writer", "Planned M7", "-", "0")
+R(2, "Surface of extrusion", "Geom_SurfaceOfLinearExtrusion", "Done", f"{GEO}; oblique extrusions of arcs ({T2})", "geom")
+R(2, "Surface of revolution", "Geom_SurfaceOfRevolution", "Done", f"{GEO}; revolved NURBS profiles, Pappus check ({T2}), tessellated ({TM})", "geom")
+# Tier 3
+for cap, occt in [("Surface/surface intersection API", "GeomAPI_IntSS"), ("Curve/surface intersection API", "GeomAPI_IntCS"), ("Curve/curve intersection API", "Geom2dAPI_InterCurveCurve")]:
+    R(3, cap, occt, "Planned M4", "-", "0")
+for cap, occt in [("Curve interpolation", "GeomAPI_Interpolate"), ("Curve approximation", "GeomAPI_PointsToBSpline"), ("Surface interpolation", "GeomAPI_PointsToBSplineSurface"),
+                  ("Surface approximation", "GeomAPI_PointsToBSplineSurface")]:
+    R(3, cap, occt, "Planned M6", "-", "0")
+R(3, "Offset surfaces", "Geom_OffsetSurface", "Done", f"Evaluation incl. derivatives (Weingarten) checked by finite differences, offset sphere radius exact to 1e-12 ({TE})", "geom")
+R(3, "glTF export", "RWGltf_CafWriter", "Planned M8", "-", "0")
+R(3, "OBJ export", "RWObj_CafWriter", "Planned M8", "-", "0")
+for cap in ["names", "colors", "assemblies"]:
+    R(3, "STEP " + cap, "STEPCAFControl / XCAF", "Planned M8", "-", "0")
+R(3, "Undo/redo of kernel state", "OCAF undo", "Partial", f"mark/rollback (undo) restores the exact state hash ({T1}); redo needs op replay (M7)", "topo")
+R(3, "Multiple tolerance levels beyond a global value", "per-entity tolerances + fuzzy", "Partial", "Global + per-entity + per-op fuzzy model with ordering check; used by operations from M4", "core_types")
+
+
+def main():
+    label = sys.argv[1] if len(sys.argv) > 1 else "latest"
+    extra = sys.argv[2:]  # summary lines: model set, memory, rebuild
+    n = len(ROWS)
+    done = sum(r[3] == "Done" for r in ROWS)
+    part = sum(r[3] == "Partial" for r in ROWS)
+    size = open(os.path.join(ROOT, f"reports/size-{label}.txt")).read()
+    tot = re.search(r"TOTAL\s+([\d,]+)\s+gzip -9:\s+([\d,]+)", size)
+    files = re.findall(r"dist/(\S+)\s+([\d,]+)", size)
+    total = int(tot.group(1).replace(",", ""))
+    lines = ["| Capability | OCCT equivalent | Tier | Status | Test evidence | Bytes used (module) |", "|---|---|---|---|---|---|"]
+    for cap, occt, tier, st, ev, by in ROWS:
+        lines.append(f"| {cap} | {occt} | {tier} | {st} | {ev} | {by} |")
+    s = open(os.path.join(ROOT, "CAPABILITIES.md")).read()
+    head = s[:s.index("## Parity matrix")]
+    out = head + f"""## Parity matrix (update every milestone)
+Generated by `tools/matrix.py`. **Done** = implemented and verified by passing tests (counts). **Partial** = some behaviour exists and is tested, not usable end to end (does not count). **Planned Mx** = not started. {n} atomic rows; 95% requires {-(-95 * n // 100)} Done. Per-module bytes: reports/size-{label}.txt.
+
+{chr(10).join(lines)}
+
+## Summary (update every milestone)
+- Checklist implemented and verified: {done} / {n} ({100 * done / n:.1f}%); Partial: {part}  [after {label}]
+- Package size: {total:,} bytes ({' + '.join(f'{f} {b}' for f, b in files)}); headroom {1_000_000 - total:,} to the limit, {900_000 - total:,} to the 900,000 target; gzip {tot.group(2)} (information only)
+""" + "".join(f"- {x}\n" for x in extra)
+    open(os.path.join(ROOT, "CAPABILITIES.md"), "w").write(out)
+    print(f"{done}/{n} done ({100 * done / n:.1f}%), {part} partial")
+
+
+if __name__ == "__main__":
+    main()

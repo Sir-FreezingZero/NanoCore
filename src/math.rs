@@ -37,6 +37,10 @@ pub fn floor(x: f64) -> f64 {
     fm::floor(x)
 }
 #[inline]
+pub fn ceil(x: f64) -> f64 {
+    fm::ceil(x)
+}
+#[inline]
 pub fn round(x: f64) -> f64 {
     fm::round(x)
 }
@@ -290,6 +294,53 @@ pub fn powf(x: f64, y: f64) -> f64 {
     if (y as i64) & 1 == 1 { -r } else { r }
 }
 
+// ---------------------------------------------------------------- sorting
+
+/// The kernel's one sort: in-place heapsort of u64 keys. Callers pack what they sort
+/// into a u64 (e.g. (a << 32) | b), so no generic sort is instantiated per type.
+pub fn sort_u64(v: &mut [u64]) {
+    let n = v.len();
+    fn sift(v: &mut [u64], mut i: usize, n: usize) {
+        loop {
+            let mut c = 2 * i + 1;
+            if c >= n {
+                return;
+            }
+            if c + 1 < n && v[c + 1] > v[c] {
+                c += 1;
+            }
+            if v[i] >= v[c] {
+                return;
+            }
+            v.swap(i, c);
+            i = c;
+        }
+    }
+    for i in (0..n / 2).rev() {
+        sift(v, i, n);
+    }
+    for e in (1..n).rev() {
+        v.swap(0, e);
+        sift(v, 0, e);
+    }
+}
+
+/// Sort then remove duplicates.
+pub fn sort_dedup_u64(v: &mut alloc::vec::Vec<u64>) {
+    sort_u64(v);
+    v.dedup();
+}
+
+/// Index of the first element >= k in a sorted slice.
+pub fn lower_bound(v: &[u64], k: u64) -> usize {
+    let (mut lo, mut hi) = (0, v.len());
+    while lo < hi {
+        let m = (lo + hi) / 2;
+        if v[m] < k { lo = m + 1 } else { hi = m }
+    }
+    lo
+}
+
 // ---------------------------------------------------------------- vectors
 
 #[inline]
@@ -440,6 +491,16 @@ mod tests {
         assert!(rel(exp(-740.0), (-740.0f64).exp()) < 1e-10);
         assert!(abs(powf(-2.0, 3.0) + 8.0) < 1e-14);
         assert!(powf(-2.0, 0.5).is_nan());
+    }
+
+    #[test]
+    fn heapsort() {
+        let mut v: alloc::vec::Vec<u64> = (0..1000u64).map(|i| (i * 7919) % 1009).collect();
+        let mut w = v.clone();
+        sort_u64(&mut v);
+        w.sort();
+        assert_eq!(v, w);
+        assert_eq!(lower_bound(&v, 500), w.partition_point(|x| *x < 500));
     }
 
     #[test]

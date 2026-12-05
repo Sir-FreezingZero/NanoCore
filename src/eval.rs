@@ -1,0 +1,573 @@
+//! Geometry evaluation: points and first/second derivatives of every curve, pcurve and
+//! surface type, one shared rational B-spline path plus analytic fast paths, and
+//! point projection (inversion) by sampling + Newton.
+
+use crate::geom::{Curve, Curve2, Geo, Nurbs, Surf};
+use crate::math::*;
+
+/// Curve point and derivatives.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CD {
+    pub p: V3,
+    pub d1: V3,
+    pub d2: V3,
+}
+/// Surface point and partial derivatives.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SD {
+    pub p: V3,
+    pub su: V3,
+    pub sv: V3,
+    pub suu: V3,
+    pub suv: V3,
+    pub svv: V3,
+}
+
+const MAXP: usize = 26;
+
+/// Knot span index i with U[i] <= t < U[i+1], clamped to [p, n-1].
+pub fn span(u: &[f64], n: usize, p: usize, t: f64) -> usize {
+    if t >= u[n] {
+        // last non-empty span
+        let mut i = n - 1;
+        while i > p && u[i] == u[n] {
+            i -= 1;
+        }
+        return i;
+    }
+    if t <= u[p] {
+        let mut i = p;
+        while i < n - 1 && u[i + 1] == u[p] {
+            i += 1;
+        }
+        return i;
+    }
+    let (mut lo, mut hi) = (p, n);
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if t < u[mid] { hi = mid } else { lo = mid }
+    }
+    lo
+}
+
+#[inline]
+fn qdiv(a: f64, b: f64) -> f64 {
+    if b == 0.0 { 0.0 } else { a / b }
+}
+
+/// Non-zero basis functions of span i and their derivatives up to order `nd` (<= 2):
+/// out[k][r] = k-th derivative of N_{i-p+r, p}(t).
+pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; MAXP]; 3]) {
+    // tab[d][m] = N_{i-d+m, d}(t), Cox-de Boor
+    let mut tab = [[0.0f64; MAXP]; MAXP];
+    tab[0][0] = 1.0;
+    for d in 1..=p {
+        for m in 0..=d {
+            let j = i + m - d;
+            let mut v = 0.0;
+            if m >= 1 {
+                v += qdiv(t - u[j], u[j + d] - u[j]) * tab[d - 1][m - 1];
+            }
+            if m < d {
+                v += qdiv(u[j + d + 1] - t, u[j + d + 1] - u[j + 1]) * tab[d - 1][m];
+            }
+            tab[d][m] = v;
+        }
+    }
+    // derivative of order k of N_{j,d}, j given as offset m in degree-d row
+    fn der(tab: &[[f64; MAXP]; MAXP], u: &[f64], i: usize, d: usize, k: usize, m: isize) -> f64 {
+        if m < 0 || m > d as isize {
+            return 0.0;
+        }
+        if k == 0 {
+            return tab[d][m as usize];
+        }
+        if d == 0 {
+            return 0.0;
+        }
+        let j = i + m as usize - d;
+        let a = der(tab, u, i, d - 1, k - 1, m - 1);
+        let b = der(tab, u, i, d - 1, k - 1, m);
+        d as f64 * (qdiv(a, u[j + d] - u[j]) - qdiv(b, u[j + d + 1] - u[j + 1]))
+    }
+    for k in 0..=nd {
+        for r in 0..=p {
+            out[k][r] = der(&tab, u, i, p, k, r as isize);
+        }
+    }
+}
+
+/// Homogeneous NURBS curve derivatives: returns (point, d1, d2) in `dim` coords.
+fn nurbs_curve(g: &Geo, h: &Nurbs, t: f64) -> [[f64; 3]; 3] {
+    let p = h.deg[0] as usize;
+    let n = h.n[0] as usize;
+    let (ko, nk) = h.knots_u();
+    let u = &g.reals[ko..ko + nk];
+    let i = span(u, n, p, t);
+    let mut b = [[0.0; MAXP]; 3];
+    basis(u, i, p, t, 2, &mut b);
+    let dim = h.dim as usize;
+    let cp = h.cps();
+    let wo = h.weights();
+    let mut a = [[0.0f64; 4]; 3]; // homogeneous derivs
+    for r in 0..=p {
+        let j = i - p + r;
+        let w = if h.rational { g.reals[wo + j] } else { 1.0 };
+        for k in 0..3 {
+            let bk = b[k][r] * w;
+            for c in 0..dim {
+                a[k][c] += bk * g.reals[cp + j * dim + c];
+            }
+            a[k][3] += bk;
+        }
+    }
+    rational(&a)
+}
+
+/// From homogeneous derivatives (x,y,z,w) of order 0..2 to Cartesian.
+fn rational(a: &[[f64; 4]; 3]) -> [[f64; 3]; 3] {
+    let w = a[0][3];
+    let (w1, w2) = (a[1][3], a[2][3]);
+    let mut o = [[0.0; 3]; 3];
+    for c in 0..3 {
+        o[0][c] = a[0][c] / w;
+        o[1][c] = (a[1][c] - w1 * o[0][c]) / w;
+        o[2][c] = (a[2][c] - 2.0 * w1 * o[1][c] - w2 * o[0][c]) / w;
+    }
+    o
+}
+
+pub fn curve(g: &Geo, c: u32, t: f64) -> CD {
+    match &g.curves[c as usize] {
+        Curve::Line { o, d } => CD { p: madd(*o, *d, t), d1: *d, d2: [0.0; 3] },
+        Curve::Conic { f, a, b } => {
+            let (s, co) = sincos(t);
+            let y = f.y();
+            CD {
+                p: madd(madd(f.o, f.x, a * co), y, b * s),
+                d1: madd(scale(f.x, -a * s), y, b * co),
+                d2: madd(scale(f.x, -a * co), y, -b * s),
+            }
+        }
+        Curve::Nurbs(h) => {
+            let r = nurbs_curve(g, h, t);
+            CD { p: r[0], d1: r[1], d2: r[2] }
+        }
+    }
+}
+
+/// pcurve point and derivatives (uv, d/dt, d2/dt2).
+pub fn curve2(g: &Geo, c: u32, t: f64) -> [V2; 3] {
+    match &g.curves2[c as usize] {
+        Curve2::Line { o, d } => [[o[0] + d[0] * t, o[1] + d[1] * t], *d, [0.0; 2]],
+        Curve2::Conic { o, x, a, b, ccw } => {
+            let sg = if *ccw { 1.0 } else { -1.0 };
+            let y = [-x[1] * sg, x[0] * sg];
+            let (s, co) = sincos(t);
+            let f = |ca: f64, cb: f64| [x[0] * ca + y[0] * cb, x[1] * ca + y[1] * cb];
+            let p = f(a * co, b * s);
+            [[o[0] + p[0], o[1] + p[1]], f(-a * s, b * co), f(-a * co, -b * s)]
+        }
+        Curve2::Nurbs(h) => {
+            let r = nurbs_curve(g, h, t);
+            [[r[0][0], r[0][1]], [r[1][0], r[1][1]], [r[2][0], r[2][1]]]
+        }
+    }
+}
+
+fn nurbs_surf(g: &Geo, h: &Nurbs, u: f64, v: f64) -> SD {
+    let (pu, pv) = (h.deg[0] as usize, h.deg[1] as usize);
+    let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
+    let (ko, nk) = h.knots_u();
+    let ku = &g.reals[ko..ko + nk];
+    let (ko, nk) = h.knots_v();
+    let kv = &g.reals[ko..ko + nk];
+    let (iu, iv) = (span(ku, nu, pu, u), span(kv, nv, pv, v));
+    let mut bu = [[0.0; MAXP]; 3];
+    let mut bv = [[0.0; MAXP]; 3];
+    basis(ku, iu, pu, u, 2, &mut bu);
+    basis(kv, iv, pv, v, 2, &mut bv);
+    let cp = h.cps();
+    let wo = h.weights();
+    // a[order index] homogeneous: 0 S, 1 Su, 2 Sv, 3 Suu, 4 Suv, 5 Svv
+    const ORD: [(usize, usize); 6] = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)];
+    let mut a = [[0.0f64; 4]; 6];
+    for r in 0..=pu {
+        let i = iu - pu + r;
+        for s in 0..=pv {
+            let j = iv - pv + s;
+            let k = i * nv + j;
+            let w = if h.rational { g.reals[wo + k] } else { 1.0 };
+            let q = [g.reals[cp + 3 * k], g.reals[cp + 3 * k + 1], g.reals[cp + 3 * k + 2]];
+            for (o, &(du, dv)) in ORD.iter().enumerate() {
+                let b = bu[du][r] * bv[dv][s] * w;
+                a[o][0] += b * q[0];
+                a[o][1] += b * q[1];
+                a[o][2] += b * q[2];
+                a[o][3] += b;
+            }
+        }
+    }
+    let w = a[0][3];
+    let c = |o: usize| [a[o][0], a[o][1], a[o][2]];
+    let p = scale(c(0), 1.0 / w);
+    let su = scale(madd(c(1), p, -a[1][3]), 1.0 / w);
+    let sv = scale(madd(c(2), p, -a[2][3]), 1.0 / w);
+    let suu = scale(madd(madd(c(3), su, -2.0 * a[1][3]), p, -a[3][3]), 1.0 / w);
+    let suv = scale(madd(madd(madd(c(4), su, -a[2][3]), sv, -a[1][3]), p, -a[4][3]), 1.0 / w);
+    let svv = scale(madd(madd(c(5), sv, -2.0 * a[2][3]), p, -a[5][3]), 1.0 / w);
+    SD { p, su, sv, suu, suv, svv }
+}
+
+/// Rotation of w about unit axis a by angle u, and its first two u-derivatives.
+fn rot3(a: V3, w: V3, u: f64) -> [V3; 3] {
+    let (s, c) = sincos(u);
+    let ax = cross(a, w);
+    let ap = scale(a, dot(a, w));
+    [
+        add(add(scale(w, c), scale(ax, s)), scale(ap, 1.0 - c)),
+        add(add(scale(w, -s), scale(ax, c)), scale(ap, s)),
+        add(add(scale(w, -c), scale(ax, -s)), scale(ap, c)),
+    ]
+}
+
+pub fn surf(g: &Geo, s: u32, u: f64, v: f64) -> SD {
+    let z3 = [0.0; 3];
+    match &g.surfs[s as usize] {
+        Surf::Plane { f } => SD { p: f.to_world([u, v, 0.0]), su: f.x, sv: f.y(), suu: z3, suv: z3, svv: z3 },
+        Surf::Cyl { f, r } => {
+            let (sn, cs) = sincos(u);
+            let y = f.y();
+            let radial = madd(scale(f.x, cs), y, sn);
+            let tang = madd(scale(f.x, -sn), y, cs);
+            SD { p: madd(madd(f.o, radial, *r), f.z, v), su: scale(tang, *r), sv: f.z, suu: scale(radial, -r), suv: z3, svv: z3 }
+        }
+        Surf::Cone { f, r, a } => {
+            let (sn, cs) = sincos(u);
+            let (sa, ca) = sincos(*a);
+            let y = f.y();
+            let radial = madd(scale(f.x, cs), y, sn);
+            let tang = madd(scale(f.x, -sn), y, cs);
+            let rho = r + v * sa;
+            SD {
+                p: madd(madd(f.o, radial, rho), f.z, v * ca),
+                su: scale(tang, rho),
+                sv: madd(scale(radial, sa), f.z, ca),
+                suu: scale(radial, -rho),
+                suv: scale(tang, sa),
+                svv: z3,
+            }
+        }
+        Surf::Sphere { f, r } => {
+            let (sn, cs) = sincos(u);
+            let (sv_, cv) = sincos(v);
+            let y = f.y();
+            let radial = madd(scale(f.x, cs), y, sn);
+            let tang = madd(scale(f.x, -sn), y, cs);
+            SD {
+                p: madd(madd(f.o, radial, r * cv), f.z, r * sv_),
+                su: scale(tang, r * cv),
+                sv: madd(scale(radial, -r * sv_), f.z, r * cv),
+                suu: scale(radial, -r * cv),
+                suv: scale(tang, -r * sv_),
+                svv: madd(scale(radial, -r * cv), f.z, -r * sv_),
+            }
+        }
+        Surf::Torus { f, big, r } => {
+            let (sn, cs) = sincos(u);
+            let (sv_, cv) = sincos(v);
+            let y = f.y();
+            let radial = madd(scale(f.x, cs), y, sn);
+            let tang = madd(scale(f.x, -sn), y, cs);
+            let rho = big + r * cv;
+            SD {
+                p: madd(madd(f.o, radial, rho), f.z, r * sv_),
+                su: scale(tang, rho),
+                sv: madd(scale(radial, -r * sv_), f.z, r * cv),
+                suu: scale(radial, -rho),
+                suv: scale(tang, -r * sv_),
+                svv: madd(scale(radial, -r * cv), f.z, -r * sv_),
+            }
+        }
+        Surf::Nurbs(h) => nurbs_surf(g, h, u, v),
+        Surf::Extrusion { c, d } => {
+            let k = curve(g, *c, u);
+            SD { p: madd(k.p, *d, v), su: k.d1, sv: *d, suu: k.d2, suv: z3, svv: z3 }
+        }
+        Surf::Revolution { c, o, a } => {
+            let k = curve(g, *c, v);
+            let w = rot3(*a, sub(k.p, *o), u);
+            let d1 = rot3(*a, k.d1, u);
+            let d2 = rot3(*a, k.d2, u);
+            SD { p: add(*o, w[0]), su: w[1], sv: d1[0], suu: w[2], suv: d1[1], svv: d2[0] }
+        }
+        Surf::Offset { s: b, d } => {
+            let off = |u: f64, v: f64| -> [V3; 3] {
+                let e = surf(g, *b, u, v);
+                let n = normal(&e);
+                let l = len(n);
+                if l == 0.0 {
+                    return [e.p, e.su, e.sv];
+                }
+                let nh = scale(n, 1.0 / l);
+                let nu = add(cross(e.suu, e.sv), cross(e.su, e.suv));
+                let nv = add(cross(e.suv, e.sv), cross(e.su, e.svv));
+                let dn = |x: V3| scale(sub(x, scale(nh, dot(nh, x))), 1.0 / l);
+                [madd(e.p, nh, *d), madd(e.su, dn(nu), *d), madd(e.sv, dn(nv), *d)]
+            };
+            let h = 1e-6;
+            let c0 = off(u, v);
+            let (a, b2) = (off(u + h, v), off(u - h, v));
+            let (c, e) = (off(u, v + h), off(u, v - h));
+            let k = 0.5 / h;
+            SD {
+                p: c0[0],
+                su: c0[1],
+                sv: c0[2],
+                suu: scale(sub(a[1], b2[1]), k),
+                suv: scale(sub(c[1], e[1]), k),
+                svv: scale(sub(c[2], e[2]), k),
+            }
+        }
+    }
+}
+
+/// Unnormalised normal Su x Sv, with the limit at a degenerate point (e.g. a pole).
+pub fn normal(e: &SD) -> V3 {
+    let n = cross(e.su, e.sv);
+    let scl = len(e.su) + len(e.sv) + len(e.p) * 1e-3 + 1e-300;
+    if len(n) > 1e-12 * scl * scl {
+        return n;
+    }
+    if len(e.su) < len(e.sv) {
+        cross(e.suv, e.sv)
+    } else {
+        cross(e.su, e.suv)
+    }
+}
+
+/// Period of the surface in u and v (0 = not periodic).
+pub fn periods(g: &Geo, s: u32) -> [f64; 2] {
+    match &g.surfs[s as usize] {
+        Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Revolution { .. } => [TAU, 0.0],
+        Surf::Torus { .. } => [TAU, TAU],
+        Surf::Offset { s: b, .. } => periods(g, *b),
+        _ => [0.0, 0.0],
+    }
+}
+
+/// Parameter range of a curve's natural domain (NURBS) or a default for analytic ones.
+pub fn curve_domain(g: &Geo, c: u32) -> [f64; 2] {
+    match &g.curves[c as usize] {
+        Curve::Nurbs(h) => g.domain(h, 0),
+        Curve::Conic { .. } => [0.0, TAU],
+        Curve::Line { .. } => [-1e100, 1e100],
+    }
+}
+
+/// Closest parameter on curve c within [t0, t1] to point q: (t, distance).
+pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
+    if let Curve::Line { o, d } = &g.curves[c as usize] {
+        let t = clamp(dot(sub(q, *o), *d), t0, t1);
+        return (t, dist(madd(*o, *d, t), q));
+    }
+    const N: usize = 32;
+    let (mut bt, mut bd) = (t0, f64::MAX);
+    for i in 0..=N {
+        let t = t0 + (t1 - t0) * i as f64 / N as f64;
+        let d = dist(curve(g, c, t).p, q);
+        if d < bd {
+            bd = d;
+            bt = t;
+        }
+    }
+    let mut t = bt;
+    for _ in 0..30 {
+        let k = curve(g, c, t);
+        let r = sub(k.p, q);
+        let f = dot(k.d1, r);
+        let df = dot(k.d2, r) + dot(k.d1, k.d1);
+        if df.abs() < 1e-300 {
+            break;
+        }
+        let nt = clamp(t - f / df, t0, t1);
+        if (nt - t).abs() < 1e-15 * (1.0 + t.abs()) {
+            t = nt;
+            break;
+        }
+        t = nt;
+    }
+    let d = dist(curve(g, c, t).p, q);
+    if d < bd { (t, d) } else { (bt, bd) }
+}
+
+/// Closest (u, v) on surface s within the box `r` = [u0, u1, v0, v1] to q: (u, v, dist).
+/// Grid seeds, then damped Newton from the best few (robust at poles and seams).
+pub fn project_surf(g: &Geo, s: u32, r: [f64; 4], q: V3) -> (f64, f64, f64) {
+    const N: usize = 12;
+    let mut seeds: [(f64, f64, f64); 4] = [(0.0, 0.0, f64::MAX); 4];
+    for i in 0..=N {
+        for j in 0..=N {
+            let u = r[0] + (r[1] - r[0]) * i as f64 / N as f64;
+            let v = r[2] + (r[3] - r[2]) * j as f64 / N as f64;
+            let d = dist(surf(g, s, u, v).p, q);
+            if d < seeds[3].2 {
+                // insertion into the 4 best seeds
+                let mut k = 3;
+                while k > 0 && seeds[k - 1].2 > d {
+                    seeds[k] = seeds[k - 1];
+                    k -= 1;
+                }
+                seeds[k] = (u, v, d);
+            }
+        }
+    }
+    let per = periods(g, s);
+    let (hu, hv) = ((r[1] - r[0]) / N as f64, (r[3] - r[2]) / N as f64);
+    let mut best = seeds[0];
+    for sd in seeds {
+        if sd.2 == f64::MAX {
+            continue;
+        }
+        let (mut u, mut v) = (sd.0, sd.1);
+        for _ in 0..50 {
+            let e = surf(g, s, u, v);
+            let w = sub(e.p, q);
+            let (fu, fv) = (dot(w, e.su), dot(w, e.sv));
+            let a = dot(e.su, e.su) + dot(w, e.suu);
+            let b = dot(e.su, e.sv) + dot(w, e.suv);
+            let c = dot(e.sv, e.sv) + dot(w, e.svv);
+            let det = a * c - b * b;
+            let (mut du, mut dv) = if det > 1e-30 * (a * a + c * c) && a > 0.0 {
+                ((c * fu - b * fv) / det, (a * fv - b * fu) / det)
+            } else {
+                // gradient step
+                let gg = dot(e.su, e.su) + dot(e.sv, e.sv);
+                if gg <= 0.0 { break }
+                (fu / gg, fv / gg)
+            };
+            // damping: at most one grid cell per step
+            let k = max(abs(du) / hu.max(1e-300), abs(dv) / hv.max(1e-300));
+            if k > 1.0 {
+                du /= k;
+                dv /= k;
+            }
+            let nu = if per[0] > 0.0 { u - du } else { clamp(u - du, r[0], r[1]) };
+            let nv = if per[1] > 0.0 { v - dv } else { clamp(v - dv, r[2], r[3]) };
+            let done = (nu - u).abs() + (nv - v).abs() < 1e-15 * (1.0 + u.abs() + v.abs());
+            u = nu;
+            v = nv;
+            if done {
+                break;
+            }
+        }
+        let d = dist(surf(g, s, u, v).p, q);
+        if d < best.2 {
+            best = (u, v, d);
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::Geo;
+
+    /// Central differences of point/first derivatives agree with analytic derivatives.
+    fn check_surf(g: &Geo, s: u32, u: f64, v: f64) {
+        let h = 1e-5;
+        let e = surf(g, s, u, v);
+        let (a, b) = (surf(g, s, u + h, v), surf(g, s, u - h, v));
+        let (c, d) = (surf(g, s, u, v + h), surf(g, s, u, v - h));
+        let k = 0.5 / h;
+        let err = |x: V3, y: V3| dist(x, y) / (1.0 + len(y));
+        let worst = [
+            err(scale(sub(a.p, b.p), k), e.su),
+            err(scale(sub(c.p, d.p), k), e.sv),
+            err(scale(sub(a.su, b.su), k), e.suu),
+            err(scale(sub(c.su, d.su), k), e.suv),
+            err(scale(sub(c.sv, d.sv), k), e.svv),
+        ];
+        for (i, w) in worst.iter().enumerate() {
+            assert!(*w < 1e-6, "surface {} deriv {} err {}", s, i, w);
+        }
+    }
+
+    #[test]
+    fn analytic_and_nurbs_derivatives() {
+        let mut g = Geo::default();
+        let f = Frame::new([1.0, 2.0, 3.0], [0.3, -0.4, 1.0], Some([1.0, 0.0, 0.0])).unwrap();
+        let mut ss = alloc::vec![
+            g.plane(f).unwrap(),
+            g.cylinder(f, 2.0).unwrap(),
+            g.cone(f, 1.5, 0.4).unwrap(),
+            g.sphere(f, 3.0).unwrap(),
+            g.torus(f, 5.0, 1.2).unwrap(),
+        ];
+        // rational biquadratic patch (quarter cylinder x line) with nonuniform knots
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let cps = [[1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, 2.5], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [1.0, 1.0, 2.5], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 1.0, 2.5]];
+        let ws = [1.0, 1.0, 1.0, w, w, w, 1.0, 1.0, 1.0];
+        ss.push(g.nurbs_surf([2, 2], [3, 3], &cps, Some(&ws), &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap());
+        let c = g.bezier_curve(&[[2.0, 0.0, 0.0], [3.0, 0.0, 1.0], [2.5, 0.0, 2.0]], Some(&[1.0, 2.0, 1.0])).unwrap();
+        ss.push(g.extrusion(c, [0.0, 1.0, 1.0]).unwrap());
+        ss.push(g.revolution(c, [0.0; 3], [0.0, 0.0, 1.0]).unwrap());
+        let base = ss[3];
+        ss.push(g.offset(base, 0.5).unwrap());
+        for &s in &ss {
+            for (u, v) in [(0.3, 0.2), (0.7, 0.6), (0.1, 0.9)] {
+                check_surf(&g, s, u, v);
+            }
+        }
+        // the rational patch is a true quarter cylinder of radius 1 about z
+        let e = surf(&g, ss[5], 0.37, 0.5);
+        assert!((len([e.p[0], e.p[1], 0.0]) - 1.0).abs() < 1e-14);
+        // sphere point lies on the sphere, offset sphere at radius 3.5
+        let e = surf(&g, ss[3], 1.0, 0.5);
+        assert!((dist(e.p, f.o) - 3.0).abs() < 1e-14);
+        let e = surf(&g, ss[8], 1.0, 0.5);
+        assert!((dist(e.p, f.o) - 3.5).abs() < 1e-12);
+        // pole normal of the sphere is along the axis
+        let e = surf(&g, ss[3], 0.4, HALF_PI);
+        let n = unit(normal(&e), 0.0).unwrap();
+        assert!(dist(n, f.z) < 1e-12 || dist(n, scale(f.z, -1.0)) < 1e-12);
+    }
+
+    #[test]
+    fn nurbs_curve_partition_and_projection() {
+        let mut g = Geo::default();
+        // clamped cubic with interior knots of multiplicity 1 and 3 (C0 joint)
+        let pts: alloc::vec::Vec<V3> = (0..7).map(|i| [i as f64, ((i * 7) % 5) as f64, 0.0]).collect();
+        let c = g.nurbs_curve(3, &pts, None, &[0.0, 0.0, 0.0, 0.0, 0.3, 0.6, 0.6, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        // partition of unity via the basis
+        let crate::geom::Curve::Nurbs(h) = g.curves[c as usize] else { panic!() };
+        let u = &g.reals[h.off as usize..h.off as usize + 11];
+        for t in [0.0, 0.1, 0.3, 0.45, 0.6, 0.99, 1.0] {
+            let i = span(u, 7, 3, t);
+            let mut b = [[0.0; MAXP]; 3];
+            basis(u, i, 3, t, 2, &mut b);
+            let s: f64 = b[0][..4].iter().sum();
+            let s1: f64 = b[1][..4].iter().sum();
+            assert!((s - 1.0).abs() < 1e-14 && s1.abs() < 1e-12, "t {} sum {} {}", t, s, s1);
+        }
+        assert_eq!(curve(&g, c, 0.0).p, pts[0]);
+        assert!(dist(curve(&g, c, 1.0).p, pts[6]) < 1e-14);
+        // derivative check
+        let h = 1e-6;
+        for t in [0.1, 0.4, 0.8] {
+            let k = curve(&g, c, t);
+            let d = scale(sub(curve(&g, c, t + h).p, curve(&g, c, t - h).p), 0.5 / h);
+            assert!(dist(d, k.d1) < 1e-6 * len(k.d1));
+        }
+        // projection recovers a parameter
+        let q = add(curve(&g, c, 0.42).p, [0.0, 0.0, 0.5]);
+        let (t, d) = project_curve(&g, c, 0.0, 1.0, q);
+        assert!((t - 0.42).abs() < 1e-9 && (d - 0.5).abs() < 1e-12, "{} {}", t, d);
+        // surface projection on a torus
+        let to = g.torus(Frame::WORLD, 5.0, 1.0).unwrap();
+        let q = add(surf(&g, to, 0.8, 1.1).p, scale(unit(normal(&surf(&g, to, 0.8, 1.1)), 0.0).unwrap(), 0.25));
+        let (u, v, d) = project_surf(&g, to, [0.0, TAU, 0.0, TAU], q);
+        assert!((u - 0.8).abs() < 1e-9 && (v - 1.1).abs() < 1e-9 && (d - 0.25).abs() < 1e-12);
+    }
+}

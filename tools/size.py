@@ -4,11 +4,12 @@
 Builds the shipped package (tools/build.sh), measures every shipped file in bytes
 (uncompressed, decimal limit 1,000,000), and attributes wasm code to kernel modules.
 
-Attribution: a second build with DWARF line tables maps every code byte, including
-inlined code, to the source file it came from. Module shares of that build's code
-section are scaled to the shipped (wasm-opt'd) code section, so the per-module numbers
-are estimates that add up to the shipped size. Data, imports and other wasm sections
-are reported as 'wasm sections'.
+Attribution: dist/nano.names.wasm is the shipped code with its name section. Each
+function's bytes (including everything inlined into it) count toward the module named
+in its path (budget.json module_map); exported nk_* functions are mapped through
+export_map. core/alloc functions, the allocator and non-code sections are runtime.
+Function bodies differ from the stripped file only by the name section, so the module
+figures are scaled to the shipped code section and add up to the shipped size.
 
 Usage: tools/size.py [label] [--no-build]
 Writes reports/size-<label>.txt and appends to reports/size-history.json.
@@ -45,75 +46,6 @@ def wasm_sections(path):
     return out
 
 
-def module_of(path):
-    path = os.path.normpath(path.replace("\\", "/"))
-    m = re.search(r"/nano-kernel/src/(\w+)", path)
-    if m:
-        return m.group(1).replace(".rs", "")
-    for k in ("core", "alloc", "compiler-builtins", "std"):
-        if f"/library/{k}/" in path:
-            return k
-    return "other"
-
-
-def attribute():
-    env = dict(os.environ, RUSTC_BOOTSTRAP="1", CARGO_PROFILE_WASM_DEBUG="line-tables-only")
-    subprocess.run("cargo build --profile wasm --target wasm32-unknown-unknown -Zbuild-std=core,alloc --lib -q "
-                   "--target-dir target/attr", shell=True, check=True, cwd=ROOT, env=env)
-    f = os.path.join(ROOT, "target/attr/wasm32-unknown-unknown/wasm/nano_kernel.wasm")
-    txt = subprocess.run([DWARF, "--debug-line", f], check=True, capture_output=True, text=True).stdout
-    info = subprocess.run([DWARF, "--debug-info", f], check=True, capture_output=True, text=True).stdout
-    # DWARF 4: directory 0 is the CU's comp_dir; match line tables to CUs by stmt_list
-    comp, stmt = {}, None
-    for line in info.splitlines():
-        m = re.search(r"DW_AT_stmt_list\s+\((0x[0-9a-f]+)\)", line)
-        if m:
-            stmt = int(m.group(1), 16)
-        m = re.search(r'DW_AT_comp_dir\s+\("(.*)"\)', line)
-        if m and stmt is not None:
-            comp[stmt] = m.group(1); stmt = None
-    sizes = {}
-    dirs, files = {}, {}
-    rows = []
-    for line in txt.splitlines():
-        if line.startswith("debug_line["):
-            # new line table: flush rows of the previous one
-            flush(rows, files, dirs, sizes); rows = []; files = {}; cur = None
-            dirs = {0: comp.get(int(line[11:21], 16), "")}
-            continue
-        m = re.match(r'include_directories\[\s*(\d+)\] = "(.*)"', line)
-        if m:
-            dirs[int(m.group(1))] = m.group(2); continue
-        m = re.match(r"file_names\[\s*(\d+)\]:", line)
-        if m:
-            cur = int(m.group(1)); files[cur] = ["", 0]; continue
-        m = re.match(r'\s+name: "(.*)"', line)
-        if m:
-            files[cur][0] = m.group(1); continue
-        m = re.match(r"\s+dir_index: (\d+)", line)
-        if m:
-            files[cur][1] = int(m.group(1)); continue
-        m = re.match(r"^0x([0-9a-f]+)\s+\d+\s+\d+\s+(\d+)\s+\d+\s+\d+\s+\d+\s*(.*)$", line)
-        if m:
-            rows.append((int(m.group(1), 16), int(m.group(2)), "end_sequence" in m.group(3)))
-    flush(rows, files, dirs, sizes)
-    return sizes
-
-
-def flush(rows, files, dirs, sizes):
-    base = dirs.get(0, "")
-    for (a, fi, end), (b, _, _) in zip(rows, rows[1:]):
-        if end or b <= a:
-            continue
-        name, di = files.get(fi, ("?", 0))
-        d = dirs.get(di, "")
-        if not d.startswith("/"):
-            d = base + "/" + d
-        full = name if name.startswith("/") else d + "/" + name
-        mod = module_of(full)
-        sizes[mod] = sizes.get(mod, 0) + (b - a)
-
-
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     label = args[0] if args else "latest"
@@ -125,14 +57,25 @@ def main():
     gz = {f: len(gzip.compress(open(os.path.join(ROOT, f), "rb").read(), 9)) for f in SHIPPED}
     secs = wasm_sections(os.path.join(ROOT, "dist/nano.wasm"))
     code = secs.get("code", 0)
-    attr = attribute()
+    tw = json.loads(sh("twiggy top -n 100000 -f json dist/nano.names.wasm"))
+    mod_line, exp_map = budget["module_map"], budget.get("export_map", {})
+    attr = {}
+    for it in tw:
+        name = it["name"]
+        if "subsection" in name or name.startswith("custom section") or name.startswith('"'):
+            continue
+        m = re.search(r"nano_kernel\[[0-9a-f]+\]::(\w+)", name)
+        if name.startswith("nk_"):
+            line = exp_map.get(name, "api")
+        elif m:
+            line = mod_line.get(m.group(1), "runtime")
+        else:
+            line = "runtime"
+        attr[line] = attr.get(line, 0) + it["shallow_size"]
     asum = sum(attr.values()) or 1
-    est = {m: round(v * code / asum) for m, v in attr.items()}
-    # map source modules to budget lines
-    mod_line = budget["module_map"]
     used = {k: 0 for k in budget["budgets"]}
-    for m, v in est.items():
-        used[mod_line.get(m, "runtime")] += v
+    for k2, v in attr.items():
+        used[k2] = used.get(k2, 0) + round(v * code / asum)
     used["runtime"] += files["dist/nano.wasm"] - code  # non-code wasm sections
     used["js_glue"] += files["dist/nano.js"]
 
@@ -160,10 +103,6 @@ def main():
             over.append(k)
         p(f"  {k:12s} {u:>9,d} {b:>9,d} {100 * u / b:>5.1f}%{flag}")
     p(f"  {'sum':12s} {sum(used.values()):>9,d} {sum(budget['budgets'].values()):>9,d}")
-    p("")
-    p("Source attribution of code (pre-wasm-opt bytes, from DWARF line tables):")
-    for m, v in sorted(attr.items(), key=lambda x: -x[1]):
-        p(f"  {m:12s} {v:>9,d}  ({100 * v / asum:.1f}%)")
     p("")
     top = sh("twiggy top -n 12 dist/nano.names.wasm")
     p("twiggy top (shipped code with names, after inlining):")

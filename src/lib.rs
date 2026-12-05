@@ -6,12 +6,18 @@
 extern crate alloc;
 
 pub mod api;
+pub mod build;
 pub mod err;
+pub mod eval;
 pub mod geom;
 pub mod lineage;
+pub mod mass;
+pub mod mesh;
 pub mod math;
 pub mod tol;
+pub mod valid;
 pub mod topo;
+pub mod xform;
 
 #[cfg(target_arch = "wasm32")]
 mod rt;
