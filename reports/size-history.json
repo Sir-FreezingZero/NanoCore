@@ -1,0 +1,32 @@
+[
+ {
+  "label": "m1",
+  "files": {
+   "dist/nano.wasm": 26878,
+   "dist/nano.js": 4486
+  },
+  "total": 31364,
+  "gzip": 13512,
+  "modules": {
+   "js_glue": 4486,
+   "runtime": 12569,
+   "math": 529,
+   "core_types": 733,
+   "topo": 5170,
+   "lineage": 321,
+   "api": 3495,
+   "geom": 4061,
+   "build": 0,
+   "isect": 0,
+   "bool": 0,
+   "blend": 0,
+   "offset": 0,
+   "heal": 0,
+   "mesh": 0,
+   "query": 0,
+   "step": 0,
+   "io": 0,
+   "reserve": 0
+  }
+ }
+]

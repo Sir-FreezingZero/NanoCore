@@ -1,0 +1,54 @@
+== native unit + integration tests (cargo test -- --nocapture --test-threads=1)
+
+running 6 tests
+....worst errors sin,cos(abs) atan,atan2(rel) exp(rel) ln asin acos(abs) pow(rel): [1.1102230246251565e-16, 1.1102230246251565e-16, 6.226734301010954e-16, 6.431772498337314e-16, 2.2112993357449806e-16, 2.2134149872522665e-16, 5.551115123125783e-16, 8.881784197001252e-16, 1.8089452588661967e-15]
+..
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+
+running 10 tests
+holed box euler Euler { v: 16, e: 24, f: 10, l: 12, s: 1, genus: Some(1) }
+holed box check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, first: None }
+...cube euler Euler { v: 8, e: 12, f: 6, l: 6, s: 1, genus: Some(0) }
+cube check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, first: None }
+.cylinder euler Euler { v: 2, e: 3, f: 3, l: 3, s: 1, genus: Some(0) } check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, first: None }
+.open box Report { free_edges: 4, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, first: Some(Error { code: NotClosed, entity: 536870912, info: 0.0 }) }
+flipped face Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 4, open_wires: 0, bad_tolerance: 0, bad_refs: 0, first: Some(Error { code: Orientation, entity: 536870915, info: 0.0 }) }
+nonmanifold Report { free_edges: 0, nonmanifold_edges: 4, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, first: Some(Error { code: NotManifold, entity: 536870912, info: 3.0 }) }
+tolerance Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 2, bad_refs: 0, first: Some(Error { code: Tolerance, entity: 0, info: 0.001 }) }
+.hash 20df630e185869a7 20df630e185869a7
+...sphere euler Euler { v: 2, e: 1, f: 1, l: 1, s: 1, genus: Some(0) } check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, first: None }
+torus euler Euler { v: 1, e: 2, f: 1, l: 1, s: 1, genus: Some(1) }
+.
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit: 0
+
+== release build + JS end-to-end tests on the shipped package
+-- tests/js/m1.test.mjs
+PASS version 0.1.0
+PASS kind solid
+PASS counts {"vertices":8,"edges":12,"wires":6,"faces":6,"shells":1,"solids":1,"compounds":0}
+PASS euler {"vertices":8,"edges":12,"faces":6,"loops":6,"shells":1,"genus":0}
+PASS check {"valid":true,"freeEdges":0,"nonManifoldEdges":0,"badOrientation":0,"openWires":0,"badTolerance":0,"badRefs":0,"first":null}
+PASS flipped face detected {"valid":false,"freeEdges":0,"nonManifoldEdges":0,"badOrientation":4,"openWires":0,"badTolerance":0,"badRefs":0,"first":{"code":16,"codeName":"Orientation","entity":536870912}}
+PASS input solid unchanged (non-destructive)
+PASS error Degenerate (entity -, info -1)
+PASS error WrongKind (entity 1610612736, info 0)
+PASS error InvalidArg (entity -, info -1)
+PASS error InvalidArg (entity -, info 3)
+PASS geometry ids 14,15,13,6,7,8,9,10,11,12,0,1,2
+PASS tolerance {"lin":0.000001,"ang":1e-12,"par":1e-9,"approx":0.000001}
+PASS state changed
+PASS rollback restores hash 6691261f5ed59a8f
+PASS deterministic hash b82c1f6639a9e716
+PASS memory {"used":5760,"peak":15936,"footprint":1114112,"cap":268435456}
+PASS tags
+INFO 200 hand-built cubes: 19.8 ms, heap used 987648 B, peak 1045120 B
+ALL PASS
+exit: 0

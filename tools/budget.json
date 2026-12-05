@@ -1,0 +1,34 @@
+{
+  "_comment": "Per-module byte budgets for the shipped package (uncompressed). Sum = 900,000 (the target); hard limit 1,000,000. Planned modules have budgets before they exist. module_map maps source files (src/<name>.rs or src/<dir>/) to budget lines.",
+  "budgets": {
+    "js_glue": 25000,
+    "runtime": 25000,
+    "math": 8000,
+    "core_types": 3000,
+    "topo": 30000,
+    "lineage": 20000,
+    "api": 45000,
+    "geom": 95000,
+    "build": 60000,
+    "isect": 140000,
+    "bool": 100000,
+    "blend": 70000,
+    "offset": 50000,
+    "heal": 45000,
+    "mesh": 35000,
+    "query": 30000,
+    "step": 90000,
+    "io": 20000,
+    "reserve": 9000
+  },
+  "module_map": {
+    "rt": "runtime", "core": "runtime", "alloc": "runtime", "other": "runtime", "lib": "runtime",
+    "math": "math", "tol": "core_types", "err": "core_types",
+    "topo": "topo", "lineage": "lineage", "serial": "lineage", "api": "api",
+    "geom": "geom", "nurbs": "geom", "eval": "geom", "fit": "geom",
+    "build": "build", "prim": "build", "sweep": "build", "xform": "build",
+    "isect": "isect", "bool": "bool", "blend": "blend", "offset": "offset",
+    "heal": "heal", "check": "heal", "mesh": "mesh", "query": "query", "mass": "query",
+    "step": "step", "io": "io"
+  }
+}

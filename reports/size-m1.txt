@@ -1,0 +1,67 @@
+Nano Kernel size report: m1  (2026-12-05T14:39:13)
+Command: tools/size.py m1   (runs tools/build.sh: cargo --profile wasm -Oz LTO panic=immediate-abort, wasm-opt -Oz, terser)
+
+Shipped files (uncompressed bytes):
+  dist/nano.wasm      26,878   gzip -9:   11,750
+  dist/nano.js         4,486   gzip -9:    1,762
+  TOTAL               31,364   gzip -9:   13,512
+  Hard limit 1,000,000: headroom 968,636 bytes (96.9%)
+  Target     900,000: headroom 868,636 bytes
+
+wasm sections: code 26,117, export 303, data 188, type 124, function 98, elem 14, global 11, table 7, memory 5, datacount 3
+
+Per-module budget (estimated shipped bytes; see tools/size.py docstring):
+  module            used    budget   use%
+  js_glue          4,486    25,000  17.9%
+  runtime         12,569    25,000  50.3%
+  math               529     8,000   6.6%
+  core_types         733     3,000  24.4%
+  topo             5,170    30,000  17.2%
+  lineage            321    20,000   1.6%
+  api              3,495    45,000   7.8%
+  geom             4,061    95,000   4.3%
+  build                0    60,000   0.0%
+  isect                0   140,000   0.0%
+  bool                 0   100,000   0.0%
+  blend                0    70,000   0.0%
+  offset               0    50,000   0.0%
+  heal                 0    45,000   0.0%
+  mesh                 0    35,000   0.0%
+  query                0    30,000   0.0%
+  step                 0    90,000   0.0%
+  io                   0    20,000   0.0%
+  reserve              0     9,000   0.0%
+  sum             31,364   900,000
+
+Source attribution of code (pre-wasm-opt bytes, from DWARF line tables):
+  core             6,970  (22.6%)
+  topo             6,098  (19.8%)
+  alloc            5,486  (17.8%)
+  geom             4,790  (15.6%)
+  api              4,122  (13.4%)
+  rt               1,238  (4.0%)
+  math               624  (2.0%)
+  err                534  (1.7%)
+  lineage            379  (1.2%)
+  tol                330  (1.1%)
+  lib                223  (0.7%)
+  other                8  (0.0%)
+
+twiggy top (shipped code with names, after inlining):
+ Shallow Bytes │ Shallow % │ Item
+───────────────┼───────────┼──────────────────────────────────────────
+          6096 ┊    18.32% ┊ "function names" subsection
+          5797 ┊    17.42% ┊ nk_geom
+          2267 ┊     6.81% ┊ nk_check
+          2125 ┊     6.38% ┊ nk_hash
+           830 ┊     2.49% ┊ nk_rollback
+           812 ┊     2.44% ┊ nano_kernel[c085c86c9732944d]::api::frame
+           738 ┊     2.22% ┊ nk_edge
+           703 ┊     2.11% ┊ nk_make
+           678 ┊     2.04% ┊ nk_face
+           627 ┊     1.88% ┊ nk_pcurve
+           575 ┊     1.73% ┊ nk_euler
+           516 ┊     1.55% ┊ nk_vertex
+         11519 ┊    34.61% ┊ ... and 157 more.
+         33283 ┊   100.00% ┊ Σ [169 Total Rows]
+

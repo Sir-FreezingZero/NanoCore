@@ -1,0 +1,736 @@
+//! Topology data model and the kernel store.
+//!
+//! Entities live in append-only arenas and are immutable once created, so a result
+//! body can share every unchanged entity with its inputs (structural sharing) and
+//! inputs are never mutated (non-destructive operations). Shapes are referenced by
+//! `S`, a packed u32: kind (3 bits) | reversed (1 bit) | index (28 bits).
+//! Orientation lives in the reference, as in OCCT: the same face can be used forward
+//! in one shell and reversed in another. Child lists are ranges in one packed `refs`
+//! array.
+//!
+//! Hierarchy: Compound > Solid > Shell > Face > Wire > Edge > Vertex.
+//! A face's first wire is its outer boundary. A pcurve (2D curve of an edge on a
+//! surface) is stored per (edge, surface) in a small linked table, like OCCT's
+//! curve-on-surface representations; seam edges carry two pcurves.
+
+use crate::err::{fail, Code, Error, R, NONE};
+use crate::geom::Geo;
+use crate::lineage::{HRec, OpRec};
+use crate::math::V3;
+use crate::tol::Tol;
+use alloc::vec::Vec;
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Vertex = 0,
+    Edge = 1,
+    Wire = 2,
+    Face = 3,
+    Shell = 4,
+    Solid = 5,
+    Compound = 6,
+}
+pub const KINDS: [Kind; 7] = [Kind::Vertex, Kind::Edge, Kind::Wire, Kind::Face, Kind::Shell, Kind::Solid, Kind::Compound];
+
+const REV: u32 = 0x1000_0000;
+const IDX: u32 = 0x0fff_ffff;
+pub const MAX_ENTITIES: usize = IDX as usize;
+
+/// Oriented shape reference.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub struct S(pub u32);
+
+impl S {
+    pub const NONE: S = S(u32::MAX);
+    #[inline]
+    pub fn new(k: Kind, i: u32) -> S {
+        S(((k as u32) << 29) | (i & IDX))
+    }
+    #[inline]
+    pub fn kind_raw(self) -> u32 {
+        self.0 >> 29
+    }
+    #[inline]
+    pub fn kind(self) -> Kind {
+        KINDS[(self.0 >> 29) as usize % 7]
+    }
+    #[inline]
+    pub fn idx(self) -> u32 {
+        self.0 & IDX
+    }
+    #[inline]
+    pub fn i(self) -> usize {
+        (self.0 & IDX) as usize
+    }
+    #[inline]
+    pub fn rev(self) -> bool {
+        self.0 & REV != 0
+    }
+    #[inline]
+    pub fn flip(self) -> S {
+        S(self.0 ^ REV)
+    }
+    #[inline]
+    pub fn fwd(self) -> S {
+        S(self.0 & !REV)
+    }
+    /// Compose orientation: self as seen through a parent with orientation `r`.
+    #[inline]
+    pub fn xor(self, r: bool) -> S {
+        if r { self.flip() } else { self }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Rng {
+    pub off: u32,
+    pub n: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vertex {
+    pub p: V3,
+    pub tol: f64,
+    pub tag: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    /// 3D curve index, NONE for a degenerate edge (e.g. at a sphere pole)
+    pub c: u32,
+    /// parameter range on the curve, t[0] < t[1]
+    pub t: [f64; 2],
+    /// start and end vertex indices (equal for a closed edge)
+    pub v: [u32; 2],
+    pub tol: f64,
+    pub tag: u32,
+    /// head of this edge's pcurve list in `Store::pc`, NONE if empty
+    pub pc: u32,
+}
+/// pcurve of an edge on surface `s`; c[1] is the second pcurve of a seam edge (else NONE).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pc {
+    pub s: u32,
+    pub c: [u32; 2],
+    pub next: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Face {
+    pub s: u32,
+    pub k: Rng,
+    pub tol: f64,
+    pub tag: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Store {
+    pub tol: Tol,
+    pub g: Geo,
+    pub v: Vec<Vertex>,
+    pub e: Vec<Edge>,
+    pub pc: Vec<Pc>,
+    /// wires, shells, solids, compounds: child ranges in `refs`
+    pub w: Vec<Rng>,
+    pub f: Vec<Face>,
+    pub sh: Vec<Rng>,
+    pub so: Vec<Rng>,
+    pub co: Vec<Rng>,
+    pub refs: Vec<S>,
+    pub next_tag: u32,
+    pub hist: Vec<HRec>,
+    pub ops: Vec<OpRec>,
+    pub bytes: Vec<u8>,
+}
+
+impl Default for Tol {
+    fn default() -> Tol {
+        Tol::DEFAULT
+    }
+}
+
+/// Snapshot of arena lengths; `rollback` returns the store to it (kernel undo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark([u32; 16]);
+
+/// Result of a topological check.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Report {
+    pub free_edges: u32,
+    pub nonmanifold_edges: u32,
+    pub bad_orientation: u32,
+    pub open_wires: u32,
+    pub bad_tolerance: u32,
+    pub bad_refs: u32,
+    /// first problem found (code Ok when none)
+    pub first: Option<Error>,
+}
+impl Report {
+    pub fn ok(&self) -> bool {
+        self.first.is_none()
+    }
+    fn note(&mut self, c: Code, ent: u32, info: f64) {
+        if self.first.is_none() {
+            self.first = Some(Error::new(c, ent, info));
+        }
+    }
+}
+
+/// Euler-Poincare data: V - E + F - (L - F) = 2 (S - G). Degenerate edges excluded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Euler {
+    pub v: i64,
+    pub e: i64,
+    pub f: i64,
+    pub l: i64,
+    pub s: i64,
+    /// genus, if the formula yields an integer
+    pub genus: Option<i64>,
+}
+
+impl Store {
+    pub fn new() -> Store {
+        Store::default()
+    }
+
+    pub fn count(&self, k: Kind) -> usize {
+        match k {
+            Kind::Vertex => self.v.len(),
+            Kind::Edge => self.e.len(),
+            Kind::Wire => self.w.len(),
+            Kind::Face => self.f.len(),
+            Kind::Shell => self.sh.len(),
+            Kind::Solid => self.so.len(),
+            Kind::Compound => self.co.len(),
+        }
+    }
+
+    /// Valid live reference (of kind `k` when given).
+    pub fn chk(&self, s: S, k: Option<Kind>) -> R<()> {
+        if s.kind_raw() > 6 || s.i() >= self.count(s.kind()) {
+            return fail(Code::InvalidHandle, s.0, 0.0);
+        }
+        if let Some(k) = k {
+            if s.kind() != k {
+                return fail(Code::WrongKind, s.0, k as u32 as f64);
+            }
+        }
+        Ok(())
+    }
+
+    /// Child references of a container shape (empty for vertices and edges).
+    pub fn kids(&self, s: S) -> &[S] {
+        let r = match s.kind() {
+            Kind::Wire => self.w[s.i()],
+            Kind::Face => self.f[s.i()].k,
+            Kind::Shell => self.sh[s.i()],
+            Kind::Solid => self.so[s.i()],
+            Kind::Compound => self.co[s.i()],
+            _ => Rng::default(),
+        };
+        &self.refs[r.off as usize..(r.off + r.n) as usize]
+    }
+
+    fn push_refs(&mut self, kids: &[S]) -> Rng {
+        let off = self.refs.len() as u32;
+        self.refs.extend_from_slice(kids);
+        Rng { off, n: kids.len() as u32 }
+    }
+
+    pub fn new_tag(&mut self) -> u32 {
+        self.next_tag += 1;
+        self.next_tag
+    }
+
+    fn room(&self, k: Kind) -> R<()> {
+        if self.count(k) >= MAX_ENTITIES {
+            return fail(Code::Limit, NONE, k as u32 as f64);
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ builders
+
+    pub fn vertex(&mut self, p: V3, tol: f64) -> R<S> {
+        if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) || !(tol >= 0.0) || !tol.is_finite() {
+            return fail(Code::InvalidArg, NONE, 0.0);
+        }
+        self.room(Kind::Vertex)?;
+        let tag = self.new_tag();
+        self.v.push(Vertex { p, tol, tag });
+        Ok(S::new(Kind::Vertex, self.v.len() as u32 - 1))
+    }
+
+    /// Edge on 3D curve `c` (NONE = degenerate) over [t0, t1] from v0 to v1.
+    pub fn edge(&mut self, c: u32, t0: f64, t1: f64, v0: S, v1: S, tol: f64) -> R<S> {
+        self.chk(v0, Some(Kind::Vertex))?;
+        self.chk(v1, Some(Kind::Vertex))?;
+        if c != NONE {
+            self.g.chk_curve(c)?;
+        } else if v0.idx() != v1.idx() {
+            return fail(Code::Topology, v1.0, 0.0);
+        }
+        if !(t1 - t0 > self.tol.par) || !t0.is_finite() || !t1.is_finite() {
+            return fail(Code::InvalidArg, NONE, t1 - t0);
+        }
+        if !(tol >= 0.0) || !tol.is_finite() {
+            return fail(Code::InvalidArg, NONE, tol);
+        }
+        self.room(Kind::Edge)?;
+        let tag = self.new_tag();
+        self.e.push(Edge { c, t: [t0, t1], v: [v0.idx(), v1.idx()], tol, tag, pc: NONE });
+        Ok(S::new(Kind::Edge, self.e.len() as u32 - 1))
+    }
+
+    /// Attach the pcurve(s) of edge `e` on surface `s`. `c2[1]` = second pcurve for a seam.
+    /// Adding a representation does not change the edge's 3D meaning, so this is the one
+    /// permitted append to an existing entity.
+    pub fn add_pcurve(&mut self, e: S, s: u32, c2: [u32; 2]) -> R<()> {
+        self.chk(e, Some(Kind::Edge))?;
+        self.g.chk_surf(s)?;
+        self.g.chk_curve2(c2[0])?;
+        if c2[1] != NONE {
+            self.g.chk_curve2(c2[1])?;
+        }
+        if self.pcurve(e, s).is_some() {
+            return fail(Code::InvalidArg, e.0, s as f64);
+        }
+        let next = self.e[e.i()].pc;
+        self.pc.push(Pc { s, c: c2, next });
+        self.e[e.i()].pc = self.pc.len() as u32 - 1;
+        Ok(())
+    }
+
+    pub fn pcurve(&self, e: S, s: u32) -> Option<[u32; 2]> {
+        let mut i = self.e[e.i()].pc;
+        while i != NONE {
+            let p = &self.pc[i as usize];
+            if p.s == s {
+                return Some(p.c);
+            }
+            i = p.next;
+        }
+        None
+    }
+
+    /// First and last vertex of an oriented edge.
+    #[inline]
+    pub fn ends(&self, e: S) -> [u32; 2] {
+        let v = self.e[e.i()].v;
+        if e.rev() { [v[1], v[0]] } else { v }
+    }
+
+    /// Wire from oriented edges; consecutive edges must share a vertex.
+    pub fn wire(&mut self, edges: &[S]) -> R<S> {
+        if edges.is_empty() {
+            return fail(Code::InvalidArg, NONE, 0.0);
+        }
+        for (i, &e) in edges.iter().enumerate() {
+            self.chk(e, Some(Kind::Edge))?;
+            if i > 0 && self.ends(edges[i - 1])[1] != self.ends(e)[0] {
+                return fail(Code::Topology, e.0, i as f64);
+            }
+        }
+        self.room(Kind::Wire)?;
+        let r = self.push_refs(edges);
+        self.w.push(r);
+        Ok(S::new(Kind::Wire, self.w.len() as u32 - 1))
+    }
+
+    pub fn wire_closed(&self, w: S) -> bool {
+        let k = self.kids(w);
+        !k.is_empty() && self.ends(k[0])[0] == self.ends(k[k.len() - 1])[1]
+    }
+
+    /// Face on surface `s` bounded by closed wires (first = outer). Zero wires means the
+    /// natural bounds of a closed surface (sphere, torus).
+    pub fn face(&mut self, s: u32, wires: &[S], tol: f64) -> R<S> {
+        self.g.chk_surf(s)?;
+        for &w in wires {
+            self.chk(w, Some(Kind::Wire))?;
+            if !self.wire_closed(w) {
+                return fail(Code::NotClosed, w.0, 0.0);
+            }
+        }
+        if wires.is_empty() && !matches!(self.g.surfs[s as usize], crate::geom::Surf::Sphere { .. } | crate::geom::Surf::Torus { .. }) {
+            return fail(Code::NotClosed, NONE, s as f64);
+        }
+        if !(tol >= 0.0) || !tol.is_finite() {
+            return fail(Code::InvalidArg, NONE, tol);
+        }
+        self.room(Kind::Face)?;
+        let k = self.push_refs(wires);
+        let tag = self.new_tag();
+        self.f.push(Face { s, k, tol, tag });
+        Ok(S::new(Kind::Face, self.f.len() as u32 - 1))
+    }
+
+    fn container(&mut self, k: Kind, kids: &[S], child: Option<Kind>) -> R<S> {
+        for &c in kids {
+            self.chk(c, child)?;
+        }
+        self.room(k)?;
+        let r = self.push_refs(kids);
+        let v = match k {
+            Kind::Shell => &mut self.sh,
+            Kind::Solid => &mut self.so,
+            _ => &mut self.co,
+        };
+        v.push(r);
+        Ok(S::new(k, v.len() as u32 - 1))
+    }
+    pub fn shell(&mut self, faces: &[S]) -> R<S> {
+        if faces.is_empty() {
+            return fail(Code::InvalidArg, NONE, 0.0);
+        }
+        self.container(Kind::Shell, faces, Some(Kind::Face))
+    }
+    /// Solid from shells; first = outer shell, others = voids.
+    pub fn solid(&mut self, shells: &[S]) -> R<S> {
+        if shells.is_empty() {
+            return fail(Code::InvalidArg, NONE, 0.0);
+        }
+        self.container(Kind::Solid, shells, Some(Kind::Shell))
+    }
+    pub fn compound(&mut self, kids: &[S]) -> R<S> {
+        self.container(Kind::Compound, kids, None)
+    }
+
+    // ------------------------------------------------------------ traversal
+
+    /// Depth-first walk below `root` (inclusive), composing orientation. Visits shared
+    /// sub-shapes once per use. Edges also visit their vertices (as forward refs).
+    pub fn walk(&self, root: S, f: &mut dyn FnMut(S, &[S])) {
+        let mut path: Vec<S> = Vec::new();
+        self.walk_rec(root, &mut path, f);
+    }
+    fn walk_rec(&self, s: S, path: &mut Vec<S>, f: &mut dyn FnMut(S, &[S])) {
+        f(s, path);
+        path.push(s);
+        if s.kind() == Kind::Edge {
+            let e = &self.e[s.i()];
+            for vi in e.v {
+                let vs = S::new(Kind::Vertex, vi);
+                f(vs, path);
+            }
+        } else {
+            for &k in self.kids(s) {
+                self.walk_rec(k.xor(s.rev()), path, f);
+            }
+        }
+        path.pop();
+    }
+
+    /// Unique sub-shapes of kind `k` (forward refs) in first-visit order.
+    pub fn explore(&self, root: S, k: Kind) -> Vec<S> {
+        let mut seen = alloc::vec![0u64; self.count(k) / 64 + 1];
+        let mut out = Vec::new();
+        self.walk(root, &mut |s, _| {
+            if s.kind() == k {
+                let i = s.i();
+                if seen[i >> 6] & (1 << (i & 63)) == 0 {
+                    seen[i >> 6] |= 1 << (i & 63);
+                    out.push(s.fwd());
+                }
+            }
+        });
+        out
+    }
+
+    /// Unique entity counts per kind under `root`.
+    pub fn counts(&self, root: S) -> [u32; 7] {
+        let mut c = [0u32; 7];
+        for k in KINDS {
+            c[k as usize] = self.explore(root, k).len() as u32;
+        }
+        c
+    }
+
+    pub fn is_degenerate(&self, e: S) -> bool {
+        self.e[e.i()].c == NONE
+    }
+
+    /// Euler-Poincare characteristic of a solid, shell or compound.
+    pub fn euler(&self, root: S) -> Euler {
+        let c = self.counts(root);
+        let e = self.explore(root, Kind::Edge).iter().filter(|e| !self.is_degenerate(**e)).count() as i64;
+        let faces = self.explore(root, Kind::Face);
+        let l: i64 = faces.iter().map(|f| self.kids(*f).len() as i64).sum();
+        let (v, f, s) = (c[0] as i64, c[3] as i64, c[4] as i64);
+        let chi = v - e + f - (l - f);
+        let g2 = 2 * s - chi;
+        Euler { v, e, f, l, s, genus: if g2 % 2 == 0 { Some(g2 / 2) } else { None } }
+    }
+
+    /// Topological check: references, closed wires, edge use counts per shell
+    /// (free / non-manifold / orientation), and the tolerance ordering rule
+    /// tol(vertex) >= tol(edge) >= tol(face).
+    pub fn check(&self, root: S) -> Report {
+        let mut r = Report::default();
+        if self.chk(root, None).is_err() {
+            r.bad_refs += 1;
+            r.note(Code::InvalidHandle, root.0, 0.0);
+            return r;
+        }
+        if !self.refs_ok(root, &mut r, 0) {
+            return r;
+        }
+        for sh in self.explore(root, Kind::Shell) {
+            self.check_shell(sh, &mut r);
+        }
+        // faces not inside any shell still get wire and tolerance checks
+        for f in self.explore(root, Kind::Face) {
+            let ft = self.f[f.i()].tol;
+            for &w in self.kids(f) {
+                if !self.wire_closed(w) {
+                    r.open_wires += 1;
+                    r.note(Code::NotClosed, w.0, 0.0);
+                }
+                for &e in self.kids(w) {
+                    let ed = &self.e[e.i()];
+                    if self.tol.eff(ed.tol) < self.tol.eff(ft) {
+                        r.bad_tolerance += 1;
+                        r.note(Code::Tolerance, e.0, ft);
+                    }
+                }
+            }
+        }
+        for e in self.explore(root, Kind::Edge) {
+            let ed = &self.e[e.i()];
+            for vi in ed.v {
+                if self.tol.eff(self.v[vi as usize].tol) < self.tol.eff(ed.tol) {
+                    r.bad_tolerance += 1;
+                    r.note(Code::Tolerance, S::new(Kind::Vertex, vi).0, ed.tol);
+                }
+            }
+        }
+        r
+    }
+
+    /// Every reference below s points to a live entity of an allowed child kind,
+    /// within a bounded depth (guards against corrupted or cyclic data).
+    fn refs_ok(&self, s: S, r: &mut Report, depth: u32) -> bool {
+        if depth > 64 {
+            r.bad_refs += 1;
+            r.note(Code::Limit, s.0, depth as f64);
+            return false;
+        }
+        let want = match s.kind() {
+            Kind::Wire => Some(Kind::Edge),
+            Kind::Face => Some(Kind::Wire),
+            Kind::Shell => Some(Kind::Face),
+            Kind::Solid => Some(Kind::Shell),
+            _ => None,
+        };
+        if s.kind() == Kind::Edge {
+            let e = &self.e[s.i()];
+            if e.v.iter().any(|v| *v as usize >= self.v.len()) {
+                r.bad_refs += 1;
+                r.note(Code::InvalidHandle, s.0, 0.0);
+                return false;
+            }
+            return true;
+        }
+        for &k in self.kids(s) {
+            if self.chk(k, want).is_err() || (s.kind() == Kind::Compound && k.kind() == Kind::Compound && k.idx() >= s.idx()) {
+                r.bad_refs += 1;
+                r.note(Code::InvalidHandle, k.0, 0.0);
+                return false;
+            }
+            if !self.refs_ok(k, r, depth + 1) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn check_shell(&self, sh: S, r: &mut Report) {
+        // per edge: [forward uses, reverse uses]
+        let edges = self.explore(sh, Kind::Edge);
+        let mut slot = alloc::vec![NONE; self.e.len()];
+        for (i, e) in edges.iter().enumerate() {
+            slot[e.i()] = i as u32;
+        }
+        let mut uses = alloc::vec![[0u32; 2]; edges.len()];
+        self.walk(sh, &mut |s, path| {
+            // count edge uses whose path goes through a wire (not edge->vertex visits)
+            if s.kind() == Kind::Edge && path.last().map(|p| p.kind()) == Some(Kind::Wire) {
+                uses[slot[s.i()] as usize][s.rev() as usize] += 1;
+            }
+        });
+        for (i, e) in edges.iter().enumerate() {
+            if self.is_degenerate(*e) {
+                continue;
+            }
+            let [a, b] = uses[i];
+            match a + b {
+                1 => {
+                    r.free_edges += 1;
+                    r.note(Code::NotClosed, e.0, 0.0);
+                }
+                2 => {
+                    if a != 1 {
+                        r.bad_orientation += 1;
+                        r.note(Code::Orientation, e.0, 0.0);
+                    }
+                }
+                _ => {
+                    r.nonmanifold_edges += 1;
+                    r.note(Code::NotManifold, e.0, (a + b) as f64);
+                }
+            }
+        }
+    }
+
+    /// A solid (or every solid in a compound) is closed, manifold and consistently
+    /// oriented.
+    pub fn watertight(&self, root: S) -> bool {
+        let r = self.check(root);
+        r.ok() && !self.explore(root, Kind::Shell).is_empty()
+    }
+
+    // ------------------------------------------------------------ state
+
+    pub fn mark(&self) -> Mark {
+        let l = [
+            self.v.len(),
+            self.e.len(),
+            self.pc.len(),
+            self.w.len(),
+            self.f.len(),
+            self.sh.len(),
+            self.so.len(),
+            self.co.len(),
+            self.refs.len(),
+            self.g.curves.len(),
+            self.g.curves2.len(),
+            self.g.surfs.len(),
+            self.g.reals.len(),
+            self.hist.len(),
+            self.ops.len(),
+            self.bytes.len(),
+        ];
+        let mut m = [0u32; 16];
+        for i in 0..16 {
+            m[i] = l[i] as u32;
+        }
+        Mark(m)
+    }
+
+    /// Return to a previous mark, discarding everything created since. Pcurve links
+    /// added to older edges after the mark are unlinked too. Tags keep increasing so a
+    /// tag is never reused.
+    pub fn rollback(&mut self, m: Mark) -> R<()> {
+        let now = self.mark();
+        if (0..16).any(|i| m.0[i] > now.0[i]) {
+            return fail(Code::InvalidArg, NONE, 0.0);
+        }
+        let n = m.0[2];
+        for e in self.e.iter_mut().take(m.0[1] as usize) {
+            while e.pc != NONE && e.pc >= n {
+                e.pc = self.pc[e.pc as usize].next;
+            }
+        }
+        let t = |i: usize| m.0[i] as usize;
+        self.v.truncate(t(0));
+        self.e.truncate(t(1));
+        self.pc.truncate(t(2));
+        self.w.truncate(t(3));
+        self.f.truncate(t(4));
+        self.sh.truncate(t(5));
+        self.so.truncate(t(6));
+        self.co.truncate(t(7));
+        self.refs.truncate(t(8));
+        self.g.curves.truncate(t(9));
+        self.g.curves2.truncate(t(10));
+        self.g.surfs.truncate(t(11));
+        self.g.reals.truncate(t(12));
+        self.hist.truncate(t(13));
+        self.ops.truncate(t(14));
+        self.bytes.truncate(t(15));
+        Ok(())
+    }
+
+    /// FNV-1a 64-bit hash of the complete store state (determinism checks).
+    pub fn hash(&self) -> u64 {
+        let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+        for v in &self.v {
+            h.v3(v.p);
+            h.f(v.tol);
+            h.u(v.tag);
+        }
+        for e in &self.e {
+            h.u(e.c);
+            h.f(e.t[0]);
+            h.f(e.t[1]);
+            h.u(e.v[0]);
+            h.u(e.v[1]);
+            h.f(e.tol);
+            h.u(e.tag);
+            h.u(e.pc);
+        }
+        for p in &self.pc {
+            h.u(p.s);
+            h.u(p.c[0]);
+            h.u(p.c[1]);
+            h.u(p.next);
+        }
+        for f in &self.f {
+            h.u(f.s);
+            h.u(f.k.off);
+            h.u(f.k.n);
+            h.f(f.tol);
+            h.u(f.tag);
+        }
+        for r in self.w.iter().chain(&self.sh).chain(&self.so).chain(&self.co) {
+            h.u(r.off);
+            h.u(r.n);
+        }
+        for s in &self.refs {
+            h.u(s.0);
+        }
+        for x in &self.g.reals {
+            h.f(*x);
+        }
+        {
+            let mut put = |x: f64| h.f(x);
+            for c in &self.g.curves {
+                c.emit(&mut put);
+            }
+            for c in &self.g.curves2 {
+                c.emit(&mut put);
+            }
+            for s in &self.g.surfs {
+                s.emit(&mut put);
+            }
+        }
+        for x in &self.hist {
+            h.u(x.op);
+            h.u(x.k as u32);
+            h.u(x.from);
+            h.u(x.to);
+        }
+        for b in &self.bytes {
+            h.u(*b as u32);
+        }
+        h.0
+    }
+}
+
+struct Fnv(u64);
+impl Fnv {
+    fn u(&mut self, x: u32) {
+        for b in x.to_le_bytes() {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn f(&mut self, x: f64) {
+        let b = x.to_bits();
+        self.u(b as u32);
+        self.u((b >> 32) as u32);
+    }
+    fn v3(&mut self, p: V3) {
+        self.f(p[0]);
+        self.f(p[1]);
+        self.f(p[2]);
+    }
+}

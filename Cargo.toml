@@ -1,0 +1,28 @@
+cargo-features = ["panic-immediate-abort"]
+
+[package]
+name = "nano-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "Nano Kernel: compact B-Rep CAD geometry kernel for WebAssembly"
+publish = false
+
+[lib]
+name = "nano_kernel"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# none, by design
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+
+# Shipped WebAssembly build: smallest code, no unwinding, no panic strings.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "immediate-abort"
+debug = false
