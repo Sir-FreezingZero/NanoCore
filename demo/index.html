@@ -272,7 +272,7 @@ void main(){ vn = mat3(m) * n; vc = c; gl_Position = m * vec4(p, 1.0) * vec4(1,1
 `#version 300 es
 precision mediump float; in vec3 vn; in vec3 vc; out vec4 o;
 void main(){ vec3 N = normalize(vn); float d = max(dot(N, normalize(vec3(0.4,0.5,1.0))), 0.0); float b = abs(N.z);
-o = vec4(vc * (0.25 + 0.6 * d) + 0.15 * pow(b, 24.0), 1.0); }`);
+o = vec4(vc * (0.36 + 0.36 * d + 0.12 * b) + 0.15 * pow(b, 24.0), 1.0); }`);
 const L = prog(`#version 300 es
 in vec3 p; uniform mat4 m; void main(){ gl_Position = m * vec4(p, 1.0) * vec4(1,1,-0.02,1) + vec4(0,0,-0.0005,0); }`,
 `#version 300 es
@@ -333,10 +333,16 @@ function draw() {
   at(L, 'p', geo.l);
   gl.drawArrays(gl.LINES, 0, geo.lc);
   if (geo.oc) {
-    gl.disable(gl.DEPTH_TEST);
-    gl.uniform3f(gl.getUniformLocation(L, 'col'), 0.95, 0.45, 0.1);
+    // overlay (distances, rays, hits): the parts behind the model faint, the rest in full
+    const bg = dark ? [0.094, 0.094, 0.1] : [0.965, 0.965, 0.955], acc = [0.95, 0.45, 0.1];
     at(L, 'p', geo.o);
+    gl.depthMask(false); gl.depthFunc(gl.GREATER);
+    gl.uniform3f(gl.getUniformLocation(L, 'col'), ...acc.map((a, i) => 0.3 * a + 0.7 * bg[i]));
     gl.drawArrays(gl.LINES, 0, geo.oc);
+    gl.depthFunc(gl.LEQUAL);
+    gl.uniform3f(gl.getUniformLocation(L, 'col'), ...acc);
+    gl.drawArrays(gl.LINES, 0, geo.oc);
+    gl.depthFunc(gl.LESS); gl.depthMask(true);
   }
   gl.disableVertexAttribArray(lp);
 }
