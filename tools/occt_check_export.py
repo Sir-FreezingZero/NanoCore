@@ -41,7 +41,7 @@ for f in sorted(os.listdir(D)):
     a = GProp_GProps()
     BRepGProp.SurfaceProperties_s(s, a, 1e-9)
     v, ar = g.Mass(), a.Mass()
-    kv, ka = vals.get(name, (float("nan"), float("nan")))
+    kv, ka = vals.get(name, (float("nan"), float("nan")))[:2]
     ev = abs(v - kv) / max(abs(kv), 1e-12)
     ea = abs(ar - ka) / max(abs(ka), 1e-12)
     # OCCT's SurfaceProperties is the less accurate side on extrusion surfaces (slot_oblique:

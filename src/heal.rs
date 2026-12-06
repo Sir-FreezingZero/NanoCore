@@ -360,3 +360,195 @@ fn reattach(st: &mut Store, e: S, start: Option<u32>, end: Option<u32>) -> R<S> 
     let x = copy_edge(st, e.fwd(), v[0], v[1])?;
     Ok(x.xor(e.rev()))
 }
+
+// ------------------------------------------------------------------ unify same domain
+
+/// Merge faces that lie on one surface (the same surface entity, or equal planes) and
+/// meet along edges into single faces (ShapeUpgrade_UnifySameDomain for faces). Booleans
+/// leave such splits; offsets need them merged. Edges stay as they are.
+pub fn unify(st: &mut Store, shape: S) -> R<S> {
+    Ok(unify_map(st, shape)?.0)
+}
+
+/// `unify`, also returning (old face idx, new face) for every merged face.
+pub fn unify_map(st: &mut Store, shape: S) -> R<(S, Vec<(u32, S)>)> {
+    st.chk(shape, None)?;
+    let faces = mass::face_uses(st, shape);
+    let n = faces.len();
+    // edge idx -> face slots using it
+    let mut uses: Vec<(u32, usize)> = Vec::new();
+    for (i, f) in faces.iter().enumerate() {
+        for &w in st.kids(f.fwd()) {
+            for &e in st.kids(w) {
+                uses.push((e.idx(), i));
+            }
+        }
+    }
+    let mut keys: Vec<u64> = uses.iter().map(|(e, i)| ((*e as u64) << 32) | *i as u64).collect();
+    sort_dedup_u64(&mut keys);
+    let mut par: Vec<usize> = (0..n).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let same = |st: &Store, a: S, b: S| -> bool {
+        let (sa, sb) = (st.f[a.i()].s, st.f[b.i()].s);
+        if sa == sb {
+            return a.rev() == b.rev();
+        }
+        match (st.g.surfs[sa as usize], st.g.surfs[sb as usize]) {
+            (crate::geom::Surf::Plane { f: p }, crate::geom::Surf::Plane { f: q }) => {
+                let (np, nq) = (if a.rev() { scale(p.z, -1.0) } else { p.z }, if b.rev() { scale(q.z, -1.0) } else { q.z });
+                len(cross(np, nq)) < 1e-12 && dot(np, nq) > 0.0 && abs(dot(sub(q.o, p.o), p.z)) <= st.tol.lin
+            }
+            _ => false,
+        }
+    };
+    let mut i = 0;
+    while i < keys.len() {
+        let mut j = i;
+        while j < keys.len() && keys[j] >> 32 == keys[i] >> 32 {
+            j += 1;
+        }
+        if j - i == 2 {
+            let (a, b) = ((keys[i] & 0xffff_ffff) as usize, (keys[i + 1] & 0xffff_ffff) as usize);
+            if same(st, faces[a], faces[b]) {
+                let (ra, rb) = (root(&mut par, a), root(&mut par, b));
+                par[ra] = rb;
+            }
+        }
+        i = j;
+    }
+    let mut newf: Vec<Option<S>> = alloc::vec![None; n];
+    let mut changed = false;
+    for r in 0..n {
+        let grp: Vec<usize> = (0..n).filter(|&k| root(&mut par, k) == r).collect();
+        if grp.len() < 2 {
+            continue;
+        }
+        changed = true;
+        let rf = faces[grp[0]];
+        let s = st.f[rf.i()].s;
+        // boundary half-edges as traversed counter-clockwise about the reference face
+        let mut hs: Vec<S> = Vec::new();
+        for &k in &grp {
+            let f = faces[k];
+            let flip = st.f[f.i()].s != s && {
+                let (crate::geom::Surf::Plane { f: p }, crate::geom::Surf::Plane { f: q }) = (st.g.surfs[s as usize], st.g.surfs[st.f[f.i()].s as usize]) else { unreachable!() };
+                dot(p.z, q.z) < 0.0
+            };
+            for &w in st.kids(f.fwd()) {
+                for &e in st.kids(w) {
+                    let inner = keys.iter().filter(|k| (**k >> 32) as u32 == e.idx()).all(|k| grp.contains(&((k & 0xffff_ffff) as usize)));
+                    let twice = st.kids(f.fwd()).iter().flat_map(|w2| st.kids(*w2)).filter(|x| x.idx() == e.idx()).count() > 1;
+                    if inner && !twice {
+                        continue;
+                    }
+                    hs.push(e.xor(w.rev() ^ flip));
+                }
+            }
+        }
+        let mut used = alloc::vec![false; hs.len()];
+        let mut loops: Vec<Vec<S>> = Vec::new();
+        for st0 in 0..hs.len() {
+            if used[st0] {
+                continue;
+            }
+            let mut lp = alloc::vec![hs[st0]];
+            used[st0] = true;
+            let start = st.ends(hs[st0])[0];
+            loop {
+                let end = st.ends(*lp.last().unwrap())[1];
+                if end == start {
+                    break;
+                }
+                let k = (0..hs.len()).find(|&k| !used[k] && st.ends(hs[k])[0] == end).ok_or(Error::new(Code::Topology, rf.0, 1.0))?;
+                used[k] = true;
+                lp.push(hs[k]);
+            }
+            loops.push(lp);
+        }
+        // pcurves on the reference surface; outer loop = largest signed uv area
+        let mut ws: Vec<(f64, S)> = Vec::new();
+        for lp in loops {
+            let mut a = 0.0;
+            let mut prev: Option<V2> = None;
+            let mut first: Option<V2> = None;
+            for &e in &lp {
+                if st.pcurve(e, s).is_none() && st.e[e.i()].c != NONE {
+                    let c = crate::pcurve::compute(st, e, s)?;
+                    st.add_pcurve(e, s, [c, NONE])?;
+                }
+                let ed = st.e[e.i()];
+                let Some(pc) = st.pcurve(e, s) else { continue };
+                let c2 = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
+                for k in 0..8 {
+                    let x = k as f64 / 8.0;
+                    let t = if e.rev() { ed.t[1] + (ed.t[0] - ed.t[1]) * x } else { ed.t[0] + (ed.t[1] - ed.t[0]) * x };
+                    let q = eval::curve2(&st.g, c2, t)[0];
+                    if let Some(p) = prev {
+                        a += p[0] * q[1] - q[0] * p[1];
+                    } else {
+                        first = Some(q);
+                    }
+                    prev = Some(q);
+                }
+            }
+            if let (Some(p), Some(q)) = (prev, first) {
+                a += p[0] * q[1] - q[0] * p[1];
+            }
+            ws.push((a, st.wire(&lp)?));
+        }
+        let oi = (0..ws.len()).fold(0, |b, k| if ws[k].0 > ws[b].0 { k } else { b });
+        ws.swap(0, oi);
+        let wl: Vec<S> = ws.iter().map(|x| x.1).collect();
+        let nf = st.face(s, &wl, st.f[rf.i()].tol)?;
+        newf[grp[0]] = Some(nf.xor(rf.rev()));
+        for &k in &grp[1..] {
+            newf[k] = Some(S(u32::MAX));
+        }
+    }
+    if !changed {
+        return Ok((shape, Vec::new()));
+    }
+    let mut map = Vec::new();
+    for r in 0..n {
+        if let Some(nf) = newf[r] {
+            if nf.0 != u32::MAX {
+                for k in 0..n {
+                    if root(&mut par, k) == root(&mut par, r) {
+                        map.push((faces[k].idx(), nf));
+                    }
+                }
+            }
+        }
+    }
+    let mut it = 0usize;
+    Ok((rebuild_with(st, shape, &faces, &newf, &mut it)?, map))
+}
+
+fn rebuild_with(st: &mut Store, s: S, faces: &[S], newf: &[Option<S>], it: &mut usize) -> R<S> {
+    if s.kind() == Kind::Face {
+        let k = *it;
+        *it += 1;
+        return Ok(newf[k].unwrap_or(faces[k]));
+    }
+    let kids = st.kids(s.fwd()).to_vec();
+    let mut nk = Vec::new();
+    for k in kids {
+        let r = rebuild_with(st, k.xor(s.rev()), faces, newf, it)?;
+        if r.0 != u32::MAX {
+            nk.push(r.xor(s.rev()));
+        }
+    }
+    let r = match s.kind() {
+        Kind::Shell => st.shell(&nk)?,
+        Kind::Solid => st.solid(&nk)?,
+        Kind::Compound => st.compound(&nk)?,
+        _ => return fail(Code::WrongKind, s.0, 0.0),
+    };
+    Ok(r.xor(s.rev()))
+}

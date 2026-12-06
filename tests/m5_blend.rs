@@ -107,7 +107,7 @@ fn fillets_and_chamfers() {
         let qd_c = rr - r + 4.0 * r / (3.0 * PI);
         let area = r * r - PI * r * r / 4.0;
         let cen = (r * r * sq_c - PI * r * r / 4.0 * qd_c) / area;
-        report(&st, "cylinder rim fillet (torus)", res, PI * rr * rr * h - TAU * cen * area, None, Some(4), 1e-8, ms, &mut out);
+        report(&st, "cylinder rim fillet (torus)", res, PI * rr * rr * h - TAU * cen * area, None, Some(4), 1e-12, ms, &mut out);
         let (res, ms) = timed(|| blend(&mut st, cy, &e, Blend::Chamfer(1.0, 1.0), &[]));
         let tri_c = rr - 1.0 / 3.0;
         report(&st, "cylinder rim chamfer (cone)", res, PI * rr * rr * h - TAU * tri_c * 0.5, None, Some(4), 1e-12, ms, &mut out);
@@ -139,7 +139,7 @@ fn fillets_and_chamfers() {
         let (rr, r1) = (5.0, 1.0);
         let area = r1 * r1 * (1.0 - PI / 4.0);
         let cen = (r1 * r1 * (rr + r1 / 2.0) - PI * r1 * r1 / 4.0 * (rr + r1 - 4.0 * r1 / (3.0 * PI))) / area;
-        report(&st, "hole rim fillet (after a cut)", res, v0 - TAU * cen * area, None, None, 1e-8, ms, &mut out);
+        report(&st, "hole rim fillet (after a cut)", res, v0 - TAU * cen * area, None, None, 1e-12, ms, &mut out);
     }
     // tangent-chain propagation: one top edge of a plate with rounded corners selects the
     // whole outline (4 lines, 4 arcs); removed volume: straight runs + Pappus on the arcs
@@ -155,7 +155,7 @@ fn fillets_and_chamfers() {
         let area = r1 * r1 * (1.0 - PI / 4.0);
         let cen = (r1 * r1 * (rr - r1 / 2.0) - PI * r1 * r1 / 4.0 * (rr - r1 + 4.0 * r1 / (3.0 * PI))) / area;
         let straight = 2.0 * (60.0 - 16.0) + 2.0 * (40.0 - 16.0);
-        report(&st, "outline fillet (tangent chain)", res, v0 - area * straight - TAU * cen * area, None, Some(18), 1e-8, ms, &mut out);
+        report(&st, "outline fillet (tangent chain)", res, v0 - area * straight - TAU * cen * area, None, Some(18), 1e-12, ms, &mut out);
     }
     // errors: a radius larger than the faces allow, a seam edge
     {

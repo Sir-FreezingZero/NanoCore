@@ -216,12 +216,47 @@ pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option
         return None;
     }
     let mut hint = None;
-    let rs = roots(&mut |t| fval(g, s, eval::curve(g, c, t).p, &mut hint).0, t0, t1, n, tol);
-    Some(rs.into_iter().map(|(t, tangent)| {
+    let mut h = |t: f64| fval(g, s, eval::curve(g, c, t).p, &mut hint).0;
+    let rs = roots(&mut h, t0, t1, n, tol);
+    let mut out: Vec<Hit> = Vec::new();
+    for (t, tangent) in rs {
         let d = eval::curve(g, c, t);
         let tg = tangent || grazing(g, s, d.p, d.d1);
-        hit_at(g, s, d.p, t, tg)
-    }).collect())
+        // two grazing crossings closer than the tolerance band are one tangential contact
+        // shifted by rounding: put it at the extremum of the distance between them
+        if let Some(l) = out.last_mut() {
+            if tg && l.tangent && dist(l.p, d.p) < 1e3 * tol {
+                let (mut a, mut b) = (l.t, t);
+                let sg = if h(0.5 * (a + b)) < 0.0 { -1.0 } else { 1.0 };
+                for _ in 0..100 {
+                    let (c1, c2) = (a + 0.382 * (b - a), a + 0.618 * (b - a));
+                    if sg * h(c1) > sg * h(c2) { b = c2 } else { a = c1 }
+                }
+                // the extremum is a simple root of h' = grad F . C' (no precision loss)
+                let mut hg = None;
+                let mut dh = |t: f64| { let e = eval::curve(g, c, t); dot(fval(g, s, e.p, &mut hg).1, e.d1) };
+                let (mut x0, mut x1) = (a - 1e-6 * (1.0 + abs(a)), b + 1e-6 * (1.0 + abs(b)));
+                let (mut f0, mut f1) = (dh(x0), dh(x1));
+                for _ in 0..40 {
+                    if f1 == f0 {
+                        break;
+                    }
+                    let x2 = x1 - f1 * (x1 - x0) / (f1 - f0);
+                    (x0, f0) = (x1, f1);
+                    x1 = x2;
+                    f1 = dh(x1);
+                    if abs(x1 - x0) < 1e-16 * (1.0 + abs(x1)) {
+                        break;
+                    }
+                }
+                let m = if abs(x1 - 0.5 * (a + b)) < 1e-4 * (1.0 + abs(a)) { x1 } else { 0.5 * (a + b) };
+                *l = hit_at(g, s, eval::curve(g, c, m).p, m, true);
+                continue;
+            }
+        }
+        out.push(hit_at(g, s, d.p, t, tg));
+    }
+    Some(out)
 }
 
 /// The curve (direction d) runs nearly tangent to the surface at p: a crossing found

@@ -356,3 +356,33 @@ mod tests {
         assert!(dist(tr.pt(madd(p, unit([0.2, 0.3, 1.0], 0.0).unwrap(), 3.0)), madd(p, unit([0.2, 0.3, 1.0], 0.0).unwrap(), 3.0)) < 1e-14);
     }
 }
+
+/// Linear pattern: `n` copies of `s` translated by 0, step, 2 step, ... fused into one
+/// shape (a compound of solids where copies do not touch).
+pub fn linear_pattern(st: &mut Store, s: S, step: V3, n: usize) -> R<S> {
+    pattern(st, s, n, &|i| Tr::translate(scale(step, i as f64)))
+}
+
+/// Circular pattern: `n` copies of `s` rotated by 0, ang, 2 ang, ... about the axis
+/// through `o` along `axis`, fused.
+pub fn circular_pattern(st: &mut Store, s: S, o: V3, axis: V3, ang: f64, n: usize) -> R<S> {
+    let a = unit(axis, 1e-300).ok_or(crate::err::Error::new(Code::Degenerate, NONE, 0.0))?;
+    pattern(st, s, n, &|i| Tr::rotate(o, a, ang * i as f64))
+}
+
+fn pattern(st: &mut Store, s: S, n: usize, tr: &dyn Fn(usize) -> Tr) -> R<S> {
+    st.chk(s, None)?;
+    if n == 0 || n > 10000 {
+        return fail(Code::InvalidArg, NONE, n as f64);
+    }
+    let mut copies = alloc::vec![s];
+    for i in 1..n {
+        let t = tr(i);
+        copies.push(transform(st, s, &t)?);
+    }
+    if n == 1 {
+        return Ok(s);
+    }
+    let r = crate::boolean::boolean(st, crate::boolean::Op::Fuse, &copies, 0.0)?;
+    crate::heal::unify(st, r)
+}

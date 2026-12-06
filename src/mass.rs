@@ -39,6 +39,17 @@ fn gauss(a: f64, b: f64, f: &mut dyn FnMut(f64, f64)) {
 }
 
 const SEG: f64 = PI / 8.0;
+
+/// Insertion sort (short lists; no generic sort instantiation).
+fn sort_f(v: &mut [f64]) {
+    for i in 1..v.len() {
+        let mut j = i;
+        while j > 0 && v[j - 1] > v[j] {
+            v.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+}
 const INF: f64 = f64::INFINITY;
 
 fn curve_step(g: &Geo, c: u32) -> f64 {
@@ -164,32 +175,87 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
     // integrands on a plane are polynomials of degree <= 4 per direction (plus the
     // pcurve's degree for lines): the 4-point rule is exact there
     let low = fast || matches!(g.surfs[s as usize], Surf::Plane { .. });
+    let sk = |d: usize| -> Vec<f64> {
+        match &g.surfs[s as usize] {
+            Surf::Nurbs(h) => {
+                let (o, n) = if d == 0 { h.knots_u() } else { h.knots_v() };
+                g.reals[o..o + n].to_vec()
+            }
+            _ => Vec::new(),
+        }
+    };
+    let (ku, kv) = (sk(0), sk(1));
     for u in &us {
         let n = if fast { nseg(g, u, stp).min(2) } else { nseg(g, u, stp) };
-        let dt = (u.t1 - u.t0) / n as f64;
-        for k in 0..n {
-            let a = u.t0 + dt * k as f64;
-            gauss_n(a, a + dt, low && !matches!(g.curves2[u.c2 as usize], Curve2::Nurbs(_)), &mut |t, w| {
-                let [p, d, _] = eval::curve2(g, u.c2, t);
-                if uref.is_nan() {
-                    uref = p[0];
+        // breakpoints: pcurve knots and the points where the pcurve crosses surface knots,
+        // so no Gauss segment straddles a joint of lower continuity
+        let mut bk = alloc::vec![u.t0, u.t1];
+        if !fast {
+            match &g.curves2[u.c2 as usize] {
+                Curve2::Nurbs(h) => {
+                    let (o, k) = h.knots_u();
+                    bk.extend_from_slice(&g.reals[o..o + k]);
                 }
-                let wv = w * d[1];
-                if wv == 0.0 {
-                    return;
+                Curve2::Line { o, d } => {
+                    for (dir, ks) in [(0, &ku), (1, &kv)] {
+                        if d[dir] != 0.0 {
+                            bk.extend(ks.iter().map(|k| (k - o[dir]) / d[dir]));
+                        }
+                    }
                 }
-                // inner integral along u from uref to p[0] at fixed v
-                let span = p[0] - uref;
-                let m = if fast { (ceil(span.abs() / stp[0]) as usize).clamp(1, 2) } else { (ceil(span.abs() / stp[0]) as usize).clamp(1, 1024) };
-                let h = span / m as f64;
-                for j in 0..m {
-                    let ua = uref + h * j as f64;
-                    gauss_n(ua, ua + h, low, &mut |uu, wu| {
-                        let e = eval::surf(g, s, uu, p[1]);
-                        integrand(&e, sgn, c0, wu * wv, acc);
-                    });
-                }
-            });
+                _ => {}
+            }
+        }
+        let (lo, hi) = (u.t0.min(u.t1), u.t0.max(u.t1));
+        bk.retain(|t| *t >= lo && *t <= hi);
+        sort_f(&mut bk);
+        if u.t1 < u.t0 {
+            bk.reverse();
+        }
+        let tot = u.t1 - u.t0;
+        for b in bk.windows(2) {
+            let piece = b[1] - b[0];
+            if abs(piece) <= 1e-15 * (1.0 + abs(tot)) {
+                continue;
+            }
+            let np = (ceil(n as f64 * piece / tot) as usize).max(1);
+            let dt = piece / np as f64;
+            for k in 0..np {
+                let a = b[0] + dt * k as f64;
+                gauss_n(a, a + dt, low && !matches!(g.curves2[u.c2 as usize], Curve2::Nurbs(_)), &mut |t, w| {
+                    let [p, d, _] = eval::curve2(g, u.c2, t);
+                    if uref.is_nan() {
+                        uref = p[0];
+                    }
+                    let wv = w * d[1];
+                    if wv == 0.0 {
+                        return;
+                    }
+                    // inner integral along u from uref to p[0] at fixed v, cut at u knots
+                    let mut ub = alloc::vec![uref, p[0]];
+                    let (ul, uh) = (uref.min(p[0]), uref.max(p[0]));
+                    if !fast {
+                        ub.extend(ku.iter().filter(|k| **k > ul && **k < uh));
+                    }
+                    sort_f(&mut ub);
+                    let sg = if p[0] < uref { -1.0 } else { 1.0 };
+                    for c in ub.windows(2) {
+                        let span = c[1] - c[0];
+                        if span <= 0.0 {
+                            continue;
+                        }
+                        let m = if fast { (ceil(span / stp[0]) as usize).clamp(1, 2) } else { (ceil(span / stp[0]) as usize).clamp(1, 1024) };
+                        let h = span / m as f64;
+                        for j in 0..m {
+                            let ua = c[0] + h * j as f64;
+                            gauss_n(ua, ua + h, low, &mut |uu, wu| {
+                                let e = eval::surf(g, s, uu, p[1]);
+                                integrand(&e, sgn, c0, sg * wu * wv, acc);
+                            });
+                        }
+                    }
+                });
+            }
         }
     }
     Ok(())

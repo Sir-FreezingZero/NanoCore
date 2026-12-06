@@ -1,0 +1,689 @@
+//! Lofts and sweeps, both by skinning: a sequence of compatible section curves (one
+//! degree, one knot vector per profile edge, see `fit::compat`) is interpolated along v
+//! in homogeneous coordinates, which gives a NURBS surface whose v-iso curves at the
+//! section parameters are the sections exactly.
+//!
+//! * Loft (ThruSections): the user's sections; ruled = degree 1 between neighbours (one
+//!   face per span), smooth = one cubic interpolation through all sections. Sections are
+//!   aligned (start vertex and direction) and a single closed conic is split to match a
+//!   section with several edges (circle to square).
+//! * Sweep (pipe): sections are exact images of the profile under the moving frame of the
+//!   spine (fixed orientation, Frenet, or guided by a curve with scaling), placed at
+//!   stations that are doubled until the interpolated control net is within the
+//!   approximation tolerance of the exact sweep at every mid-station. One face per
+//!   (profile edge, spine edge). A straight spine (fixed or Frenet) is an exact
+//!   extrusion and a circular one (Frenet) an exact revolution.
+
+use crate::build::{self, oriented_shell, planar_face};
+use crate::err::{fail, Code, Error, R, NONE};
+use crate::eval;
+use crate::fit::{self, Hc};
+use crate::geom::Curve;
+use crate::isect;
+use crate::lineage::H;
+use crate::math::*;
+use crate::topo::{Kind, Store, S};
+use alloc::vec::Vec;
+
+fn bytes(v: &[f64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// Curves of a wire's edges in traversal order, with the edges' tags.
+fn wire_hcs(st: &Store, w: S) -> R<(Vec<Hc>, Vec<u32>)> {
+    let mut es: Vec<S> = st.kids(w).to_vec();
+    if w.rev() {
+        es.reverse();
+        es.iter_mut().for_each(|e| *e = e.flip());
+    }
+    let (mut o, mut tags) = (Vec::new(), Vec::new());
+    for e in es {
+        let ed = st.e[e.i()];
+        if ed.c == NONE {
+            continue;
+        }
+        let (a, b) = if e.rev() { (ed.t[1], ed.t[0]) } else { (ed.t[0], ed.t[1]) };
+        o.push(fit::to_hc(&st.g, ed.c, a, b)?);
+        tags.push(ed.tag);
+    }
+    if o.is_empty() {
+        return fail(Code::Degenerate, w.0, 0.0);
+    }
+    Ok((o, tags))
+}
+
+fn closed(hs: &[Hc], tol: f64) -> bool {
+    dist(hs[0].point(0.0), hs[hs.len() - 1].point(1.0)) <= tol
+}
+
+/// Result of skinning one loop of sections.
+struct Skin {
+    faces: Vec<S>,
+    first: Vec<S>,
+    last: Vec<S>,
+}
+
+/// Faces through sections secs[k][j] (k along v at parameters v[k], j along the loop).
+/// Faces end at the section indices in `breaks` (first 0, last m-1); within a group the
+/// sections are interpolated with degree min(dv, count-1).
+fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joints: &[usize], dv: usize, cl: bool) -> R<Skin> {
+    let ne = secs[0].len();
+    for j in 0..ne {
+        let mut col: Vec<Hc> = secs.iter().map(|s| s[j].clone()).collect();
+        fit::compat(&mut col)?;
+        for (k, c) in col.into_iter().enumerate() {
+            secs[k][j] = c;
+        }
+    }
+    let nv = if cl { ne } else { ne + 1 };
+    let tol = st.tol.lin;
+    // vertices and section edges at the breaks
+    let mut ev: Vec<Vec<S>> = Vec::new();
+    for &b in breaks {
+        let mut vs = Vec::new();
+        for j in 0..nv {
+            let p = if j < ne { secs[b][j].point(0.0) } else { secs[b][ne - 1].point(1.0) };
+            vs.push(st.vertex(p, 0.0)?);
+        }
+        let mut es = Vec::new();
+        for j in 0..ne {
+            let c = secs[b][j].to_geo(&mut st.g)?;
+            let e = st.edge(c, 0.0, 1.0, vs[j], vs[(j + 1) % nv], 0.0)?;
+            es.push(e);
+        }
+        ev.push(es);
+    }
+    let mut faces = Vec::new();
+    for g in 0..breaks.len() - 1 {
+        let (b0, b1) = (breaks[g], breaks[g + 1]);
+        let t = &v[b0..=b1];
+        // pieces between C0 joints are interpolated separately and joined (knot
+        // multiplicity q at a joint)
+        let mut cuts = alloc::vec![b0];
+        cuts.extend(joints.iter().copied().filter(|&j| j > b0 && j < b1));
+        cuts.push(b1);
+        let q = cuts.windows(2).map(|w| w[1] - w[0]).min().unwrap().min(dv).max(1);
+        let mut surf = Vec::new();
+        // side edges per loop vertex: from the surface of edge j (u = 0), or of the last
+        // edge (u = 1) for the end of an open loop
+        let mut side: Vec<S> = Vec::new();
+        for j in 0..ne {
+            let n = secs[b0][j].n();
+            let (mut kv, mut rows) = (Vec::new(), Vec::new());
+            for (pi, w) in cuts.windows(2).enumerate() {
+                let pts: Vec<f64> = (w[0]..=w[1]).flat_map(|k| secs[k][j].cw.clone()).collect();
+                let (k, r) = fit::interpolate(&v[w[0]..=w[1]], &pts, 4 * n, q)?;
+                if pi == 0 {
+                    (kv, rows) = (k, r);
+                } else {
+                    kv.pop();
+                    kv.extend_from_slice(&k[q + 1..]);
+                    rows.extend_from_slice(&r[4 * n..]);
+                }
+            }
+            let m = rows.len() / (4 * n);
+            let mut cps = alloc::vec![[0.0; 3]; n * m];
+            let mut w = alloc::vec![0.0; n * m];
+            for r in 0..m {
+                for i in 0..n {
+                    let h = &rows[(r * n + i) * 4..(r * n + i) * 4 + 4];
+                    cps[i * m + r] = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                    w[i * m + r] = h[3];
+                }
+            }
+            let rat = w.iter().any(|x| abs(x - w[0]) > 1e-15 * w[0]);
+            let hc = &secs[b0][j];
+            let s = st.g.nurbs_surf([hc.p as u32, (kv.len() - m - 1) as u32], [n as u32, m as u32], &cps, if rat { Some(&w) } else { None }, &hc.kn, &kv)?;
+            let col = |st: &mut Store, i: usize| -> R<u32> {
+                let ps: Vec<V3> = (0..m).map(|r| cps[i * m + r]).collect();
+                let ws: Vec<f64> = (0..m).map(|r| w[i * m + r]).collect();
+                st.g.nurbs_curve((kv.len() - m - 1) as u32, &ps, if rat { Some(&ws) } else { None }, &kv)
+            };
+            let c0 = col(st, 0)?;
+            let e = st.edge(c0, t[0], t[t.len() - 1], ev[g][j].pick(st, 0), ev[g + 1][j].pick(st, 0), 0.0)?;
+            side.push(e);
+            if j == ne - 1 && !cl {
+                let c1 = col(st, n - 1)?;
+                let e = st.edge(c1, t[0], t[t.len() - 1], ev[g][j].pick(st, 1), ev[g + 1][j].pick(st, 1), 0.0)?;
+                side.push(e);
+            }
+            surf.push(s);
+        }
+        let _ = tol;
+        for j in 0..ne {
+            let s = surf[j];
+            let (l0, l1) = (side[j], side[(j + 1) % nv]);
+            let (e0, e1) = (ev[g][j], ev[g + 1][j]);
+            let pb = st.g.line2([0.0, t[0]], [1.0, 0.0])?;
+            let pt = st.g.line2([0.0, t[t.len() - 1]], [1.0, 0.0])?;
+            let pl = st.g.line2([0.0, 0.0], [0.0, 1.0])?;
+            let pr = st.g.line2([1.0, 0.0], [0.0, 1.0])?;
+            st.add_pcurve(e0, s, [pb, NONE])?;
+            st.add_pcurve(e1, s, [pt, NONE])?;
+            if l0 == l1 {
+                st.add_pcurve(l0, s, [pr, pl])?;
+            } else {
+                st.add_pcurve(l0, s, [pl, NONE])?;
+                st.add_pcurve(l1, s, [pr, NONE])?;
+            }
+            let w = st.wire(&[e0, l1, e1.flip(), l0.flip()])?;
+            faces.push(st.face(s, &[w], 0.0)?);
+        }
+    }
+    let first = ev[0].clone();
+    let last = ev[ev.len() - 1].clone();
+    Ok(Skin { faces, first, last })
+}
+
+trait Pick {
+    fn pick(&self, st: &Store, k: usize) -> S;
+}
+impl Pick for S {
+    /// Start (k = 0) or end vertex of a forward edge.
+    fn pick(&self, st: &Store, k: usize) -> S {
+        S::new(Kind::Vertex, st.e[self.i()].v[k])
+    }
+}
+
+/// Close skinned loops into a solid with planar caps (or a shell when `caps` is false).
+fn finish(st: &mut Store, op: u32, mut faces: Vec<S>, caps: &[Vec<Vec<S>>; 2], cap_tags: [u32; 2], want_caps: bool) -> R<S> {
+    if want_caps {
+        for k in 0..2 {
+            let mut ws = Vec::new();
+            for es in &caps[k] {
+                ws.push(st.wire(es)?);
+            }
+            let f = planar_face(st, &ws).map_err(|e| Error::new(Code::Unsupported, e.entity, 7.0))?;
+            if cap_tags[k] != NONE {
+                let t = st.f[f.i()].tag;
+                st.op_rec(op, H::Generated, cap_tags[k], t)?;
+            }
+            faces.push(f);
+        }
+        let sh = oriented_shell(st, &mut faces, false)?;
+        let so = st.solid(&[sh])?;
+        st.op_end(op, so);
+        return Ok(so);
+    }
+    build::orient_faces(st, &mut faces);
+    let sh = st.shell(&faces)?;
+    st.op_end(op, sh);
+    Ok(sh)
+}
+
+fn rollback<T>(st: &mut Store, mark: crate::topo::Mark, r: R<T>) -> R<T> {
+    if r.is_err() && !cfg!(feature = "debug") {
+        let _ = st.rollback(mark);
+    }
+    r
+}
+
+// ------------------------------------------------------------------ loft
+
+fn centroid(hs: &[Hc]) -> V3 {
+    let mut c = [0.0; 3];
+    for h in hs {
+        for i in 0..8 {
+            c = add(c, h.point(i as f64 / 8.0));
+        }
+    }
+    scale(c, 1.0 / (8 * hs.len()) as f64)
+}
+
+/// Loft (ThruSections) through wires. `ruled`: straight between neighbouring sections;
+/// `solid`: close with planar caps (the end sections must be closed and planar).
+pub fn loft(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
+    if wires.len() < 2 {
+        return fail(Code::InvalidArg, NONE, wires.len() as f64);
+    }
+    for &w in wires {
+        st.chk(w, Some(Kind::Wire))?;
+    }
+    let mark = st.mark();
+    let r = loft_run(st, wires, ruled, solid);
+    rollback(st, mark, r)
+}
+
+fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
+    let tol = st.tol.lin * 10.0;
+    let mut secs = Vec::new();
+    let mut tags = Vec::new();
+    for &w in wires {
+        let (h, t) = wire_hcs(st, w)?;
+        secs.push(h);
+        tags.push(t);
+    }
+    let k = secs.iter().map(|s| s.len()).max().unwrap();
+    let cl = closed(&secs[0], tol);
+    if secs.iter().any(|s| closed(s, tol) != cl) {
+        return fail(Code::InvalidArg, NONE, 1.0);
+    }
+    // split single closed conics to the edge count of a reference section
+    let ri = secs.iter().position(|s| s.len() == k).unwrap();
+    let rv: Vec<V3> = secs[ri].iter().map(|h| h.point(0.0)).collect();
+    let rc = centroid(&secs[ri]);
+    for (i, &w) in wires.iter().enumerate() {
+        if secs[i].len() == k {
+            continue;
+        }
+        let e = st.kids(w)[0];
+        let ed = st.e[e.i()];
+        let Curve::Conic { f, a, b } = st.g.curves[ed.c as usize] else { return fail(Code::Unsupported, w.0, 2.0) };
+        if secs[i].len() != 1 || !cl {
+            return fail(Code::Unsupported, w.0, 3.0);
+        }
+        let y = f.y();
+        let mut th: Vec<f64> = rv.iter().map(|p| { let d = sub(*p, rc); atan2(dot(d, y) / b, dot(d, f.x) / a) }).collect();
+        let mut tot = 0.0;
+        for j in 0..k {
+            let mut d = th[(j + 1) % k] - th[j];
+            d -= TAU * round(d / TAU);
+            tot += d;
+        }
+        let sg = if tot > 0.0 { 1.0 } else { -1.0 };
+        for j in 1..k {
+            while (th[j] - th[j - 1]) * sg <= 0.0 {
+                th[j] += sg * TAU;
+            }
+        }
+        th.push(th[0] + sg * TAU);
+        secs[i] = (0..k).map(|j| fit::to_hc(&st.g, ed.c, th[j], th[j + 1])).collect::<R<Vec<_>>>()?;
+        tags[i] = alloc::vec![ed.tag; k];
+    }
+    if secs.iter().any(|s| s.len() != k) {
+        return fail(Code::Unsupported, NONE, 4.0);
+    }
+    // align closed sections with their predecessor: start edge and direction
+    if cl {
+        for i in 1..secs.len() {
+            let (c0, c1) = (centroid(&secs[i - 1]), centroid(&secs[i]));
+            let p0: Vec<V3> = secs[i - 1].iter().map(|h| sub(h.point(0.0), c0)).collect();
+            let mut best = (f64::MAX, 0usize, false);
+            for rev in [false, true] {
+                let cand: Vec<Hc> = if rev { secs[i].iter().rev().map(|h| h.rev()).collect() } else { secs[i].clone() };
+                for r in 0..k {
+                    let d: f64 = (0..k).map(|j| dist(p0[j], sub(cand[(j + r) % k].point(0.0), c1))).sum();
+                    if d < best.0 - 1e-12 {
+                        best = (d, r, rev);
+                    }
+                }
+            }
+            let (_, r, rev) = best;
+            if rev {
+                secs[i] = secs[i].iter().rev().map(|h| h.rev()).collect();
+                tags[i].reverse();
+            }
+            secs[i].rotate_left(r);
+            tags[i].rotate_left(r);
+        }
+    }
+    // v by chord length between section centroids
+    let mut v = alloc::vec![0.0];
+    for i in 1..secs.len() {
+        let d = dist(centroid(&secs[i - 1]), centroid(&secs[i])).max(1e-9);
+        v.push(v[i - 1] + d);
+    }
+    let l = v[v.len() - 1];
+    v.iter_mut().for_each(|x| *x /= l);
+    let m = secs.len();
+    let breaks: Vec<usize> = if ruled { (0..m).collect() } else { alloc::vec![0, m - 1] };
+    let mut prm = alloc::vec![ruled as u8 as f64, solid as u8 as f64];
+    prm.extend(wires.iter().map(|w| w.0 as f64));
+    let op = st.op_begin(3, &bytes(&prm), wires);
+    let sk = skin(st, &mut secs, &v, &breaks, &[], if ruled { 1 } else { 3 }, cl)?;
+    // lineage: each face from its first section's edge; section edges from their edges
+    let nf = sk.faces.len();
+    for (i, f) in sk.faces.iter().enumerate() {
+        let (a, b) = (tags[0][i % k], st.f[f.i()].tag);
+        st.op_rec(op, H::Generated, a, b)?;
+        let _ = nf;
+    }
+    for (j, e) in sk.first.iter().enumerate() {
+        let (a, b) = (tags[0][j], st.e[e.i()].tag);
+        st.op_rec(op, H::Generated, a, b)?;
+    }
+    for (j, e) in sk.last.iter().enumerate() {
+        let (a, b) = (tags[m - 1][j], st.e[e.i()].tag);
+        st.op_rec(op, H::Generated, a, b)?;
+    }
+    finish(st, op, sk.faces, &[alloc::vec![sk.first], alloc::vec![sk.last]], [NONE, NONE], solid && cl)
+}
+
+// ------------------------------------------------------------------ sweep
+
+/// Orientation of the profile along the spine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    /// The profile keeps its orientation (translated only).
+    Fixed,
+    /// The profile follows the spine's Frenet frame (continued unchanged along straight
+    /// edges, matched at the start of every curved edge so the frame stays continuous).
+    Frenet,
+    /// The profile's normal follows the spine tangent and a profile direction points at
+    /// the guide curve; the profile is scaled with the distance to the guide.
+    Guide(S),
+}
+
+struct Spine {
+    /// curve, parameter at x = 0 and x = 1
+    es: Vec<(u32, f64, f64)>,
+}
+
+impl Spine {
+    fn eval(&self, st: &Store, e: usize, x: f64) -> (V3, V3, V3) {
+        let (c, a, b) = self.es[e];
+        let d = eval::curve(&st.g, c, a + (b - a) * x);
+        (d.p, scale(d.d1, b - a), scale(d.d2, (b - a) * (b - a)))
+    }
+    fn line(&self, st: &Store, e: usize) -> bool {
+        matches!(st.g.curves[self.es[e].0 as usize], Curve::Line { .. })
+    }
+}
+
+/// Moving frame: rows T, N, B and a scale factor.
+type Fr = ([V3; 3], f64);
+
+struct Framer {
+    mode: Mode,
+    /// per spine edge: Frenet twist correction (cos, sin) or the carried normal for lines
+    corr: Vec<(f64, f64, V3)>,
+    guide: Vec<(u32, f64, f64)>,
+    gprev: (usize, f64),
+    r0: f64,
+}
+
+fn frenet(p1: V3, p2: V3) -> Option<[V3; 3]> {
+    let t = unit(p1, 1e-300)?;
+    let b = unit(cross(p1, p2), 1e-9 * dot(p1, p1))?;
+    Some([t, cross(b, t), b])
+}
+
+impl Framer {
+    fn new(st: &Store, sp: &Spine, mode: Mode) -> R<Framer> {
+        let mut fr = Framer { mode, corr: Vec::new(), guide: Vec::new(), gprev: (0, f64::NAN), r0: 0.0 };
+        match mode {
+            Mode::Frenet => {
+                // initial normal: Frenet normal of the first curved edge (carried back over
+                // leading straight edges), else any perpendicular
+                let n = sp.es.len();
+                let mut nrm = None;
+                for e in 0..n {
+                    if !sp.line(st, e) {
+                        let (_, p1, p2) = sp.eval(st, e, 0.0);
+                        nrm = Some(frenet(p1, p2).ok_or(Error::new(Code::Degenerate, NONE, 20.0))?[1]);
+                        break;
+                    }
+                }
+                let t0 = unit(sp.eval(st, 0, 0.0).1, 1e-300).ok_or(Error::new(Code::Degenerate, NONE, 21.0))?;
+                let mut carried = nrm.unwrap_or(perp(t0));
+                for e in 0..n {
+                    let (_, p1, p2) = sp.eval(st, e, 0.0);
+                    let t = unit(p1, 1e-300).ok_or(Error::new(Code::Degenerate, NONE, 22.0))?;
+                    let cn = unit(sub(carried, scale(t, dot(carried, t))), 1e-9).ok_or(Error::new(Code::Degenerate, NONE, 23.0))?;
+                    if sp.line(st, e) {
+                        fr.corr.push((1.0, 0.0, cn));
+                    } else {
+                        let f = frenet(p1, p2).ok_or(Error::new(Code::Degenerate, NONE, 24.0))?;
+                        fr.corr.push((dot(cn, f[1]), dot(cn, f[2]), cn));
+                    }
+                    let end = fr.frame(st, sp, e, 1.0)?;
+                    carried = end.0[1];
+                }
+            }
+            Mode::Guide(g) => {
+                for e in st.explore(g, Kind::Edge) {
+                    let ed = st.e[e.i()];
+                    fr.guide.push((ed.c, ed.t[0], ed.t[1]));
+                }
+                if fr.guide.is_empty() {
+                    return fail(Code::InvalidArg, g.0, 0.0);
+                }
+                let f0 = fr.frame(st, sp, 0, 0.0)?;
+                fr.r0 = f0.1;
+            }
+            Mode::Fixed => {}
+        }
+        Ok(fr)
+    }
+    /// Frame at (edge, x); for guides, the stations must be visited in order.
+    fn frame(&mut self, st: &Store, sp: &Spine, e: usize, x: f64) -> R<Fr> {
+        let (p, p1, p2) = sp.eval(st, e, x);
+        let t = unit(p1, 1e-300).ok_or(Error::new(Code::Degenerate, NONE, 25.0))?;
+        match self.mode {
+            Mode::Fixed => Ok(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0)),
+            Mode::Frenet => {
+                let (c, s, cn) = self.corr[e];
+                if sp.line(st, e) {
+                    return Ok(([t, cn, cross(t, cn)], 1.0));
+                }
+                let f = frenet(p1, p2).ok_or(Error::new(Code::Degenerate, NONE, 26.0))?;
+                let n = add(scale(f[1], c), scale(f[2], s));
+                Ok(([t, n, cross(t, n)], 1.0))
+            }
+            Mode::Guide(_) => {
+                // guide point in the normal plane, nearest (in parameter) to the last one
+                let mut best: Option<(f64, usize, f64, V3)> = None;
+                for (gi, &(c, a, b)) in self.guide.iter().enumerate() {
+                    let mut h = |u: f64| dot(sub(eval::curve(&st.g, c, u).p, p), t);
+                    for (u, _) in isect::roots(&mut h, a, b, 64, 1e-12) {
+                        let q = eval::curve(&st.g, c, u).p;
+                        let key = if self.gprev.1.is_nan() { dist(q, p) } else { abs(u - self.gprev.1) + if gi == self.gprev.0 { 0.0 } else { 1e9 } };
+                        if best.map_or(true, |b| key < b.0) {
+                            best = Some((key, gi, u, q));
+                        }
+                    }
+                }
+                let (_, gi, u, q) = best.ok_or(Error::new(Code::Geometry, NONE, 27.0))?;
+                self.gprev = (gi, u);
+                let r = sub(q, p);
+                let n = unit(r, 1e-12).ok_or(Error::new(Code::Degenerate, NONE, 28.0))?;
+                let k = if self.r0 > 0.0 { len(r) / self.r0 } else { len(r) };
+                Ok(([t, n, cross(t, n)], k))
+            }
+        }
+    }
+}
+
+/// Section transform: x -> P + k R (x - P0), R = F F0^T.
+fn section_map(f0: &Fr, p0: V3, f: &Fr, p: V3) -> impl Fn(V3) -> V3 {
+    let (a, b) = (f0.0, f.0);
+    let k = f.1 / f0.1;
+    move |x: V3| {
+        let d = sub(x, p0);
+        let l = [dot(d, a[0]), dot(d, a[1]), dot(d, a[2])];
+        add(p, scale(add(add(scale(b[0], l[0]), scale(b[1], l[1])), scale(b[2], l[2])), k))
+    }
+}
+
+/// Sweep a profile (planar face -> solid; wire -> shell) along a spine wire.
+pub fn sweep(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
+    st.chk(prof, None)?;
+    st.chk(spine, None)?;
+    if let Mode::Guide(g) = mode {
+        st.chk(g, None)?;
+    }
+    if !matches!(prof.kind(), Kind::Face | Kind::Wire) || !matches!(spine.kind(), Kind::Wire | Kind::Edge) {
+        return fail(Code::WrongKind, prof.0, 0.0);
+    }
+    let mark = st.mark();
+    let r = sweep_run(st, prof, spine, mode);
+    rollback(st, mark, r)
+}
+
+fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
+    let mut uses: Vec<S> = if spine.kind() == Kind::Edge { alloc::vec![spine] } else { st.kids(spine).to_vec() };
+    if spine.rev() && spine.kind() == Kind::Wire {
+        uses.reverse();
+        uses.iter_mut().for_each(|e| *e = e.flip());
+    }
+    let sp = Spine {
+        es: uses
+            .iter()
+            .filter(|e| st.e[e.i()].c != NONE)
+            .map(|e| {
+                let ed = st.e[e.i()];
+                if e.rev() { (ed.c, ed.t[1], ed.t[0]) } else { (ed.c, ed.t[0], ed.t[1]) }
+            })
+            .collect(),
+    };
+    if sp.es.is_empty() {
+        return fail(Code::Degenerate, spine.0, 0.0);
+    }
+    // exact fast paths for a face swept along one line (fixed/Frenet) or arc (Frenet)
+    if prof.kind() == Kind::Face && sp.es.len() == 1 {
+        let (c, a, b) = sp.es[0];
+        match (st.g.curves[c as usize], mode) {
+            (Curve::Line { d, .. }, Mode::Fixed | Mode::Frenet) => return build::extrude(st, prof, scale(d, b - a)),
+            (Curve::Conic { f, a: ra, b: rb }, Mode::Frenet) if ra == rb && abs(b - a) <= TAU => {
+                let m = st.mark();
+                let ax = if b > a { f.z } else { scale(f.z, -1.0) };
+                match build::revolve(st, prof, f.o, ax, abs(b - a)) {
+                    Ok(s) => return Ok(s),
+                    Err(_) => {
+                        let _ = st.rollback(m);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let wires: Vec<S> = if prof.kind() == Kind::Face { st.kids(prof).to_vec() } else { alloc::vec![prof] };
+    let mut loops = Vec::new();
+    let mut all_tags = Vec::new();
+    for &w in &wires {
+        let (h, t) = wire_hcs(st, w)?;
+        loops.push(h);
+        all_tags.push(t);
+    }
+    let tol = st.tol.approx * 0.5;
+    let mut fr = Framer::new(st, &sp, mode)?;
+    let p0 = sp.eval(st, 0, 0.0).0;
+    let f0 = fr.frame(st, &sp, 0, 0.0)?;
+    fr.gprev = (0, f64::NAN);
+    let _ = fr.frame(st, &sp, 0, 0.0)?;
+    // stations per spine edge, doubled until mid-stations agree with the exact sweep
+    let ncp: usize = loops.iter().flatten().map(|h| h.n()).sum();
+    let mut xs_all: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+    for e in 0..sp.es.len() {
+        // base partition at the spine curve's knots (its frame is only piecewise smooth)
+        let (c, a, b) = sp.es[e];
+        let mut mid = Vec::new();
+        if let Curve::Nurbs(h) = st.g.curves[c as usize] {
+            let (o, k) = h.knots_u();
+            for &kv in &st.g.reals[o..o + k] {
+                let x = (kv - a) / (b - a);
+                if x > 1e-9 && x < 1.0 - 1e-9 && mid.iter().all(|y: &f64| abs(y - x) > 1e-9) {
+                    mid.push(x);
+                }
+            }
+        }
+        if b < a {
+            mid.reverse();
+        }
+        let mut base = alloc::vec![0.0];
+        base.extend(mid);
+        base.push(1.0);
+        // each base interval is fitted on its own (C0 joints at the knots) and refined
+        // until its mid-stations agree with the exact sweep
+        let mut xs_e = alloc::vec![0.0];
+        let mut jx = Vec::new();
+        for (wi, w) in base.windows(2).enumerate() {
+            let mut n = if sp.line(st, e) && !matches!(mode, Mode::Guide(_)) { 1 } else if base.len() > 2 { 3 } else { 4 };
+            loop {
+                let xs: Vec<f64> = (0..=2 * n).map(|i| w[0] + (w[1] - w[0]) * i as f64 / (2 * n) as f64).collect();
+                let gsave = fr.gprev;
+                let mut pts = Vec::new(); // stations (even) and mid-stations (odd)
+                for &x in &xs {
+                    let f = fr.frame(st, &sp, e, x)?;
+                    let p = sp.eval(st, e, x).0;
+                    let map = section_map(&f0, p0, &f, p);
+                    let mut q = Vec::with_capacity(3 * ncp);
+                    for h in loops.iter().flatten() {
+                        for i in 0..h.n() {
+                            q.extend(map(h.cp(i).0));
+                        }
+                    }
+                    pts.push(q);
+                }
+                let st_t: Vec<f64> = xs.iter().step_by(2).copied().collect();
+                let st_p: Vec<f64> = pts.iter().step_by(2).flatten().copied().collect();
+                let (kn, c) = fit::interpolate(&st_t, &st_p, 3 * ncp, 3)?;
+                let pd = kn.len() - c.len() / (3 * ncp) - 1;
+                let mut err: f64 = 0.0;
+                let mut buf = alloc::vec![0.0; 3 * ncp];
+                for i in (1..xs.len()).step_by(2) {
+                    fit::value(&kn, pd, &c, 3 * ncp, xs[i], &mut buf);
+                    for j in 0..ncp {
+                        err = err.max(dist([buf[3 * j], buf[3 * j + 1], buf[3 * j + 2]], [pts[i][3 * j], pts[i][3 * j + 1], pts[i][3 * j + 2]]));
+                    }
+                }
+                if err <= tol || n >= 256 {
+                    if err > tol * 100.0 {
+                        return fail(Code::Geometry, NONE, err);
+                    }
+                    if wi > 0 {
+                        jx.push(w[0]);
+                    }
+                    xs_e.extend_from_slice(&st_t[1..]);
+                    break;
+                }
+                fr.gprev = gsave;
+                n *= 2;
+            }
+        }
+        xs_all.push((xs_e, jx));
+    }
+    // sections (shared at spine-edge joints), v = edge index + x
+    let mut fr = Framer::new(st, &sp, mode)?;
+    let _ = fr.frame(st, &sp, 0, 0.0)?;
+    let mut v = Vec::new();
+    let mut maps_at: Vec<(usize, f64)> = Vec::new();
+    let mut breaks = alloc::vec![0usize];
+    let mut joints = Vec::new();
+    for (e, (xs, jx)) in xs_all.iter().enumerate() {
+        for (i, &x) in xs.iter().enumerate() {
+            if e > 0 && i == 0 {
+                continue;
+            }
+            if jx.iter().any(|j| *j == x) {
+                joints.push(v.len());
+            }
+            v.push(e as f64 + x);
+            maps_at.push((e, x));
+        }
+        breaks.push(v.len() - 1);
+    }
+    let mut prm = alloc::vec![match mode { Mode::Fixed => 0.0, Mode::Frenet => 1.0, Mode::Guide(g) => 2.0 + g.0 as f64 }];
+    prm.push(prof.0 as f64);
+    prm.push(spine.0 as f64);
+    let op = st.op_begin(4, &bytes(&prm), &[prof, spine]);
+    let mut faces = Vec::new();
+    let mut caps: [Vec<Vec<S>>; 2] = [Vec::new(), Vec::new()];
+    let mut secs_per_loop: Vec<Vec<Vec<Hc>>> = alloc::vec![Vec::new(); loops.len()];
+    for &(e, x) in &maps_at {
+        let f = fr.frame(st, &sp, e, x)?;
+        let p = sp.eval(st, e, x).0;
+        let map = section_map(&f0, p0, &f, p);
+        for (li, l) in loops.iter().enumerate() {
+            secs_per_loop[li].push(l.iter().map(|h| h.map(&map)).collect());
+        }
+    }
+    let ctol = st.tol.lin * 10.0;
+    for (li, mut secs) in secs_per_loop.into_iter().enumerate() {
+        let cl = closed(&loops[li], ctol);
+        let nf0 = faces.len();
+        let sk = skin(st, &mut secs, &v, &breaks, &joints, 3, cl)?;
+        let k = loops[li].len();
+        for (i, f) in sk.faces.iter().enumerate() {
+            let (a, b) = (all_tags[li][i % k], st.f[f.i()].tag);
+            st.op_rec(op, H::Generated, a, b)?;
+        }
+        let _ = nf0;
+        faces.extend(sk.faces);
+        caps[0].push(sk.first);
+        caps[1].push(sk.last);
+    }
+    let want = prof.kind() == Kind::Face;
+    let pt = if want { st.f[prof.i()].tag } else { NONE };
+    finish(st, op, faces, &caps, [pt, pt], want)
+}
