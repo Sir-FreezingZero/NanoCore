@@ -175,6 +175,68 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
     // integrands on a plane are polynomials of degree <= 4 per direction (plus the
     // pcurve's degree for lines): the 4-point rule is exact there
     let low = fast || matches!(g.surfs[s as usize], Surf::Plane { .. });
+    // an untrimmed B-spline face (boundary = the four iso lines of its domain, as made by
+    // lofts and sweeps): tensor Gauss over the knot cells, no nested line integrals
+    if let (Surf::Nurbs(h), false) = (&g.surfs[s as usize], fast) {
+        let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+        let mut area = 0.0;
+        let mut rect = st.kids(f.fwd()).len() == 1;
+        for u in &us {
+            let Curve2::Line { o, d } = g.curves2[u.c2 as usize] else {
+                rect = false;
+                break;
+            };
+            let e = [o[0] + d[0] * u.t1, o[1] + d[1] * u.t1];
+            let b = [o[0] + d[0] * u.t0, o[1] + d[1] * u.t0];
+            let on = |x: f64, r: [f64; 2]| abs(x - r[0]) < 1e-12 || abs(x - r[1]) < 1e-12;
+            if !((d[1] == 0.0 && on(o[1], dv)) || (d[0] == 0.0 && on(o[0], du))) {
+                rect = false;
+                break;
+            }
+            area += b[0] * e[1] - e[0] * b[1];
+        }
+        let full = 2.0 * (du[1] - du[0]) * (dv[1] - dv[0]);
+        if rect && abs(abs(area) - full) <= 1e-9 * full {
+            let w = if area > 0.0 { 1.0 } else { -1.0 };
+            let knots = |d: usize| -> Vec<f64> {
+                let (o, n) = if d == 0 { h.knots_u() } else { h.knots_v() };
+                let mut k: Vec<f64> = g.reals[o..o + n].to_vec();
+                k.dedup();
+                k
+            };
+            let (ku, kv) = (knots(0), knots(1));
+            // rational directions (weights varying along them) are split to about half an
+            // average span; polynomial ones keep one segment per knot cell, with the
+            // 4-point rule when the cells are many and small
+            let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
+            let wt = |i: usize, j: usize| if h.rational { g.reals[h.weights() + i * nv + j] } else { 1.0 };
+            let ne = |a: f64, b: f64| abs(a - b) > 1e-12 * abs(b);
+            let rat = [(0..nu).any(|i| (0..nv).any(|j| ne(wt(i, j), wt(0, j)))), (0..nu).any(|i| (0..nv).any(|j| ne(wt(i, j), wt(i, 0))))];
+            let cuts = |k: &[f64], step: f64, r: bool, deg: u8| -> Vec<f64> {
+                let mut o = alloc::vec![k[0]];
+                for x in k.windows(2).filter(|x| x[1] > x[0]) {
+                    let m = if r { ceil((x[1] - x[0]) / step - 1e-9).max(1.0) as usize } else { (deg as usize + 3) / 4 };
+                    for i in 1..=m {
+                        o.push(x[0] + (x[1] - x[0]) * i as f64 / m as f64);
+                    }
+                }
+                o
+            };
+            let (cu, cv) = (cuts(&ku, stp[0], rat[0], h.deg[0]), cuts(&kv, stp[1], rat[1], h.deg[1]));
+            let (lu, lv) = (!rat[0] && h.deg[0] <= 3 && cu.len() > 17, !rat[1] && h.deg[1] <= 3 && cv.len() > 17);
+            for a in cu.windows(2) {
+                for b in cv.windows(2) {
+                    gauss_n(a[0], a[1], lu, &mut |uu, wu| {
+                        gauss_n(b[0], b[1], lv, &mut |vv, wv| {
+                            let e = eval::surf(g, s, uu, vv);
+                            integrand(&e, sgn, c0, w * wu * wv, acc);
+                        })
+                    });
+                }
+            }
+            return Ok(());
+        }
+    }
     let sk = |d: usize| -> Vec<f64> {
         match &g.surfs[s as usize] {
             Surf::Nurbs(h) => {

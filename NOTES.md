@@ -1,5 +1,45 @@
 # Nano Kernel: Notes
 
+## Status after milestone 6 (2026-12-06)
+
+**Milestone 6 complete**: lofts (ruled, smooth), sweeps (Frenet, fixed, guide curve), offsets (arc and intersection joins), hollow solids, thickening, draft, linear and circular patterns, curve and surface interpolation/approximation, and face unification; all exposed in the wasm API and JS, with nine new demo scenes checked by screenshots.
+
+| Measure | Value |
+|---|---|
+| Checklist Done | 79 / 91 (86.8%), 3 Partial (was 65) |
+| Package | 466,158 B (nano.wasm 455,417 + nano.js 10,741); limit headroom 533,842; target headroom 433,842; gzip 202,136. offset (now offsets + sweeps + lofts) 59.6 KB (79% of 75 KB after rebalancing), build 42.4 KB (71%), step 83.8 KB (93%: watch) |
+| vs OCCT (same inputs, tools/occt_m6.py) | 16 operations: 15 same face count; 11 volume within 1.3e-12 (ruled loft, offsets incl. arc joins on box/cylinder/filleted box/L-block, hollow box and cup, drafts, thicken), pipe 2.3e-10, fixed sweep 3.6e-12; OCCT's smooth loft (5.9e-4), square-circle loft (1.6e-3, 7 faces vs 6) and helix pipe (1.4e-6) are its own approximations: ours match the analytic values |
+| Independent check | 17 results exported to STEP: OCCT reads all valid, volume within 4e-9 |
+| Analytic | Steiner formula (box rolling-ball offset) 2e-15; tube theorem V = A L for a Frenet pipe 2e-10 and a 4-turn spring 4.4e-9; Pappus; frustums from ruled lofts, guided taper and drafts 1e-15; smooth loft through quadratic radii exact; hollow box/cup exact |
+| Memory / time | 100-feature model peak heap 1.78 MB, 1.38 s; 10-feature rebuild 10.5 ms (host). Wasm: box arc offset 437 ms (one 21-tool fillet), hollow box 0.6 ms, draft 0.2 ms, pipe sweep 1.8 ms, 4-turn spring 15 ms (mass properties 280 ms, tessellation 380 ms) |
+| Tests | native 18 suites pass (new: m6_sweep x3, m6_offset x4, m6_pattern, fit unit tests); JS M1-M6 pass; OCCT checks M3 48/48, M4 11/11, M5 6/6, M6 17/17 |
+
+### Milestone 6 decisions and findings
+- **One skinning routine for lofts and sweeps**: section curves are made compatible exactly (lines and conics as homogeneous B-splines, then degree elevation, knot merging and trimming by collocation at Greville points: no special-purpose algorithms, 1e-15) and interpolated along v in homogeneous coordinates, so every section is an exact iso curve. Sweeps are skinning through exact images of the profile under the moving frame; stations are doubled per spine knot interval until the control net is within approx/2 of the exact sweep at every mid-station. C0 joints at the spine's knots: a cubic spline spine's Frenet frame is only piecewise smooth, and one C2 interpolation across it needed 20,225 poles where joints need 961.
+- **Exact fast paths**: a straight spine is an extrusion, a circular one (Frenet) a revolution, so the pipe's bend is a torus.
+- **One resurfacing engine for offsets, hollow solids, thickening and draft**: new surfaces per face (exact offsets of planes, cylinders, cones, spheres, tori, offset surfaces otherwise), vertices by Gauss-Newton with minimum-norm steps on the distance functions, edges by the intersection engine or, where both faces move together (seams, free edges, tangent junctions), as the image of the edge's pcurve (exact line/circle detection, else a fit with the same parameter) so pcurves carry over. Arc joins are fillets of radius |d| on the edges where the offset faces separate: the rolling-ball offset, OCCT's result face for face.
+- **Faces on one surface are merged first** (`unify`, ShapeUpgrade_UnifySameDomain for faces): Boolean results split coplanar faces, and an offset of split faces would move the split edges inconsistently.
+- **Precision of tangent contacts** (affects every Boolean): two grazing crossings closer than the tolerance band are now one tangential contact placed at the extremum of the distance (secant on grad F . C'), not at one of the rounded crossings. The cylinder-torus rim junction moved by 3.7e-8; volumes of filleted rims went from ~1e-9 to 1e-14 (fixes the M5 known issue; M5 tests tightened to 1e-12).
+- **Mass properties**: Gauss segments are cut at pcurve knots and where pcurves cross surface knots (rational circles had 4e-5 errors on lofted caps); untrimmed B-spline faces (lofts, sweeps) use tensor Gauss over knot cells, rational directions split, polynomial ones one cell each: the spring's mass properties went from 287 to 78 ms (host).
+- **Tessellation fix found by screenshot**: a pipe showed dark wedges: faces straight in one direction got no interior points and Delaunay fans crossed the tube. Grid rows are now at most 6x the curved direction's step apart.
+- **Draft sign convention** matches OCCT (verified by building the same drafts there).
+- Budgets rebalanced: sweep shares the offset budget (75 KB), api 45 -> 20 KB (exports are attributed to their modules), runtime +5 KB from reserve.
+
+### Known issues (open)
+- KR600 and RC_Buggy (from M3).
+- Offsets, hollow solids and drafts keep the topology: a face that would vanish, or a vertex where more than three offset faces do not meet in one point, gives an error (OCCT changes the topology there). Draft supports planes and cylinders along the pull direction. Thickening needs open shells that are smooth across internal edges.
+- Lofts need equal edge counts (except a single closed circle/ellipse, which is split); no point sections or guide rails. OCCT splits a circle against a square differently (7 faces vs our 6).
+- Sweeps: one guide curve (turn + uniform scale); corners in the spine are only meaningful with fixed orientation. Many-span spines give many-span surfaces: a 5-turn spring has 9 x 1201 poles; mass properties 280 ms and tessellation 380 ms in wasm.
+- Fillet/chamfer scope and sewing T-junctions as in M5. Variable-radius fillets not implemented (planned M8).
+- `step` at 93% of its budget.
+
+### Next steps (milestone 7: queries, history/lineage, serialization, STL)
+1. Shape-level minimum distance (BRepExtrema) and closest point: candidate pairs by bounding boxes, then point/curve/surface projections from the intersection engine.
+2. Ray casting against shapes (line/surface roots + in-face classification, which exist).
+3. Native serialization format (table-driven: geometry already flattens to typed number records) with round trip of geometry, topology, tolerances and lineage; redo by replaying recorded operations (undo exists).
+4. STL export (binary/ASCII) from the tessellation.
+5. Persistent lineage queries across chains of operations.
+
 ## Status after milestone 5 (2026-12-06)
 
 **Milestone 5 complete**: fillets (constant radius), chamfers (two distances; distance and angle), shape transforms (translate, rotate, uniform scale, mirror), validity checking to OCCT's level, healing (sewing, wire gap fixing); all exposed in the wasm API and JS, with demo scenes checked by screenshots.
@@ -29,7 +69,7 @@
 - KR600 and RC_Buggy (from M3).
 - Fillet/chamfer scope: straight edges between planes or cylinders parallel to the edge, circular edges between coaxial surfaces of revolution; corner blends only at convex trihedral corners of planar faces with all edges treated (two treated edges give a mitre); concave edges may not meet other treated edges except along a tangent chain; others return Unsupported. Variable-radius fillets are not implemented (Tier 2 row).
 - Sewing does not split edges at T-junctions.
-- Torus faces bounded by partial arcs integrate to ~1e-9 relative (tests use 1e-8 there).
+- Torus faces bounded by partial arcs integrate to ~1e-9 relative (tests use 1e-8 there). [fixed in M6: tangent contacts are now exact]
 - `step` is at 93% of its budget.
 
 ### Next steps (milestone 6: sweeps, lofts, shell, thicken, offset, draft, patterns)

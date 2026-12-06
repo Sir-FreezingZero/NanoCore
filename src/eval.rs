@@ -58,26 +58,29 @@ fn qdiv(a: f64, b: f64) -> f64 {
 /// Non-zero basis functions of span i and their derivatives up to order `nd` (<= 2):
 /// out[k][r] = k-th derivative of N_{i-p+r, p}(t).
 pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; MAXP]; 3]) {
-    // tab[d][m] = N_{i-d+m, d}(t), Cox-de Boor
-    let mut tab = [[0.0f64; MAXP]; MAXP];
-    tab[0][0] = 1.0;
+    // rows of the Cox-de Boor triangle, rolling: row d holds N_{i-d+m, d}(t), m = 0..=d;
+    // only the last three rows are kept (degree p, p-1, p-2 are all the derivatives need)
+    let mut rows = [[0.0f64; MAXP]; 3];
+    rows[0][0] = 1.0;
     for d in 1..=p {
+        let (c, q) = (d % 3, (d - 1) % 3);
         for m in 0..=d {
             let j = i + m - d;
             let mut v = 0.0;
             if m >= 1 {
-                v += qdiv(t - u[j], u[j + d] - u[j]) * tab[d - 1][m - 1];
+                v += qdiv(t - u[j], u[j + d] - u[j]) * rows[q][m - 1];
             }
             if m < d {
-                v += qdiv(u[j + d + 1] - t, u[j + d + 1] - u[j + 1]) * tab[d - 1][m];
+                v += qdiv(u[j + d + 1] - t, u[j + d + 1] - u[j + 1]) * rows[q][m];
             }
-            tab[d][m] = v;
+            rows[c][m] = v;
         }
     }
+    let row = |d: usize| -> &[f64; MAXP] { &rows[d % 3] };
     // derivatives from the lower-degree rows: N' and N'' by the standard recurrences,
     // with 0/0 = 0 for repeated knots
     for r in 0..=p {
-        out[0][r] = tab[p][r];
+        out[0][r] = row(p)[r];
     }
     if nd == 0 || p == 0 {
         for k in 1..=nd {
@@ -89,7 +92,7 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
     }
     // a[m] = N_{i-p+m, p-1} / (U[i-p+m+p] - U[i-p+m]) for m = 0..=p (out of range = 0)
     let pf = p as f64;
-    let n1 = |m: isize| -> f64 { if m < 0 || m > (p - 1) as isize { 0.0 } else { tab[p - 1][m as usize] } };
+    let n1 = |m: isize| -> f64 { if m < 0 || m > (p - 1) as isize { 0.0 } else { row(p - 1)[m as usize] } };
     let mut a1 = [0.0f64; MAXP + 1];
     for m in 0..=p {
         let j = i + m - p;
@@ -107,7 +110,7 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
             }
         } else {
             // first derivatives of degree p-1 functions N_{j,p-1}, j = i-p+1 .. i (offset q = 0..p-1)
-            let n2 = |m: isize| -> f64 { if m < 0 || m > (p - 2) as isize { 0.0 } else { tab[p - 2][m as usize] } };
+            let n2 = |m: isize| -> f64 { if m < 0 || m > (p - 2) as isize { 0.0 } else { row(p - 2)[m as usize] } };
             let q1 = (p - 1) as f64;
             let mut d1 = [0.0f64; MAXP + 1]; // d1[q] = N'_{i-p+1+q, p-1}
             for q in 0..p {

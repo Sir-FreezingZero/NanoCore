@@ -229,6 +229,47 @@ export class Kernel {
   /** Chain loose edges into a closed wire, merging gaps <= tolerance, bridging gaps <= maxGap. */
   fixWire(edges, { tolerance = 1e-6, maxGap = 0 } = {}) { return this._h(this.x.nk_fix_wire(this._u32(edges), tolerance, maxGap)); }
 
+  // ---- fitting (geometry ids; approximation functions also return the max error)
+  /** B-spline curve through points (chord-length parameters on [0, 1]). */
+  interpolateCurve(points, degree = 3) { return this._geom(30, [degree, points]); }
+  /** Smallest least-squares B-spline within tol of the points: {curve, error}. */
+  approximateCurve(points, tol, degree = 3) { const curve = this._geom(31, [degree, tol, points]); return { curve, error: this._out(1, Float64Array)[0] }; }
+  /** B-spline surface through a grid of nu x nv points (row-major, i along u). */
+  interpolateSurface(points, nu, nv, degree = 3) { return this._geom(32, [degree, nu, nv, points]); }
+  /** Least-squares surface within tol of the grid: {surface, error}. */
+  approximateSurface(points, nu, nv, tol, degree = 3) { const surface = this._geom(33, [degree, tol, nu, nv, points]); return { surface, error: this._out(1, Float64Array)[0] }; }
+
+  // ---- lofts, sweeps, offsets, drafts, patterns (new shapes)
+  /** Loft through section wires: {ruled, solid} (solid needs closed planar end sections). */
+  loft(wires, { ruled = false, solid = true } = {}) { return this._h(this.x.nk_loft(this._u32(wires), (ruled ? 1 : 0) | (solid ? 2 : 0))); }
+  /** Sweep a profile (face -> solid, wire -> shell) along a spine wire or edge.
+   *  mode 'frenet' (default), 'fixed', or {guide: curveShape} (scaled and turned to follow it). */
+  sweep(profile, spine, { mode = 'frenet' } = {}) {
+    const g = typeof mode === 'object' ? mode.guide : NONE;
+    return this._h(this.x.nk_sweep(profile, spine, g !== NONE ? 2 : mode === 'fixed' ? 0 : 1, g));
+  }
+  _off(kind, s, n, d, join) { return this._h(this.x.nk_offset(kind, s, n, d, join === 'intersection' ? 1 : 0)); }
+  /** Offset a solid or shell by d (positive outward); join 'arc' (rolling ball) or 'intersection'. */
+  offset(s, d, { join = 'arc' } = {}) { return this._off(0, s, 0, d, join); }
+  /** Hollow solid with walls of thickness t (inside; negative: outside), open at `openFaces`. */
+  hollow(solid, openFaces, t, { join = 'arc' } = {}) { return this._off(1, solid, this._u32([openFaces].flat()), t, join); }
+  /** Solid from a face or smooth open shell thickened by t along its normal (negative: other side). */
+  thicken(s, t) { return this._off(2, s, 0, t, 'arc'); }
+  /** Draft `faces` by angle (radians) about the neutral plane through `origin` normal to the pull `direction`. */
+  draft(solid, faces, angle, { direction = [0, 0, 1], origin = [0, 0, 0] } = {}) {
+    const f = [faces].flat();
+    const p = this.x.nk_buf(48 + 4 * f.length);
+    new Float64Array(this.x.memory.buffer, p, 6).set([...direction, ...origin]);
+    new Uint32Array(this.x.memory.buffer, p + 48, f.length).set(f);
+    return this._h(this.x.nk_offset(3, solid, f.length, angle, 0));
+  }
+  /** Merge faces lying on one surface into single faces. */
+  unify(s) { return this._off(4, s, 0, 0, 'arc'); }
+  /** n copies translated by multiples of `step`, fused. */
+  linearPattern(s, step, n) { this._f64([...step, 0, 0, 0, 0]); return this._h(this.x.nk_pattern(s, 0, n)); }
+  /** n copies rotated by multiples of `angle` about the axis through `origin`, fused. */
+  circularPattern(s, origin, axis, angle, n) { this._f64([...origin, ...axis, angle]); return this._h(this.x.nk_pattern(s, 1, n)); }
+
   // ---- STEP (AP203 / AP214)
   /** Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. */
   importStep(data) {

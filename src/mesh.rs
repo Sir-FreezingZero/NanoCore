@@ -571,7 +571,16 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
                 }
             }
         }
-        // interior grid
+        // interior grid; a straight direction still gets rows at most 6x the curved
+        // direction's step apart (metric), so no triangle fans across a curved face
+        let mid = eval::surf(g, s, 0.5 * (r[0] + r[1]), 0.5 * (r[2] + r[3]));
+        let (mu, mv) = (len(mid.su).max(1e-12), len(mid.sv).max(1e-12));
+        if h[0].is_finite() {
+            h[1] = h[1].min(6.0 * h[0] * mu / mv);
+        }
+        if h[1].is_finite() {
+            h[0] = h[0].min(6.0 * h[1] * mv / mu);
+        }
         let (mut nu, mut nv) = (ceil((r[1] - r[0]) / h[0]), ceil((r[3] - r[2]) / h[1]));
         nu = if nu.is_finite() { nu.max(1.0) } else { 1.0 };
         nv = if nv.is_finite() { nv.max(1.0) } else { 1.0 };
@@ -580,9 +589,6 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
             nv = ceil(nv * 0.7);
         }
         h = [(r[1] - r[0]) / nu, (r[3] - r[2]) / nv];
-        // metric scale for triangulation
-        let mid = eval::surf(g, s, 0.5 * (r[0] + r[1]), 0.5 * (r[2] + r[3]));
-        let (mu, mv) = (len(mid.su).max(1e-12), len(mid.sv).max(1e-12));
         let loops = {
             let mut ls: Vec<Vec<V2>> = Vec::new();
             let mut cur: Vec<V2> = Vec::new();

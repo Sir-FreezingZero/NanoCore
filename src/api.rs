@@ -193,6 +193,10 @@ fn frame(a: &[f64], i: usize) -> R<Frame> {
 /// 20 line2: o(2) d(2)              -> pcurve
 /// 21 conic2: o(2) x(2) a b ccw
 /// 22 nurbs curve 2D: deg n rat cps(2n) [w] knots
+/// 30 interpolated curve: deg points(3k)          (chord-length parameters on [0, 1])
+/// 31 approximated curve: deg tol points(3k)      (max error left in the buffer)
+/// 32 interpolated surface: deg nu nv points(3 nu nv), row-major
+/// 33 approximated surface: deg tol nu nv points  (max error left in the buffer)
 #[no_mangle]
 pub extern "C" fn nk_geom(t: u32, n: u32) -> u32 {
     let a = buf_f64(n as usize);
@@ -265,6 +269,23 @@ fn geom(t: u32, a: &[f64]) -> R<u32> {
         21 => {
             need(a, 7)?;
             g.conic2([a[0], a[1]], [a[2], a[3]], a[4], a[5], a[6] != 0.0)
+        }
+        30..=33 => {
+            // fitting: deg [tol] (curves: points; surfaces: nu nv points), approximation
+            // error left in the buffer
+            let approx = t == 31 || t == 33;
+            let h = 1 + approx as usize + if t >= 32 { 2 } else { 0 };
+            need(a, h)?;
+            let pts: Vec<V3> = a[h..].chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+            let deg = a[0] as usize;
+            let (id, err) = match t {
+                30 => (crate::fit::interp_curve(g, &pts, deg)?, 0.0),
+                31 => crate::fit::approx_curve(g, &pts, deg, a[1])?,
+                32 => (crate::fit::interp_surf(g, &pts, a[1] as usize, a[2] as usize, deg)?, 0.0),
+                _ => crate::fit::approx_surf(g, &pts, a[2] as usize, a[3] as usize, deg, a[1])?,
+            };
+            unsafe { BUF[0] = err.to_bits() };
+            Ok(id)
         }
         _ => Err(Error::new(Code::InvalidArg, NONE, t as f64)),
     }
@@ -841,4 +862,54 @@ pub extern "C" fn nk_sew(n: u32, tol: f64) -> u32 {
 pub extern "C" fn nk_fix_wire(n: u32, tol: f64, max_gap: f64) -> u32 {
     let es = buf_refs(n as usize);
     ret(guard().and_then(|_| crate::heal::fix_wire(k(), &es, tol, max_gap)))
+}
+
+// ------------------------------------------------------------------ milestone 6
+
+/// Loft through n wires (in the buffer). flags: bit 0 ruled, bit 1 solid (planar caps).
+#[no_mangle]
+pub extern "C" fn nk_loft(n: u32, flags: u32) -> u32 {
+    let ws = buf_refs(n as usize);
+    ret(guard().and_then(|_| crate::sweep::loft(k(), &ws, flags & 1 != 0, flags & 2 != 0)))
+}
+/// Sweep a profile (face or wire) along a spine (wire or edge). mode 0 fixed, 1 Frenet,
+/// 2 guided by the curve shape `guide`.
+#[no_mangle]
+pub extern "C" fn nk_sweep(prof: u32, spine: u32, mode: u32, guide: u32) -> u32 {
+    use crate::sweep::Mode;
+    let m = match mode {
+        0 => Mode::Fixed,
+        1 => Mode::Frenet,
+        _ => Mode::Guide(S(guide)),
+    };
+    ret(guard().and_then(|_| crate::sweep::sweep(k(), S(prof), S(spine), m)))
+}
+/// Offset family. kind 0 offset of `s` by d; 1 hollow solid `s`, wall d, open at the n
+/// faces in the buffer; 2 thicken face/shell `s` by d; 3 draft of the n faces (in the
+/// buffer after six numbers: pull direction, neutral point) by angle d; 4 unify same-domain
+/// faces. join: 0 arc, 1 intersection.
+#[no_mangle]
+pub extern "C" fn nk_offset(kind: u32, s: u32, n: u32, d: f64, join: u32) -> u32 {
+    use crate::offset::{self as o, Join};
+    let j = if join == 1 { Join::Intersection } else { Join::Arc };
+    let st = k();
+    ret(guard().and_then(|_| match kind {
+        0 => o::offset(st, S(s), d, j),
+        1 => o::hollow(st, S(s), &buf_refs(n as usize), d, j),
+        2 => o::thicken(st, S(s), d),
+        3 => {
+            let p = buf_f64(6);
+            let fs: Vec<S> = buf_u32(12 + n as usize)[12..].iter().map(|x| S(*x)).collect();
+            o::draft(st, S(s), &fs, [p[0], p[1], p[2]], [p[3], p[4], p[5]], d)
+        }
+        _ => crate::heal::unify(st, S(s)),
+    }))
+}
+/// Pattern of `s`, n copies fused: kind 0 linear (step in the buffer), 1 circular
+/// (origin, axis, angle step in the buffer).
+#[no_mangle]
+pub extern "C" fn nk_pattern(s: u32, kind: u32, n: u32) -> u32 {
+    let p = buf_f64(7);
+    let st = k();
+    ret(guard().and_then(|_| if kind == 0 { crate::xform::linear_pattern(st, S(s), [p[0], p[1], p[2]], n as usize) } else { crate::xform::circular_pattern(st, S(s), [p[0], p[1], p[2]], [p[3], p[4], p[5]], p[6], n as usize) }))
 }

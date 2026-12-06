@@ -76,13 +76,28 @@ for cap in ["Modified", "Deleted"]:
     R(1, "History: " + cap, "BRepBuilderAPI_MakeShape::" + cap, "Done", f"Booleans record split faces as Modified and faces without image as Deleted (section edges Generated from both faces): drilled plate's top face -> its image in the result, tool caps Deleted ({TB}, {TJ4}); record/query model ({T1})", "lineage, bool")
 R(1, "Structured error reporting", "Standard_Failure / BRepCheck_Status", "Done", f"{T1}; {TJ} (Degenerate etc. from sweeps and primitives)", "err, js")
 # Tier 2
-for cap, occt in [("Sweep with guide curves", "BRepOffsetAPI_MakePipeShell"), ("Sweep, Frenet orientation", "BRepOffsetAPI_MakePipeShell"), ("Sweep, fixed orientation", "BRepOffsetAPI_MakePipeShell"),
-                  ("Loft", "BRepOffsetAPI_ThruSections"), ("Shell (hollow)", "BRepOffsetAPI_MakeThickSolid"), ("Thicken", "BRepOffset_MakeOffset"),
-                  ("Offset", "BRepOffsetAPI_MakeOffsetShape"), ("Draft", "BRepOffsetAPI_DraftAngle")]:
-    R(2, cap, occt, "Planned M6", "-", "0")
+TSW, TOF, TPA, TJ6 = "tests/m6_sweep.rs", "tests/m6_offset.rs", "tests/m6_pattern.rs", "tests/js/m6.test.mjs"
+OCC6 = "exported to STEP and validated by OCCT (valid, volume within 4e-9: tools/occt_check_export.py target/step_out_m6)"
+CMP6 = "same operation built in OCCT (tools/occt_m6.py)"
+R(2, "Sweep with guide curves", "BRepOffsetAPI_MakePipeShell", "Done",
+  f"Profile turned towards and scaled with the guide: straight guide tapering a circle = cone frustum exact (4e-15, area 1e-15); helical guide twisting a square a quarter turn = volume of the square prism (7e-9, the guide's own fit error) ({TSW}, {TJ6}); taper {OCC6}", "offset")
+R(2, "Sweep, Frenet orientation", "BRepOffsetAPI_MakePipeShell", "Done",
+  f"Line+arc+line pipe: tube theorem V = A L within 2e-10, 5 faces, and {CMP6}: same F, volume 2e-10; arc = exact revolution (Pappus 3e-16); 4-turn helix spring V = A L within 4e-9 ({TSW}, {TJ6}); OCCT's pipe of the same spline spine differs by 1.4e-6 (its approximation); {OCC6}", "offset")
+R(2, "Sweep, fixed orientation", "BRepOffsetAPI_MakePipeShell", "Done",
+  f"Straight spine = exact extrusion; quarter arc: V = A dz exact (5e-15) and {CMP6}: volume 4e-12 ({TSW}, {TJ6}); {OCC6}", "offset")
+R(2, "Loft", "BRepOffsetAPI_ThruSections", "Done",
+  f"Ruled: square frustum and circle frustum exact (1e-15) and identical to OCCT's ruled loft (3e-15, same F); smooth: circles with quadratic radius reproduce pi int r^2 dz exactly (OCCT's approximating loft is 6e-4 off), oblique cylinder exact; square -> circle (circle split at the corner directions) vs exact slice integral 4e-15; open sections -> shell; alignment of start and direction ({TSW}, {TJ6}); {OCC6}", "offset")
+R(2, "Shell (hollow)", "BRepOffsetAPI_MakeThickSolid", "Done",
+  f"Box open at the top / at two faces / closed (void), outward walls, cylinder cup: exact volumes; box and cup identical to OCCT MakeThickSolid (volume 4e-15 / 2e-14, same F) ({TOF}, {TJ6}); {OCC6}", "offset")
+R(2, "Thicken", "BRepOffset_MakeOffset", "Done",
+  f"Square (both sides), cylinder side (tube, both sides), spherical cap (cone wall) exact; cylinder side identical to OCCT thickening (5e-16, same F) ({TOF}, {TJ6}); {OCC6}", "offset")
+R(2, "Offset", "BRepOffsetAPI_MakeOffsetShape", "Done",
+  f"Box +-2 intersection join, box +2 arc join = Steiner formula (2e-15, 26 faces), cylinder +1 arc (2e-15), sphere +-1.5, filleted box +1.5/-1 (radius r +- d) exact, L-block -1 with concave arc (fillet) exact; box arc/int, cylinder, filleted box, L-block identical to OCCT MakeOffsetShape (volume within 1.3e-12, same F) ({TOF}, {TJ6}); {OCC6}", "offset")
+R(2, "Draft", "BRepOffsetAPI_DraftAngle", "Done",
+  f"Box sides 5 deg (neutral at base / mid height / one face), cylinder -> cone frustum, hole wall widening: exact volumes; box and cylinder identical to OCCT DraftAngle (8e-16 / 1e-15, same F) ({TOF}, {TJ6}); {OCC6}", "offset")
 R(2, "Variable-radius fillet", "BRepFilletAPI_MakeFillet (law)", "Planned M5/M8", "-", "0")
-R(2, "Linear pattern", "gp_Trsf + fuse", "Planned M6", "-", "0")
-R(2, "Circular pattern", "gp_Trsf + fuse", "Planned M6", "-", "0")
+R(2, "Linear pattern", "gp_Trsf + fuse", "Done", f"5 overlapping cubes -> one 8x2x2 bar (merged to 6 faces), 4 separate cubes stay 4 solids, 5 bosses on a plate: exact volumes ({TPA}, {TJ6})", "build")
+R(2, "Circular pattern", "gp_Trsf + fuse", "Done", f"6-hole bolt circle cut from a disk, 4 bars at 45 deg (16-gon star, 8 (9 - sqrt 2)): exact volumes ({TPA}, {TJ6})", "build")
 R(2, "Minimum distance", "BRepExtrema_DistShapeShape", "Planned M7", "-", "0")
 R(2, "Closest point", "BRepExtrema / GeomAPI_ProjectPointOnSurf", "Partial", "Point-to-curve and point-to-surface projection (robust multi-seed Newton): src/eval.rs tests; shape-level query in M7", "geom")
 R(2, "Ray casting", "IntCurvesFace_ShapeIntersector", "Planned M7", "-", "0")
@@ -97,9 +112,11 @@ R(2, "Surface of revolution", "Geom_SurfaceOfRevolution", "Done", f"{GEO}; revol
 R(3, "Surface/surface intersection API", "GeomAPI_IntSS", "Done", f"Exact plane/plane, coaxial (circles), sphere/sphere, plane/cylinder (lines, ellipse), parallel and equal cylinders within 1e-13; traced cylinder/cylinder, torus/plane, Bezier/sphere within 1e-8 after refinement ({TI}); JS intersectSurfaces ({TJ4})", "isect")
 R(3, "Curve/surface intersection API", "GeomAPI_IntCS", "Done", f"line/sphere, tangent line/cylinder (double root), circle/plane, Bezier/cylinder, line/Bezier patch exact to 1e-12; curve-on-surface detected ({TI}); JS intersectCurveSurface ({TJ4})", "isect")
 R(3, "Curve/curve intersection API", "Geom2dAPI_InterCurveCurve", "Done", f"crossing lines, tangent circle/line, overlapping segments (exact end points) ({TI}); JS intersectCurves ({TJ4}); used for coplanar edge crossings in Booleans", "isect")
-for cap, occt in [("Curve interpolation", "GeomAPI_Interpolate"), ("Curve approximation", "GeomAPI_PointsToBSpline"), ("Surface interpolation", "GeomAPI_PointsToBSplineSurface"),
-                  ("Surface approximation", "GeomAPI_PointsToBSplineSurface")]:
-    R(3, cap, occt, "Planned M6", "-", "0")
+TF = "src/fit.rs tests"
+R(3, "Curve interpolation", "GeomAPI_Interpolate", "Done", f"Reproduces a cubic exactly (1e-12) and passes through every point of a helix (chord-length parameters) ({TF}, {TJ6}); exact conversion of conics and trimming/elevation by collocation (1e-15)", "geom")
+R(3, "Curve approximation", "GeomAPI_PointsToBSpline", "Done", f"400 helix samples within 1e-2 / 1e-4 / 1e-6 with 13 / 42 / 94 poles; reported error checked independently ({TF}, {TJ6})", "geom")
+R(3, "Surface interpolation", "GeomAPI_PointsToBSplineSurface", "Done", f"7 x 9 grid of a bicubic polynomial reproduced to 1e-12 ({TF}, {TJ6})", "geom")
+R(3, "Surface approximation", "GeomAPI_PointsToBSplineSurface", "Done", f"40 x 30 grid of a wave within 1e-3 with 19 x 19 poles; tolerance met at 1e-5 ({TF}, {TJ6})", "geom")
 R(3, "Offset surfaces", "Geom_OffsetSurface", "Done", f"Evaluation incl. derivatives (Weingarten) checked by finite differences, offset sphere radius exact to 1e-12 ({TE})", "geom")
 R(3, "glTF export", "RWGltf_CafWriter", "Planned M8", "-", "0")
 R(3, "OBJ export", "RWObj_CafWriter", "Planned M8", "-", "0")
