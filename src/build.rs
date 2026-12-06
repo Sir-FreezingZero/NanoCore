@@ -123,6 +123,12 @@ pub fn pcurve_plane(st: &mut Store, e: S, s: u32) -> R<()> {
     if st.pcurve(e, s).is_some() {
         return Ok(());
     }
+    let c2 = plane_c2(st, e, s)?;
+    st.add_pcurve(e, s, [c2, NONE])
+}
+
+/// The 2D curve of edge e's 3D curve in the parameter plane of plane surface s.
+pub fn plane_c2(st: &mut Store, e: S, s: u32) -> R<u32> {
     let Surf::Plane { f } = st.g.surfs[s as usize] else { return fail(Code::WrongKind, s, 0.0) };
     let c = st.e[e.i()].c;
     if c == NONE {
@@ -164,7 +170,7 @@ pub fn pcurve_plane(st: &mut Store, e: S, s: u32) -> R<()> {
             st.g.nurbs(1, [h.deg[0] as u32, 0], [n as u32, 1], q.as_flattened(), w.as_deref(), &k, &[])?
         }
     };
-    st.add_pcurve(e, s, [c2, NONE])
+    Ok(c2)
 }
 
 /// Face on surface s; planar surfaces get their missing pcurves computed (exact).

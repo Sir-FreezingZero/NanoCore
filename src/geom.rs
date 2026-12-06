@@ -26,6 +26,9 @@ pub struct Nurbs {
     pub n: [u32; 2],
     pub dim: u8,
     pub rational: bool,
+    /// bit 0: closed in u (first and last control rows equal), bit 1: closed in v.
+    /// Closed directions are treated as periodic with the domain length as period.
+    pub closed: u8,
     /// offset of the first knot in the pool
     pub off: u32,
 }
@@ -162,7 +165,15 @@ impl Geo {
             }
             None => None,
         };
-        let h = Nurbs { deg: [deg[0] as u8, deg[1] as u8], n, dim, rational: w.is_some(), off: self.reals.len() as u32 };
+        // closure: first and last control rows (and weights) coincide
+        let (nu, nv, d) = (n[0] as usize, n[1] as usize, dim as usize);
+        let same = |a: usize, b: usize| -> bool {
+            (0..d).all(|c| (cps[a * d + c] - cps[b * d + c]).abs() <= 1e-9 * (1.0 + cps[a * d + c].abs())) && w.map_or(true, |w| (w[a] - w[b]).abs() <= 1e-12 * w[a])
+        };
+        let cu = nv > 1 && (0..nv).all(|j| same(j, (nu - 1) * nv + j));
+        let cv = nv > 1 && (0..nu).all(|i| same(i * nv, i * nv + nv - 1));
+        let closed = cu as u8 | ((cv as u8) << 1);
+        let h = Nurbs { deg: [deg[0] as u8, deg[1] as u8], n, dim, rational: w.is_some(), closed, off: self.reals.len() as u32 };
         self.reals.extend_from_slice(ku);
         if n[1] > 1 {
             self.reals.extend_from_slice(kv);

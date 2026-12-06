@@ -23,7 +23,7 @@ pub struct SD {
     pub svv: V3,
 }
 
-const MAXP: usize = 26;
+pub const MAXP: usize = 26;
 
 /// Knot span index i with U[i] <= t < U[i+1], clamped to [p, n-1].
 pub fn span(u: &[f64], n: usize, p: usize, t: f64) -> usize {
@@ -74,25 +74,54 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
             tab[d][m] = v;
         }
     }
-    // derivative of order k of N_{j,d}, j given as offset m in degree-d row
-    fn der(tab: &[[f64; MAXP]; MAXP], u: &[f64], i: usize, d: usize, k: usize, m: isize) -> f64 {
-        if m < 0 || m > d as isize {
-            return 0.0;
-        }
-        if k == 0 {
-            return tab[d][m as usize];
-        }
-        if d == 0 {
-            return 0.0;
-        }
-        let j = i + m as usize - d;
-        let a = der(tab, u, i, d - 1, k - 1, m - 1);
-        let b = der(tab, u, i, d - 1, k - 1, m);
-        d as f64 * (qdiv(a, u[j + d] - u[j]) - qdiv(b, u[j + d + 1] - u[j + 1]))
+    // derivatives from the lower-degree rows: N' and N'' by the standard recurrences,
+    // with 0/0 = 0 for repeated knots
+    for r in 0..=p {
+        out[0][r] = tab[p][r];
     }
-    for k in 0..=nd {
-        for r in 0..=p {
-            out[k][r] = der(&tab, u, i, p, k, r as isize);
+    if nd == 0 || p == 0 {
+        for k in 1..=nd {
+            for r in 0..=p {
+                out[k][r] = 0.0;
+            }
+        }
+        return;
+    }
+    // a[m] = N_{i-p+m, p-1} / (U[i-p+m+p] - U[i-p+m]) for m = 0..=p (out of range = 0)
+    let pf = p as f64;
+    let n1 = |m: isize| -> f64 { if m < 0 || m > (p - 1) as isize { 0.0 } else { tab[p - 1][m as usize] } };
+    let mut a1 = [0.0f64; MAXP + 1];
+    for m in 0..=p {
+        let j = i + m - p;
+        a1[m] = qdiv(n1(m as isize - 1), u[j + p] - u[j]);
+    }
+    // N'_{j,p} = p (N_{j,p-1}/(U_{j+p}-U_j) - N_{j+1,p-1}/(U_{j+p+1}-U_{j+1}))
+    // with N_{j,p-1} at row offset m-1 (degree p-1 row is indexed from i-p+1)
+    for r in 0..=p {
+        out[1][r] = pf * (a1[r] - if r + 1 <= p { a1[r + 1] } else { 0.0 });
+    }
+    if nd >= 2 {
+        if p < 2 {
+            for r in 0..=p {
+                out[2][r] = 0.0;
+            }
+        } else {
+            // first derivatives of degree p-1 functions N_{j,p-1}, j = i-p+1 .. i (offset q = 0..p-1)
+            let n2 = |m: isize| -> f64 { if m < 0 || m > (p - 2) as isize { 0.0 } else { tab[p - 2][m as usize] } };
+            let q1 = (p - 1) as f64;
+            let mut d1 = [0.0f64; MAXP + 1]; // d1[q] = N'_{i-p+1+q, p-1}
+            for q in 0..p {
+                let j = i + 1 + q - p;
+                let x = qdiv(n2(q as isize - 1), u[j + p - 1] - u[j]);
+                let y = qdiv(n2(q as isize), u[j + p] - u[j + 1]);
+                d1[q] = q1 * (x - y);
+            }
+            for r in 0..=p {
+                let j = i + r - p;
+                let left = if r >= 1 { qdiv(d1[r - 1], u[j + p] - u[j]) } else { 0.0 };
+                let right = if r < p { qdiv(d1[r], u[j + p + 1] - u[j + 1]) } else { 0.0 };
+                out[2][r] = pf * (left - right);
+            }
         }
     }
 }
@@ -289,7 +318,14 @@ pub fn surf(g: &Geo, s: u32, u: f64, v: f64) -> SD {
                 svv: madd(scale(radial, -r * cv), f.z, -r * sv_),
             }
         }
-        Surf::Nurbs(h) => nurbs_surf(g, h, u, v),
+        Surf::Nurbs(h) => {
+            if h.closed == 0 {
+                nurbs_surf(g, h, u, v)
+            } else {
+                let wrap = |x: f64, d: [f64; 2], on: bool| if on && (x < d[0] || x > d[1]) { d[0] + rem(x - d[0], d[1] - d[0]) } else { x };
+                nurbs_surf(g, h, wrap(u, g.domain(h, 0), h.closed & 1 != 0), wrap(v, g.domain(h, 1), h.closed & 2 != 0))
+            }
+        }
         Surf::Extrusion { c, d } => {
             let k = curve(g, *c, u);
             SD { p: madd(k.p, *d, v), su: k.d1, sv: *d, suu: k.d2, suv: z3, svv: z3 }
@@ -352,8 +388,193 @@ pub fn periods(g: &Geo, s: u32) -> [f64; 2] {
         Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Revolution { .. } => [TAU, 0.0],
         Surf::Torus { .. } => [TAU, TAU],
         Surf::Offset { s: b, .. } => periods(g, *b),
+        Surf::Nurbs(h) => {
+            let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+            [if h.closed & 1 != 0 { du[1] - du[0] } else { 0.0 }, if h.closed & 2 != 0 { dv[1] - dv[0] } else { 0.0 }]
+        }
+        Surf::Extrusion { c, .. } => {
+            // a closed profile curve makes the extrusion periodic in u
+            let d = curve_domain(g, *c);
+            match &g.curves[*c as usize] {
+                Curve::Conic { .. } => [TAU, 0.0],
+                Curve::Nurbs(_) if dist(curve(g, *c, d[0]).p, curve(g, *c, d[1]).p) < 1e-9 => [d[1] - d[0], 0.0],
+                _ => [0.0, 0.0],
+            }
+        }
         _ => [0.0, 0.0],
     }
+}
+
+/// x mod p into [0, p).
+pub fn rem(x: f64, p: f64) -> f64 {
+    let r = x - p * floor(x / p);
+    if r >= p { 0.0 } else { r }
+}
+
+/// Parameters (u, v) of a point on (or near) surface s. Closed form for analytic
+/// surfaces; Newton from `hint` (or a global search) otherwise. Returns (u, v, distance).
+pub fn invert(g: &Geo, s: u32, p: V3, hint: Option<V2>, box_: [f64; 4]) -> (f64, f64, f64) {
+    let (u, v) = match &g.surfs[s as usize] {
+        Surf::Plane { f } => {
+            let l = f.to_local(p);
+            (l[0], l[1])
+        }
+        Surf::Cyl { f, .. } => {
+            let l = f.to_local(p);
+            (atan2(l[1], l[0]), l[2])
+        }
+        Surf::Cone { f, r, a } => {
+            // two nappes: radial factor r + v sin a may be negative (u shifted by pi)
+            let l = f.to_local(p);
+            let rho = sqrt(l[0] * l[0] + l[1] * l[1]);
+            let (sa, ca) = sincos(*a);
+            let u = atan2(l[1], l[0]);
+            let c1 = (u, (rho - r) * sa + l[2] * ca);
+            let c2 = (u + PI, (-rho - r) * sa + l[2] * ca);
+            pick(g, s, p, hint, c1, c2)
+        }
+        Surf::Sphere { f, .. } => {
+            let l = f.to_local(p);
+            (atan2(l[1], l[0]), atan2(l[2], sqrt(l[0] * l[0] + l[1] * l[1])))
+        }
+        Surf::Torus { f, big, r } => {
+            let l = f.to_local(p);
+            let rho = sqrt(l[0] * l[0] + l[1] * l[1]);
+            let u = atan2(l[1], l[0]);
+            let c1 = (u, atan2(l[2], rho - big));
+            if r <= big {
+                c1
+            } else {
+                // spindle (lemon) torus: the inner part has R + r cos v < 0
+                pick(g, s, p, hint, c1, (u + PI, atan2(l[2], -rho - big)))
+            }
+        }
+        Surf::Extrusion { c, d } if hint.is_none() => {
+            // project along the direction onto the profile: 1D search on the curve
+            let dm = curve_domain(g, *c);
+            let dm = if dm[1] - dm[0] > 1e6 { [-1e3, 1e3] } else { dm };
+            let o = curve(g, *c, dm[0]).p;
+            let q = madd(p, *d, -dot(sub(p, o), *d));
+            let (t, _) = project_curve(g, *c, dm[0], dm[1], q);
+            (t, dot(sub(p, curve(g, *c, t).p), *d))
+        }
+        Surf::Revolution { c, o, a } if hint.is_none() => {
+            // match height and radius on the profile, then the angle
+            let dm = curve_domain(g, *c);
+            let dm = if dm[1] - dm[0] > 1e6 { [-1e3, 1e3] } else { dm };
+            let hr = |x: V3| -> V2 { let w = sub(x, *o); let h = dot(w, *a); [h, len(madd(w, *a, -h))] };
+            let target = hr(p);
+            let f = |t: f64| -> f64 { let z = hr(curve(g, *c, t).p); (z[0] - target[0]) * (z[0] - target[0]) + (z[1] - target[1]) * (z[1] - target[1]) };
+            let mut best = (dm[0], f64::MAX);
+            for i in 0..=64 {
+                let t = dm[0] + (dm[1] - dm[0]) * i as f64 / 64.0;
+                let v = f(t);
+                if v < best.1 {
+                    best = (t, v);
+                }
+            }
+            // golden-section refinement around the best sample
+            let h = (dm[1] - dm[0]) / 64.0;
+            let (mut lo, mut hi) = (max(dm[0], best.0 - h), min(dm[1], best.0 + h));
+            for _ in 0..80 {
+                let m1 = lo + (hi - lo) * 0.381966;
+                let m2 = lo + (hi - lo) * 0.618034;
+                if f(m1) < f(m2) { hi = m2 } else { lo = m1 }
+            }
+            let t = 0.5 * (lo + hi);
+            let base = sub(curve(g, *c, t).p, *o);
+            let b = madd(base, *a, -dot(base, *a));
+            let w = sub(p, *o);
+            let pw = madd(w, *a, -dot(w, *a));
+            let ang = atan2(dot(cross(b, pw), *a), dot(b, pw));
+            let r = newton_uv(g, s, [ang, t], p);
+            (r.0, r.1)
+        }
+        _ => {
+            let r = match hint {
+                Some(h) => newton_uv(g, s, h, p),
+                None => {
+                    let q = project_surf(g, s, box_, p);
+                    (q.0, q.1)
+                }
+            };
+            return (r.0, r.1, dist(surf(g, s, r.0, r.1).p, p));
+        }
+    };
+    (u, v, dist(surf(g, s, u, v).p, p))
+}
+
+/// Of two exact parameter candidates, the one on the surface; if both are, the one
+/// nearest the hint (periodic directions compared modulo their period).
+fn pick(g: &Geo, s: u32, p: V3, hint: Option<V2>, a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (da, db) = (dist(surf(g, s, a.0, a.1).p, p), dist(surf(g, s, b.0, b.1).p, p));
+    let tol = 1e-9 * (1.0 + len(p));
+    if da > db + tol {
+        return b;
+    }
+    if db > da + tol {
+        return a;
+    }
+    if let Some(h) = hint {
+        let per = periods(g, s);
+        let d = |c: (f64, f64)| -> f64 {
+            let mut x = [c.0 - h[0], c.1 - h[1]];
+            for k in 0..2 {
+                if per[k] > 0.0 {
+                    x[k] -= per[k] * round(x[k] / per[k]);
+                }
+            }
+            abs(x[0]) + abs(x[1])
+        };
+        if d(b) < d(a) {
+            return b;
+        }
+    }
+    a
+}
+
+/// Local Newton projection from a starting (u, v). Directions with a bounded domain
+/// (NURBS, closed-form surfaces' natural limits excepted) are clamped to it; periodic
+/// directions are not.
+pub fn newton_uv(g: &Geo, s: u32, uv: V2, q: V3) -> (f64, f64) {
+    let per = periods(g, s);
+    let lim: Option<[[f64; 2]; 2]> = match &g.surfs[s as usize] {
+        Surf::Nurbs(h) => Some([g.domain(h, 0), g.domain(h, 1)]),
+        _ => None,
+    };
+    let (mut u, mut v) = (uv[0], uv[1]);
+    for _ in 0..16 {
+        let e = surf(g, s, u, v);
+        let w = sub(e.p, q);
+        let (fu, fv) = (dot(w, e.su), dot(w, e.sv));
+        let a = dot(e.su, e.su) + dot(w, e.suu);
+        let b = dot(e.su, e.sv) + dot(w, e.suv);
+        let c = dot(e.sv, e.sv) + dot(w, e.svv);
+        let det = a * c - b * b;
+        let (du, dv) = if det > 1e-30 * (a * a + c * c) && a > 0.0 {
+            ((c * fu - b * fv) / det, (a * fv - b * fu) / det)
+        } else {
+            let gg = dot(e.su, e.su) + dot(e.sv, e.sv);
+            if gg <= 0.0 {
+                break;
+            }
+            (fu / gg, fv / gg)
+        };
+        u -= du;
+        v -= dv;
+        if let Some(l) = lim {
+            if per[0] == 0.0 {
+                u = clamp(u, l[0][0], l[0][1]);
+            }
+            if per[1] == 0.0 {
+                v = clamp(v, l[1][0], l[1][1]);
+            }
+        }
+        if abs(du) + abs(dv) < 1e-13 * (1.0 + abs(u) + abs(v)) {
+            break;
+        }
+    }
+    (u, v)
 }
 
 /// Parameter range of a curve's natural domain (NURBS) or a default for analytic ones.

@@ -1,0 +1,268 @@
+== native unit + integration tests (cargo test -- --nocapture --test-threads=1)
+
+running 15 tests
+..........worst errors sin,cos(abs) atan,atan2(rel) exp(rel) ln asin acos(abs) pow(rel): [1.1102230246251565e-16, 1.1102230246251565e-16, 6.226734301010954e-16, 6.431772498337314e-16, 2.2112993357449806e-16, 2.2134149872522665e-16, 5.551115123125783e-16, 8.881784197001252e-16, 1.8089452588661967e-15]
+.worst relative round-trip error 2.7740622195602217e-16
+....
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+running 10 tests
+holed box euler Euler { v: 16, e: 24, f: 10, l: 12, s: 1, genus: Some(1) }
+holed box check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: None }
+...cube euler Euler { v: 8, e: 12, f: 6, l: 6, s: 1, genus: Some(0) }
+cube check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: None }
+.cylinder euler Euler { v: 2, e: 3, f: 3, l: 3, s: 1, genus: Some(0) } check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: None }
+.open box Report { free_edges: 4, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: NotClosed, entity: 536870912, info: 0.0 }) }
+flipped face Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 4, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: Orientation, entity: 536870915, info: 0.0 }) }
+nonmanifold Report { free_edges: 0, nonmanifold_edges: 4, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: NotManifold, entity: 536870912, info: 3.0 }) }
+tolerance Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 2, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: Tolerance, entity: 0, info: 0.001 }) }
+.hash 20df630e185869a7 20df630e185869a7
+...sphere euler Euler { v: 2, e: 1, f: 1, l: 1, s: 1, genus: Some(0) } check Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: None }
+torus euler Euler { v: 1, e: 2, f: 1, l: 1, s: 1, genus: Some(1) }
+.
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 8 tests
+pointed cone vol 150.79644737231024 (150.79644737231007) area 174.02987972293107 (174.02987972292934)
+.slot with hole: straight vol 30.42477796076937 oblique vol 30.424777960769386 expected 30.42477796076938
+.bad pcurve report Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 0, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 1, bad_loops: 0, first: Some(Error { code: Geometry, entity: 536870939, info: 0.5 }) }
+.before fixing: Report { free_edges: 0, nonmanifold_edges: 0, bad_orientation: 6, open_wires: 0, bad_tolerance: 0, bad_refs: 0, bad_vertices: 0, bad_pcurves: 0, bad_loops: 0, first: Some(Error { code: Orientation, entity: 536870913, info: 0.0 }) }
+.box                    vol   6000.000000000 (occt   6000.000000000)  area  2200.00000000 (occt  2200.00000000)  worst rel 1.45e-15
+cylinder               vol    942.477796077 (occt    942.477796077)  area   534.07075111 (occt   534.07075111)  worst rel 4.76e-15
+cone                   vol    544.542726622 (occt    544.542726623)  area   396.35161329 (occt   396.35161329)  worst rel 1.00e-12
+sphere                 vol   1436.755040242 (occt   1436.755040242)  area   615.75216010 (occt   615.75216010)  worst rel 5.54e-15
+torus                  vol    789.568352087 (occt    789.568352087)  area   789.56835209 (occt   789.56835209)  worst rel 4.82e-14
+primitives: worst relative difference to OCCT 1.00e-12
+.revolved rectangle angle 6.2832: vol 226.19467105846508 (Pappus 226.1946710584651) faces 4
+revolved rectangle angle 1.5708: vol 56.54866776461626 (Pappus 56.548667764616276) faces 6
+revolved rectangle angle 3.0000: vol 108.00000000000051 (Pappus 108) faces 6
+revolved rectangle angle 5.5000: vol 198.000000000001 (Pappus 198) faces 6
+bezier revolve vol 25.575930192349677 pappus 25.575930192349762
+.star_extrude           vol    621.165708246 (occt    621.165708246)  area   995.22825884 (occt   995.22825884)  worst rel 2.51e-13
+..
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 3 tests
+cdt triangles 22 area 12
+.star+hole    defl 0.01   tris    260 verts    310 open 0 bad 0 vol 558.579508 exact 558.333855 (rel 4.4e-4) max centroid dev 0.0052 time 0.28 ms
+vase         defl 0.01   tris   3808 verts   1985 open 0 bad 0 vol 25.506633 exact 25.575930 (rel 2.7e-3) max centroid dev 0.0058 time 2.32 ms
+vase 2 rad   defl 0.01   tris   1236 verts    688 open 0 bad 0 vol 8.119026 exact 8.141071 (rel 2.7e-3) max centroid dev 0.0058 time 0.68 ms
+wedge        defl 0.01   tris   1320 verts    748 open 0 bad 0 vol 10.623955 exact 10.666667 (rel 4.0e-3) max centroid dev 0.0062 time 0.64 ms
+.box          defl 0.1    tris     12 verts     24 open 0 bad 0 vol 6000.000000 exact 6000.000000 (rel 9.1e-16) max centroid dev 0.0000 time 0.05 ms
+cylinder     defl 0.1    tris     80 verts     86 open 0 bad 0 vol 928.478810 exact 942.477796 (rel 1.5e-2) max centroid dev 0.0496 time 0.10 ms
+cone         defl 0.1    tris     68 verts     74 open 0 bad 0 vol 536.648526 exact 544.542727 (rel 1.4e-2) max centroid dev 0.0500 time 0.09 ms
+pointed cone defl 0.1    tris     44 verts     80 open 0 bad 0 vol 372.319539 exact 376.991118 (rel 1.2e-2) max centroid dev 0.0319 time 0.09 ms
+sphere       defl 0.1    tris   1354 verts    766 open 0 bad 0 vol 1420.225333 exact 1436.755040 (rel 1.2e-2) max centroid dev 0.0627 time 1.04 ms
+torus        defl 0.1    tris   1928 verts   1010 open 0 bad 0 vol 774.777587 exact 789.568352 (rel 1.9e-2) max centroid dev 0.0637 time 1.31 ms
+box          defl 0.01   tris     12 verts     24 open 0 bad 0 vol 6000.000000 exact 6000.000000 (rel 9.1e-16) max centroid dev 0.0000 time 0.08 ms
+cylinder     defl 0.01   tris    256 verts    262 open 0 bad 0 vol 941.010723 exact 942.477796 (rel 1.6e-3) max centroid dev 0.0052 time 0.28 ms
+cone         defl 0.01   tris    220 verts    226 open 0 bad 0 vol 543.723149 exact 544.542727 (rel 1.5e-3) max centroid dev 0.0052 time 0.25 ms
+pointed cone defl 0.01   tris    140 verts    243 open 0 bad 0 vol 376.499247 exact 376.991118 (rel 1.3e-3) max centroid dev 0.0034 time 0.34 ms
+sphere       defl 0.01   tris  13998 verts   7276 open 0 bad 0 vol 1435.095973 exact 1436.755040 (rel 1.2e-3) max centroid dev 0.0064 time 21.28 ms
+torus        defl 0.01   tris  18676 verts   9480 open 0 bad 0 vol 788.036041 exact 789.568352 (rel 1.9e-3) max centroid dev 0.0067 time 23.53 ms
+.
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+
+running 2 tests
+fillet_box                   ap214    45353 bytes export   0.14 ms  F 26->26  valid true  vol rel 0.0e0 area rel 0.0e0
+fillet_box                   ap203    45396 bytes export   0.19 ms  F 26->26  valid true  vol rel 0.0e0 area rel 0.0e0
+loft_square_circle           ap214    24063 bytes export   0.15 ms  F 7->7  valid true  vol rel 0.0e0 area rel 0.0e0
+loft_square_circle           ap203    24104 bytes export   0.15 ms  F 7->7  valid true  vol rel 0.0e0 area rel 0.0e0
+sweep_pipe                   ap214    34387 bytes export   0.23 ms  F 3->3  valid true  vol rel 0.0e0 area rel 0.0e0
+sweep_pipe                   ap203    34428 bytes export   0.23 ms  F 3->3  valid true  vol rel 0.0e0 area rel 0.0e0
+sphere_minus_box             ap214    10184 bytes export   0.06 ms  F 4->4  valid true  vol rel 0.0e0 area rel 3.4e-16
+sphere_minus_box             ap203    10225 bytes export   0.07 ms  F 4->4  valid true  vol rel 0.0e0 area rel 3.4e-16
+freecad__as1-ac-214          ap214   383041 bytes export   2.31 ms  F 160->160  valid true  vol rel 2.2e-14 area rel 2.6e-14
+freecad__as1-ac-214          ap203   383084 bytes export   1.83 ms  F 160->160  valid true  vol rel 2.2e-14 area rel 2.6e-14
+occt__screw                  ap214    56155 bytes export   0.35 ms  F 10->10  valid true  vol rel 2.4e-16 area rel 2.4e-16
+occt__screw                  ap203    56196 bytes export   0.34 ms  F 10->10  valid true  vol rel 2.4e-16 area rel 2.4e-16
+trimesh__featuretype         ap214   242813 bytes export   1.03 ms  F 96->96  valid true  vol rel 7.0e-15 area rel 1.1e-13
+trimesh__featuretype         ap203   242856 bytes export   0.86 ms  F 96->96  valid true  vol rel 7.0e-15 area rel 1.1e-13
+pythonocc__11752             ap214  3914245 bytes export  18.88 ms  F 1018->1018  valid true  vol rel 2.8e-8 area rel 2.5e-9
+pythonocc__11752             ap203  3914290 bytes export  15.05 ms  F 1018->1018  valid true  vol rel 2.8e-8 area rel 2.5e-9
+.box                          ap214    14359 bytes export   0.07 ms  F 6->6  valid true  vol rel 3.0e-16 area rel 0.0e0
+box                          ap203    14400 bytes export   0.08 ms  F 6->6  valid true  vol rel 3.0e-16 area rel 0.0e0
+cylinder                     ap214     5509 bytes export   0.03 ms  F 3->3  valid true  vol rel 4.8e-16 area rel 7.2e-15
+cylinder                     ap203     5550 bytes export   0.03 ms  F 3->3  valid true  vol rel 4.8e-16 area rel 7.2e-15
+cone                         ap214     4574 bytes export   0.02 ms  F 3->3  valid true  vol rel 6.3e-16 area rel 2.9e-16
+cone                         ap203     4613 bytes export   0.02 ms  F 3->3  valid true  vol rel 6.3e-16 area rel 2.9e-16
+pointed_cone                 ap214     3531 bytes export   0.02 ms  F 2->2  valid true  vol rel 4.5e-16 area rel 5.1e-16
+pointed_cone                 ap203     3570 bytes export   0.02 ms  F 2->2  valid true  vol rel 4.5e-16 area rel 5.1e-16
+sphere                       ap214     3005 bytes export   0.01 ms  F 1->1  valid true  vol rel 4.7e-16 area rel 2.7e-14
+sphere                       ap203     3043 bytes export   0.01 ms  F 1->1  valid true  vol rel 4.7e-16 area rel 2.7e-14
+torus                        ap214     3780 bytes export   0.02 ms  F 1->1  valid true  vol rel 1.4e-16 area rel 0.0e0
+torus                        ap203     3818 bytes export   0.02 ms  F 1->1  valid true  vol rel 1.4e-16 area rel 0.0e0
+slot_oblique                 ap214    21147 bytes export   0.07 ms  F 10->10  valid true  vol rel 2.1e-14 area rel 2.4e-14
+slot_oblique                 ap203    21190 bytes export   0.07 ms  F 10->10  valid true  vol rel 2.1e-14 area rel 2.4e-14
+rational_vase                ap214     3954 bytes export   0.02 ms  F 3->3  valid true  vol rel 7.4e-16 area rel 1.3e-14
+rational_vase                ap203     3993 bytes export   0.02 ms  F 3->3  valid true  vol rel 7.4e-16 area rel 1.3e-14
+vase_wedge                   ap214    10049 bytes export   0.06 ms  F 5->5  valid true  vol rel 0.0e0 area rel 0.0e0
+vase_wedge                   ap203    10090 bytes export   0.04 ms  F 5->5  valid true  vol rel 0.0e0 area rel 0.0e0
+ring_with_void               ap214    13035 bytes export   0.06 ms  F 8->8  valid true  vol rel 0.0e0 area rel 0.0e0
+ring_with_void               ap203    13076 bytes export   0.04 ms  F 8->8  valid true  vol rel 0.0e0 area rel 0.0e0
+compound                     ap214    15911 bytes export   0.06 ms  F 7->7  valid true  vol rel 2.3e-14 area rel 4.5e-15
+compound                     ap203    15954 bytes export   0.06 ms  F 7->7  valid true  vol rel 2.3e-14 area rel 4.5e-15
+.
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.55s
+
+
+running 2 tests
+iPASS synthetic/box.step                                   0.1 ms  S/F/E/V 1/6/12/8 (OCCT 1/6/12/8) valid true (OCCT true)  vol 6.000000e3 rel 3.0e-16  area rel 4.1e-16  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/box_hole.step                              0.1 ms  S/F/E/V 1/7/15/10 (OCCT 1/7/15/10) valid true (OCCT true)  vol 1.521460e4 rel 9.6e-16  area rel 1.2e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/chamfer_box.step                           0.3 ms  S/F/E/V 1/26/48/24 (OCCT 1/26/48/24) valid true (OCCT true)  vol 7.562667e3 rel 7.0e-15  area rel 1.7e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/coincident_boxes.step                      0.1 ms  S/F/E/V 1/10/20/12 (OCCT 1/10/20/12) valid true (OCCT true)  vol 2.000000e3 rel 1.1e-15  area rel 0.0e0  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/cone.step                                  0.0 ms  S/F/E/V 1/3/3/2 (OCCT 1/3/3/2) valid true (OCCT true)  vol 5.445427e2 rel 1.5e-13  area rel 2.7e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/cylinder.step                              0.0 ms  S/F/E/V 1/3/3/2 (OCCT 1/3/3/2) valid true (OCCT true)  vol 9.424778e2 rel 1.7e-15  area rel 1.7e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/fillet_box.step                            0.3 ms  S/F/E/V 1/26/56/24 (OCCT 1/26/56/24) valid true (OCCT true)  vol 7.572619e3 rel 4.8e-16  area rel 1.8e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/loft_square_circle.step                    0.9 ms  S/F/E/V 1/7/15/10 (OCCT 1/7/15/10) valid true (OCCT true)  vol 1.111454e3 rel 6.7e-12  area rel 3.0e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/partial_coincident.step                    0.2 ms  S/F/E/V 1/14/32/20 (OCCT 1/14/32/20) valid true (OCCT true)  vol 1.750000e3 rel 1.3e-15  area rel 1.6e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/revolve_spline.step                        0.3 ms  S/F/E/V 1/3/3/2 (OCCT 1/3/3/2) valid true (OCCT true)  vol 9.052332e2 rel 6.4e-15  area rel 4.4e-7  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/small_fillet.step                          0.3 ms  S/F/E/V 1/26/56/24 (OCCT 1/26/56/24) valid true (OCCT true)  vol 7.999871e3 rel 1.3e-14  area rel 8.4e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/sphere.step                                0.0 ms  S/F/E/V 1/1/3/2 (OCCT 1/1/3/2) valid true (OCCT true)  vol 1.436755e3 rel 5.5e-15  area rel 3.5e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/sphere_lens.step                           1.0 ms  S/F/E/V 1/3/3/2 (OCCT 1/3/3/2) valid true (OCCT true)  vol 8.712684e2 rel 5.6e-11  area rel 4.6e-11  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/sphere_minus_box.step                      0.1 ms  S/F/E/V 1/4/9/5 (OCCT 1/4/9/5) valid true (OCCT true)  vol 3.665191e3 rel 2.8e-13  area rel 3.1e-10  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/star_extrude.step                          0.4 ms  S/F/E/V 1/26/72/48 (OCCT 1/26/72/48) valid true (OCCT true)  vol 6.211657e2 rel 1.9e-14  area rel 2.6e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/sweep_pipe.step                            0.4 ms  S/F/E/V 1/3/3/2 (OCCT 1/3/3/2) valid true (OCCT true)  vol 3.550247e2 rel 7.8e-7  area rel 2.2e-9  tol 1.0e-7 dV/(A*tol) 5.68
+PASS synthetic/tangent_cylinders.step                     0.1 ms  S/F/E/V 2/7/9/6 (OCCT 2/7/9/6) valid true (OCCT true)  vol 1.570796e3 rel 1.8e-14  area rel 1.8e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/thin_wall.step                             0.2 ms  S/F/E/V 1/11/24/16 (OCCT 1/11/24/16) valid true (OCCT true)  vol 2.484032e3 rel 1.6e-12  area rel 1.3e-13  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/torus.step                                 0.0 ms  S/F/E/V 1/1/2/1 (OCCT 1/1/2/1) valid true (OCCT true)  vol 7.895684e2 rel 3.9e-14  area rel 2.4e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASS synthetic/torus_cylinder_tangent.step                0.1 ms  S/F/E/V 2/6/9/5 (OCCT 2/6/9/5) valid true (OCCT true)  vol 2.800188e3 rel 6.5e-15  area rel 2.5e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS external/cadquery__red_cube_blue_cylinder.step       0.1 ms  S/F/E/V 2/9/15/10 (OCCT 2/9/15/10) valid true (OCCT true)  vol 1.785398e3 rel 3.2e-15  area rel 1.5e-15  tol 7.6e-7 dV/(A*tol) 0.00
+PASS external/freecad__Schenkel.stp                       5.8 ms  S/F/E/V 1/409/1053/679 (OCCT 1/409/1053/679) valid true (OCCT true)  vol 1.211341e5 rel 2.5e-8  area rel 2.6e-8  tol 8.8e-6 dV/(A*tol) 0.01
+PASS external/freecad__as1-ac-214.stp                     0.6 ms  S/F/E/V 18/160/354/236 (OCCT 18/160/354/236) valid true (OCCT true)  vol 7.659317e5 rel 3.6e-14  area rel 1.3e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS external/freecad__geometry_out.stp                   0.0 ms  S/F/E/V 0/0/0/0 (OCCT 0/0/0/0) valid true (OCCT true)  vol 0.000000e0 rel 0.0e0  area rel 0.0e0  tol 1.0e-7 dV/(A*tol) 0.00
+TOL  external/occt__linkrods.step                        43.3 ms  S/F/E/V 1/37/108/74 (OCCT 1/37/108/74) valid true (OCCT true)  vol 3.846984e0 rel 7.6e-6  area rel 5.5e-7  tol 2.7e-5 dV/(A*tol) 0.03
+PASS external/occt__screw.step                            0.9 ms  S/F/E/V 1/10/22/14 (OCCT 1/10/22/14) valid true (OCCT true)  vol 3.788272e3 rel 6.6e-7  area rel 2.0e-7  tol 3.8e-5 dV/(A*tol) 0.03
+PASS external/pythonocc__11752.stp                       61.0 ms  S/F/E/V 1/1018/2132/1324 (OCCT 1/1018/2161/1353) valid true (OCCT true)  vol 4.608719e6 rel 1.2e-7  area rel 3.1e-8  tol 1.5e-4 dV/(A*tol) 0.00
+TOL  external/pythonocc__Ventilator.stp                 386.7 ms  S/F/E/V 1/305/790/489 (OCCT 1/305/790/489) valid true (OCCT true)  vol 3.093940e4 rel 1.8e-5  area rel 2.7e-5  tol 5.1e-4 dV/(A*tol) 0.06
+PASS external/pythonocc__as1-oc-214.stp                   6.7 ms  S/F/E/V 18/160/354/236 (OCCT 18/160/354/236) valid true (OCCT true)  vol 7.645180e5 rel 3.5e-9  area rel 6.5e-12  tol 5.3e-6 dV/(A*tol) 0.00
+PASS external/pythonocc__as1_pe_203.stp                   0.8 ms  S/F/E/V 18/160/354/236 (OCCT 18/160/386/300) valid true (OCCT true)  vol 1.255137e10 rel 3.8e-14  area rel 2.6e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS external/pythonocc__face_recognition_sample_part.stp     0.2 ms  S/F/E/V 1/23/57/38 (OCCT 1/23/72/68) valid true (OCCT true)  vol 3.063601e6 rel 6.1e-15  area rel 8.5e-15  tol 2.5e-7 dV/(A*tol) 0.00
+PASS external/pythonocc__splinecage.stp                   0.6 ms  S/F/E/V 0/4/16/16 (OCCT 0/4/22/28) valid true (OCCT true)  vol -8.315199e0 rel 2.6e-1  area rel 6.5e-10  tol 1.0e-7 dV/(A*tol) 45126.73
+PASS external/trimesh__base_interface_AP203.STEP          0.4 ms  S/F/E/V 1/30/84/56 (OCCT 1/30/84/56) valid true (OCCT true)  vol 1.257992e6 rel 2.9e-14  area rel 2.2e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS external/trimesh__base_interface_AP214.STEP          0.3 ms  S/F/E/V 1/30/84/56 (OCCT 1/30/84/56) valid true (OCCT true)  vol 1.257992e6 rel 2.9e-14  area rel 2.2e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS external/trimesh__box_sides.STEP                     3.4 ms  S/F/E/V 10/417/1191/794 (OCCT 10/417/1191/794) valid true (OCCT true)  vol 2.635420e5 rel 8.0e-15  area rel 7.9e-14  tol 1.0e-7 dV/(A*tol) 0.00
+PASS external/trimesh__featuretype.STEP                   1.6 ms  S/F/E/V 1/96/243/162 (OCCT 1/96/243/162) valid true (OCCT true)  vol 1.904477e5 rel 6.5e-9  area rel 5.6e-8  tol 1.0e-7 dV/(A*tol) 0.36
+PASS external/trimesh__two_color_cube.STEP                0.0 ms  S/F/E/V 1/6/12/8 (OCCT 1/6/12/8) valid true (OCCT true)  vol 1.000000e0 rel 7.8e-16  area rel 2.2e-15  tol 1.0e-7 dV/(A*tol) 0.00
+PASSING strict (1e-6) 35 / 37; within model tolerance 37 / 37
+.
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 21.70s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit: 0
+
+== release build + JS end-to-end tests on the shipped package
+-- tests/js/m1.test.mjs
+PASS version 0.1.0
+PASS kind solid
+PASS counts {"vertices":8,"edges":12,"wires":6,"faces":6,"shells":1,"solids":1,"compounds":0}
+PASS euler {"vertices":8,"edges":12,"faces":6,"loops":6,"shells":1,"genus":0}
+PASS check {"valid":true,"freeEdges":0,"nonManifoldEdges":0,"badOrientation":0,"openWires":0,"badTolerance":0,"badRefs":0,"badVertices":0,"badPcurves":0,"badLoops":0,"first":null}
+PASS flipped face detected {"valid":false,"freeEdges":0,"nonManifoldEdges":0,"badOrientation":4,"openWires":0,"badTolerance":0,"badRefs":0,"badVertices":0,"badPcurves":0,"badLoops":0,"first":{"code":16,"codeName":"Orientation","entity":536870912}}
+PASS input solid unchanged (non-destructive)
+PASS error Degenerate (entity -, info -1)
+PASS error WrongKind (entity 1610612736, info 0)
+PASS error InvalidArg (entity -, info -1)
+PASS error InvalidArg (entity -, info 3)
+PASS geometry ids 14,15,13,6,7,8,9,10,11,12,24,25,26
+PASS tolerance {"lin":0.000001,"ang":1e-12,"par":1e-9,"approx":0.000001}
+PASS state changed
+PASS rollback restores hash c45b4bdeac58065f
+PASS deterministic hash a7661a4d58076f6f
+PASS memory {"used":8320,"peak":20800,"footprint":1114112,"cap":268435456}
+PASS tags
+INFO 200 hand-built cubes: 17.2 ms, heap used 1577472 B, peak 1741344 B
+ALL PASS
+exit: 0
+-- tests/js/m2.test.mjs
+PASS box: V/E/F 8/12/6, volume 6000.000000000 (OCCT 6000.000000000), worst rel diff 1.45e-15, build 1.489 ms
+PASS cylinder: V/E/F 2/3/3, volume 942.477796077 (OCCT 942.477796077), worst rel diff 4.76e-15, build 0.152 ms
+PASS cone: V/E/F 2/3/3, volume 544.542726622 (OCCT 544.542726623), worst rel diff 1.00e-12, build 0.475 ms
+PASS sphere: V/E/F 2/3/1, volume 1436.755040242 (OCCT 1436.755040242), worst rel diff 5.54e-15, build 0.174 ms
+PASS torus: V/E/F 1/2/1, volume 789.568352087 (OCCT 789.568352087), worst rel diff 4.82e-14, build 0.128 ms
+PASS extruded JS profile: valid, volume = area x 3 (45.424778)
+PASS revolved JS profile 90 deg: valid, Pappus volume
+PASS sphere mesh: 13998 triangles, 1 faces, 1 edge polylines, watertight, 39.5 ms
+PASS torus mesh: 18676 triangles, 1 faces, 2 edge polylines, watertight, 33.2 ms
+PASS revolved mesh: 884 triangles, 7 faces, 15 edge polylines, watertight, 1.1 ms
+PASS explore + faceSurface + surfaceEval find the cylindrical face
+PASS surface normal at (0,0): 1.000,0.000,0.000
+PASS children of an edge are vertices
+PASS zero extrusion -> Degenerate
+PASS torus r > R -> Degenerate
+INFO 100 primitives: 0.027 ms each; heap used 380160 B, peak 405248 B
+INFO sphere r=50 at deflection 0.01: 100374 triangles in 380.9 ms; peak heap 12210800 B
+INFO sphere mass properties: 0.57 ms
+ALL PASS
+exit: 0
+-- tests/js/m3.test.mjs
+PASS synthetic/box.step: strict 1 solids 6 faces, volume 6000.000000 (OCCT 6000.000000), area rel 4.1e-16, import 4.3 ms
+PASS synthetic/box_hole.step: strict 1 solids 7 faces, volume 15214.60184 (OCCT 15214.60184), area rel 1.2e-14, import 1.0 ms
+PASS synthetic/chamfer_box.step: strict 1 solids 26 faces, volume 7562.666667 (OCCT 7562.666667), area rel 1.7e-15, import 1.6 ms
+PASS synthetic/coincident_boxes.step: strict 1 solids 10 faces, volume 2000.000000 (OCCT 2000.000000), area rel 0.0e+0, import 0.6 ms
+PASS synthetic/cone.step: strict 1 solids 3 faces, volume 544.5427266 (OCCT 544.5427266), area rel 2.7e-15, import 0.2 ms
+PASS synthetic/cylinder.step: strict 1 solids 3 faces, volume 942.4777961 (OCCT 942.4777961), area rel 1.7e-15, import 0.1 ms
+PASS synthetic/fillet_box.step: strict 1 solids 26 faces, volume 7572.619359 (OCCT 7572.619359), area rel 1.8e-14, import 2.9 ms
+PASS synthetic/loft_square_circle.step: strict 1 solids 7 faces, volume 1111.453939 (OCCT 1111.453939), area rel 3.0e-15, import 9.3 ms
+PASS synthetic/partial_coincident.step: strict 1 solids 14 faces, volume 1750.000000 (OCCT 1750.000000), area rel 1.6e-15, import 1.5 ms
+PASS synthetic/revolve_spline.step: strict 1 solids 3 faces, volume 905.2332190 (OCCT 905.2332190), area rel 4.4e-7, import 2.2 ms
+PASS synthetic/small_fillet.step: strict 1 solids 26 faces, volume 7999.871406 (OCCT 7999.871406), area rel 8.4e-15, import 1.1 ms
+PASS synthetic/sphere.step: strict 1 solids 1 faces, volume 1436.755040 (OCCT 1436.755040), area rel 3.5e-15, import 0.2 ms
+PASS synthetic/sphere_lens.step: strict 1 solids 3 faces, volume 871.2683626 (OCCT 871.2683626), area rel 4.6e-11, import 3.3 ms
+PASS synthetic/sphere_minus_box.step: strict 1 solids 4 faces, volume 3665.191429 (OCCT 3665.191429), area rel 3.1e-10, import 0.4 ms
+PASS synthetic/star_extrude.step: strict 1 solids 26 faces, volume 621.1657082 (OCCT 621.1657082), area rel 2.6e-14, import 1.4 ms
+PASS synthetic/sweep_pipe.step: strict 1 solids 3 faces, volume 355.0246723 (OCCT 355.0243956), area rel 2.2e-9, import 1.9 ms
+PASS synthetic/tangent_cylinders.step: strict 2 solids 7 faces, volume 1570.796327 (OCCT 1570.796327), area rel 1.8e-14, import 0.4 ms
+PASS synthetic/thin_wall.step: strict 1 solids 11 faces, volume 2484.032000 (OCCT 2484.032000), area rel 1.3e-13, import 0.7 ms
+PASS synthetic/torus.step: strict 1 solids 1 faces, volume 789.5683521 (OCCT 789.5683521), area rel 2.4e-15, import 0.1 ms
+PASS synthetic/torus_cylinder_tangent.step: strict 2 solids 6 faces, volume 2800.187650 (OCCT 2800.187650), area rel 2.5e-14, import 0.2 ms
+PASS external/cadquery__red_cube_blue_cylinder.step: strict 2 solids 9 faces, volume 1785.398163 (OCCT 1785.398163), area rel 1.5e-15, import 0.3 ms
+PASS external/freecad__Schenkel.stp: strict 1 solids 409 faces, volume 121134.1129 (OCCT 121134.1160), area rel 2.6e-8, import 19.9 ms
+PASS external/freecad__as1-ac-214.stp: strict 18 solids 160 faces, volume 765931.7462 (OCCT 765931.7462), area rel 1.3e-14, import 2.1 ms
+PASS external/freecad__geometry_out.stp: strict 0 solids 0 faces, volume 0.000000000 (OCCT 0.000000000), area rel NaN, import 0.0 ms
+PASS external/occt__linkrods.step: tol-band 1 solids 37 faces, volume 3.846983610 (OCCT 3.847012956), area rel 5.5e-7, import 181.5 ms
+PASS external/occt__screw.step: strict 1 solids 10 faces, volume 3788.271513 (OCCT 3788.274017), area rel 2.0e-7, import 3.2 ms
+PASS external/pythonocc__11752.stp: strict 1 solids 1018 faces, volume 4608719.250 (OCCT 4608718.712), area rel 3.1e-8, import 257.4 ms
+PASS external/pythonocc__Ventilator.stp: tol-band 1 solids 305 faces, volume 30939.39557 (OCCT 30938.85383), area rel 2.7e-5, import 1656.2 ms
+PASS external/pythonocc__as1-oc-214.stp: strict 18 solids 160 faces, volume 764518.0243 (OCCT 764518.0270), area rel 6.5e-12, import 51.9 ms
+PASS external/pythonocc__as1_pe_203.stp: strict 18 solids 160 faces, volume 1.255137254e+10 (OCCT 1.255137254e+10), area rel 2.6e-14, import 2.0 ms
+PASS external/pythonocc__face_recognition_sample_part.stp: strict 1 solids 23 faces, volume 3063600.763 (OCCT 3063600.763), area rel 8.5e-15, import 0.5 ms
+PASS external/pythonocc__splinecage.stp: strict 0 solids 4 faces, volume -8.315198770 (OCCT -6.574470359), area rel 6.5e-10, import 2.7 ms
+PASS external/trimesh__base_interface_AP203.STEP: strict 1 solids 30 faces, volume 1257991.526 (OCCT 1257991.526), area rel 2.2e-14, import 1.2 ms
+PASS external/trimesh__base_interface_AP214.STEP: strict 1 solids 30 faces, volume 1257991.526 (OCCT 1257991.526), area rel 2.2e-14, import 0.8 ms
+PASS external/trimesh__box_sides.STEP: strict 10 solids 417 faces, volume 263542.0309 (OCCT 263542.0309), area rel 7.9e-14, import 9.0 ms
+PASS external/trimesh__featuretype.STEP: strict 1 solids 96 faces, volume 190447.6605 (OCCT 190447.6592), area rel 5.6e-8, import 5.5 ms
+PASS external/trimesh__two_color_cube.STEP: strict 1 solids 6 faces, volume 1.000000000 (OCCT 1.000000000), area rel 2.2e-15, import 0.2 ms
+imported 37 files, 2228 ms total
+PASS box AP214: 11618 bytes, re-import valid, volume rel 0.0e+0
+PASS box AP203: 11659 bytes, re-import valid, volume rel 0.0e+0
+PASS sphere AP214: 2715 bytes, re-import valid, volume rel 1.1e-15
+PASS sphere AP203: 2753 bytes, re-import valid, volume rel 1.1e-15
+PASS cone AP214: 3775 bytes, re-import valid, volume rel 0.0e+0
+PASS cone AP203: 3814 bytes, re-import valid, volume rel 0.0e+0
+PASS torus AP214: 3325 bytes, re-import valid, volume rel 1.4e-16
+PASS torus AP203: 3363 bytes, re-import valid, volume rel 1.4e-16
+PASS malformed STEP raises NanoError Parse
+ALL PASS
+exit: 0
+
+== benchmarks (tests/js/bench.mjs)
+model A: 1000 faces (extruded 998-gon); model B: 10 tori
+peak heap during model A tessellation: 3142608 B, total used 1990176 B
+| Benchmark | Host median (ms) | Host threshold (ms) | LE-1 estimate (x8) | Met |
+|---|---|---|---|---|
+| primitive (avg of box/cyl/cone/sphere/torus) | 0.048 | 0.125 | 0.39 ms | yes |
+| extrude 32-edge profile | 0.380 | 0.625 | 3.04 ms | yes |
+| revolve 32-edge profile (full turn) | 0.656 | 0.625 | 5.25 ms | NO |
+| mass properties, 1000-face model A | 6.771 | 12.5 | 54.17 ms | yes |
+| tessellate 1000-face model A (defl 0.1) | 15.776 | 25 | 126.21 ms | yes |
+| tessellate 10 tori (defl 0.1, curved) | 22.385 | 25 | 179.08 ms | yes |
+| bounding box, model A | 0.976 | 12.5 | 7.81 ms | yes |

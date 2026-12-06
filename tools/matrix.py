@@ -45,8 +45,15 @@ for cap in ["Translate", "Rotate"]:
     R(1, "Transform: " + cap, "BRepBuilderAPI_Transform / gp_Trsf", "Partial", "Rigid geometry transforms implemented and tested (src/xform.rs tests); shape-level operation in M5", "build")
 for cap in ["Scale", "Mirror"]:
     R(1, "Transform: " + cap, "BRepBuilderAPI_Transform / gp_Trsf", "Planned M5", "-", "0")
-for cap, occt in [("STEP AP203 import", "STEPControl_Reader"), ("STEP AP203 export", "STEPControl_Writer"), ("STEP AP214 import", "STEPControl_Reader"), ("STEP AP214 export", "STEPControl_Writer")]:
-    R(1, cap, occt, "Planned M3", "-", "0")
+TS, TX, TJ3 = "tests/m3_step.rs", "tests/m3_export.rs", "tests/js/m3.test.mjs"
+IMP = (f"37/37 regular files of the test set (20 synthetic from OCCT, 17 external from FreeCAD/OCCT/CadQuery/pythonocc/trimesh, AP203 and AP214) "
+       f"match OCCT face/solid counts and volume/area: 35 within 1e-6, 2 within the file's own tolerance band ({TS}, {TJ3}); "
+       f"two very large files tracked as known issues (NOTES.md)")
+EXP = (f"Kernel primitives/sweeps and 9 imported models written, re-imported valid with volume/area within 1e-7 ({TX}); "
+       f"OCCT reads every exported file: 46/48 valid with volume/area matching (tools/occt_check_export.py), 2 = one known face")
+for cap, occt, ev in [("STEP AP203 import", "STEPControl_Reader", IMP), ("STEP AP203 export", "STEPControl_Writer", EXP),
+                      ("STEP AP214 import", "STEPControl_Reader", IMP), ("STEP AP214 export", "STEPControl_Writer", EXP)]:
+    R(1, cap, occt, "Done", ev, "step")
 R(1, "Tessellation (deflection and angle)", "BRepMesh_IncrementalMesh", "Done",
   f"Watertight (welded edge check) on all primitives and sweeps, every triangle centroid within the requested deflection of the exact surface: {TM}; {TJ}", "mesh")
 for cap in ["Volume", "Area", "Center of mass", "Inertia"]:
@@ -86,8 +93,10 @@ for cap, occt in [("Curve interpolation", "GeomAPI_Interpolate"), ("Curve approx
 R(3, "Offset surfaces", "Geom_OffsetSurface", "Done", f"Evaluation incl. derivatives (Weingarten) checked by finite differences, offset sphere radius exact to 1e-12 ({TE})", "geom")
 R(3, "glTF export", "RWGltf_CafWriter", "Planned M8", "-", "0")
 R(3, "OBJ export", "RWObj_CafWriter", "Planned M8", "-", "0")
-for cap in ["names", "colors", "assemblies"]:
+for cap in ["names", "colors"]:
     R(3, "STEP " + cap, "STEPCAFControl / XCAF", "Planned M8", "-", "0")
+R(3, "STEP assemblies", "STEPCAFControl / XCAF", "Partial",
+  f"Import resolves NAUO/CDSR/MAPPED_ITEM placements into a placed compound (as1 AP203/AP214, box_sides vs OCCT: {TS}); assembly structure export and names in M8", "step")
 R(3, "Undo/redo of kernel state", "OCAF undo", "Partial", f"mark/rollback (undo) restores the exact state hash ({T1}); redo needs op replay (M7)", "topo")
 R(3, "Multiple tolerance levels beyond a global value", "per-entity tolerances + fuzzy", "Partial", "Global + per-entity + per-op fuzzy model with ordering check; used by operations from M4", "core_types")
 

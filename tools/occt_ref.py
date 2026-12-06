@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Model test set and OCCT reference values.
+"""Model test set and OCCT reference values (volume, centre and inertia from OCCT's
+adaptive Gauss-Kronrod integration with eps 1e-10; area with eps 1e-10).
 
 1. Builds the hand-made tricky cases with OCCT (cadquery-ocp, OCCT 7.8+) and writes them
    as STEP to tests/models/synthetic/.
@@ -159,18 +160,29 @@ def count(s, t):
     return m.Extent()
 
 
-def props(s):
+def props(s, eps=1e-10, gk_moments=True):
     out = {k: count(s, t) for k, t in [("solids", TopAbs_SOLID), ("shells", TopAbs_SHELL), ("faces", TopAbs_FACE), ("edges", TopAbs_EDGE), ("vertices", TopAbs_VERTEX)]}
     out["valid"] = bool(BRepCheck_Analyzer(s).IsValid())
+    # high-precision adaptive integration (OCCT's default rule is off by up to 4e-4
+    # relative on B-spline-heavy models; the default value is kept for information)
+    g0 = GProp_GProps()
+    BRepGProp.VolumeProperties_s(s, g0)
+    out["volume_occt_default"] = g0.Mass()
     g = GProp_GProps()
-    BRepGProp.VolumeProperties_s(s, g)
+    # moments by GK where it is affordable (synthetic models); on large external files
+    # GK with centre/inertia flags runs for minutes, so their centre and inertia come
+    # from the default rule (recorded in "moments")
+    BRepGProp.VolumePropertiesGK_s(s, g, eps, False, False, gk_moments, gk_moments)
     out["volume"] = g.Mass()
+    if not gk_moments:
+        g = g0
+    out["moments"] = "gk" if gk_moments else "occt_default"
     c = g.CentreOfMass()
     out["center"] = [c.X(), c.Y(), c.Z()]
     mat = g.MatrixOfInertia()
     out["inertia"] = [[mat.Value(i, j) for j in (1, 2, 3)] for i in (1, 2, 3)]
     a = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(s, a)
+    BRepGProp.SurfaceProperties_s(s, a, eps)
     out["area"] = a.Mass()
     b = Bnd_Box()
     BRepBndLib.AddOptimal_s(s, b, False, False)
@@ -204,7 +216,10 @@ def main():
             t = time.time()
             try:
                 s = read_step(path)
-                p = props(s)
+                # adaptive integration to 1e-10 is very slow on the largest files
+                eps = 1e-10 if os.path.getsize(path) < 3_000_000 else 1e-6
+                p = props(s, eps, kind == "synthetic")
+                p["integration_eps"] = eps
                 p["status"] = "ok"
             except Exception as e:  # noqa
                 p = {"status": f"occt error: {e}"}

@@ -165,6 +165,22 @@ export class Kernel {
     return m;
   }
 
+  // ---- STEP (AP203 / AP214)
+  /** Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. */
+  importStep(data) {
+    const b = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
+    const p = this.x.nk_blob(b.length);
+    new Uint8Array(this.x.memory.buffer, p, b.length).set(b);
+    return this._h(this.x.nk_step_read());
+  }
+  /** Export a shape as STEP text; schema 'AP214' (default) or 'AP203'. */
+  exportStep(s, { schema = 'AP214' } = {}) {
+    const n = this._h(this.x.nk_step_write(s, schema === 'AP203' ? 1 : 0));
+    const b = new Uint8Array(this.x.memory.buffer, this.x.nk_blob_ptr(), n).slice();
+    this.x.nk_blob(0);
+    return new TextDecoder().decode(b);
+  }
+
   tag(s) { const t = this.x.nk_tag(s) >>> 0; if (t === NONE) throw new NanoError(2, s, 0); return t; }
   modified(op, tag) { return this._out(this.x.nk_hist(op, 0, tag)); }
   generated(op, tag) { return this._out(this.x.nk_hist(op, 1, tag)); }

@@ -6,26 +6,28 @@
   "edges": 12,
   "vertices": 8,
   "valid": true,
-  "volume": 6000.0,
+  "volume_occt_default": 6000.0,
+  "volume": 5999.999999999999,
+  "moments": "gk",
   "center": [
    5.0,
    10.0,
-   15.0
+   14.999999999999998
   ],
   "inertia": [
    [
-    650000.0,
+    649999.9999999998,
     0.0,
-    0.0
+    -5.820766091346741e-11
    ],
    [
     0.0,
     500000.0,
-    0.0
+    -1.1641532182693481e-10
    ],
    [
-    0.0,
-    0.0,
+    -5.820766091346741e-11,
+    -1.1641532182693481e-10,
     250000.0
    ]
   ],
@@ -38,11 +40,14 @@
    20.0,
    30.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
   "occt_seconds": 0.005,
   "kind": "synthetic",
   "bytes": 15416,
-  "why": "primitive"
+  "why": "primitive",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/box_hole.step": {
   "solids": 1,
@@ -51,17 +56,19 @@
   "edges": 15,
   "vertices": 10,
   "valid": true,
+  "volume_occt_default": 15214.60183660252,
   "volume": 15214.60183660252,
+  "moments": "gk",
   "center": [
    19.999999999999996,
    20.000000000000004,
-   4.999999999999999
+   5.0
   ],
   "inertia": [
    [
     2255212.943450451,
     1.862645149230957e-09,
-    -2.3283064365386963e-10
+    2.3283064365386963e-10
    ],
    [
     1.862645149230957e-09,
@@ -69,12 +76,12 @@
     0.0
    ],
    [
-    -2.3283064365386963e-10,
+    2.3283064365386963e-10,
     0.0,
-    4256849.189624192
+    4256849.189624194
    ]
   ],
-  "area": 4957.079632679509,
+  "area": 4957.07963267949,
   "bbox": [
    0.0,
    0.0,
@@ -83,11 +90,14 @@
    40.0,
    10.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.006,
+  "occt_seconds": 0.164,
   "kind": "synthetic",
   "bytes": 19030,
-  "why": "boolean cut, inner loops, genus 1"
+  "why": "boolean cut, inner loops, genus 1",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/chamfer_box.step": {
   "solids": 1,
@@ -96,30 +106,32 @@
   "edges": 48,
   "vertices": 24,
   "valid": true,
+  "volume_occt_default": 7562.666666666664,
   "volume": 7562.666666666664,
+  "moments": "gk",
   "center": [
    10.000000000000002,
    10.000000000000002,
-   10.000000000000004
+   10.000000000000002
   ],
   "inertia": [
    [
     474291.1999999995,
-    0.0,
-    3.4924596548080444e-10
+    2.3283064365386963e-10,
+    2.3283064365386963e-10
    ],
    [
-    0.0,
+    2.3283064365386963e-10,
     474291.19999999925,
-    1.1641532182693481e-10
+    0.0
    ],
    [
-    3.4924596548080444e-10,
-    1.1641532182693481e-10,
-    474291.19999999925
+    2.3283064365386963e-10,
+    0.0,
+    474291.1999999995
    ]
   ],
-  "area": 2106.7708208723698,
+  "area": 2106.7708208723693,
   "bbox": [
    -2.220446049250313e-16,
    -2.220446049250313e-16,
@@ -128,11 +140,14 @@
    20.0,
    20.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.016,
+  "occt_seconds": 8.639,
   "kind": "synthetic",
   "bytes": 60923,
-  "why": "all edges chamfered 2"
+  "why": "all edges chamfered 2",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/coincident_boxes.step": {
   "solids": 1,
@@ -141,7 +156,9 @@
   "edges": 20,
   "vertices": 12,
   "valid": true,
+  "volume_occt_default": 1999.9999999999993,
   "volume": 1999.9999999999993,
+  "moments": "gk",
   "center": [
    10.0,
    5.000000000000001,
@@ -149,7 +166,7 @@
   ],
   "inertia": [
    [
-    33333.3333333333,
+    33333.33333333327,
     1.4551915228366852e-11,
     1.4551915228366852e-11
    ],
@@ -164,7 +181,7 @@
     83333.33333333331
    ]
   ],
-  "area": 999.9999999999999,
+  "area": 1000.0,
   "bbox": [
    0.0,
    0.0,
@@ -173,11 +190,14 @@
    10.0,
    10.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
   "occt_seconds": 0.008,
   "kind": "synthetic",
   "bytes": 24569,
-  "why": "fuse with a fully shared face"
+  "why": "fuse with a fully shared face",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/cone.step": {
   "solids": 1,
@@ -186,30 +206,32 @@
   "edges": 3,
   "vertices": 2,
   "valid": true,
-  "volume": 544.54272662261,
+  "volume_occt_default": 544.54272662261,
+  "volume": 544.5427266226086,
+  "moments": "gk",
   "center": [
-   -1.5136178176390198e-13,
-   -5.739243059365975e-17,
-   3.461538461539905
+   -1.5214468753164668e-13,
+   -2.0087015270440946e-16,
+   3.461538461539904
   ],
   "inertia": [
    [
-    6569.311899636363,
-    1.8873088660568758e-13,
-    3.905580132804481e-10
+    6569.311899636265,
+    6.726390134897828e-13,
+    3.9203812845616935e-10
    ],
    [
-    1.8873088660568758e-13,
-    6569.311899636121,
-    -1.6864010757041466e-13
+    6.726390134897828e-13,
+    6569.311899636132,
+    -1.986382244605314e-13
    ],
    [
-    3.905580132804481e-10,
-    -1.6864010757041466e-13,
-    6082.123377355778
+    3.9203812845616935e-10,
+    -1.986382244605314e-13,
+    6082.123377355709
    ]
   ],
-  "area": 396.3516132871579,
+  "area": 396.35161328714014,
   "bbox": [
    -6.0,
    -6.0,
@@ -218,11 +240,14 @@
    6.0,
    10.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.003,
+  "occt_seconds": 7.249,
   "kind": "synthetic",
   "bytes": 5720,
-  "why": "primitive, truncated cone"
+  "why": "primitive, truncated cone",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/cylinder.step": {
   "solids": 1,
@@ -231,30 +256,32 @@
   "edges": 3,
   "vertices": 2,
   "valid": true,
-  "volume": 942.4777960769379,
+  "volume_occt_default": 942.4777960769379,
+  "volume": 942.4777960769358,
+  "moments": "gk",
   "center": [
-   -9.650038500203382e-16,
-   -1.0970532666712953e-16,
+   -1.4776621453436462e-15,
+   -3.7430857154900567e-16,
    6.0
   ],
   "inertia": [
    [
-    17200.219778404215,
-    -8.990853020742097e-13,
-    -1.0800249583553523e-12
-   ],
-   [
-    -8.990853020742097e-13,
     17200.219778404076,
-    -6.801343571117265e-14
+    9.695369507234215e-14,
+    -2.8421709430404007e-13
    ],
    [
-    -1.0800249583553523e-12,
-    -6.801343571117265e-14,
-    11780.97245096178
+    9.695369507234215e-14,
+    17200.219778404055,
+    4.0389678347315804e-28
+   ],
+   [
+    -2.8421709430404007e-13,
+    4.0389678347315804e-28,
+    11780.972450961688
    ]
   ],
-  "area": 534.0707511102897,
+  "area": 534.0707511102646,
   "bbox": [
    -5.0,
    -5.0,
@@ -263,11 +290,14 @@
    5.0,
    12.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.003,
+  "occt_seconds": 0.017,
   "kind": "synthetic",
   "bytes": 5653,
-  "why": "primitive, seam edge"
+  "why": "primitive, seam edge",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/fillet_box.step": {
   "solids": 1,
@@ -276,30 +306,32 @@
   "edges": 56,
   "vertices": 24,
   "valid": true,
-  "volume": 7572.61935858619,
+  "volume_occt_default": 7572.61935858619,
+  "volume": 7572.619358586186,
+  "moments": "gk",
   "center": [
-   10.000000000000005,
-   10.00000000000001,
-   9.999999999999993
+   9.999999999999996,
+   10.000000000000004,
+   9.999999999999986
   ],
   "inertia": [
    [
-    475520.72229667567,
-    5.820766091346741e-10,
-    4.656612873077393e-10
+    475520.7222966773,
+    -2.3283064365386963e-10,
+    -4.656612873077393e-10
    ],
    [
-    5.820766091346741e-10,
-    475520.7222966724,
-    1.1641532182693481e-10
+    -2.3283064365386963e-10,
+    475520.7222966729,
+    -5.820766091346741e-10
    ],
    [
-    4.656612873077393e-10,
-    1.1641532182693481e-10,
-    475520.72229666775
+    -4.656612873077393e-10,
+    -5.820766091346741e-10,
+    475520.7222966687
    ]
   ],
-  "area": 2080.778684233873,
+  "area": 2080.7786842338737,
   "bbox": [
    -4.440892098501e-16,
    -4.440892098501e-16,
@@ -308,11 +340,14 @@
    20.0,
    20.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.028,
+  "occt_seconds": 0.071,
   "kind": "synthetic",
   "bytes": 63565,
-  "why": "all edges filleted r=3, vertex blends"
+  "why": "all edges filleted r=3, vertex blends",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/loft_square_circle.step": {
   "solids": 1,
@@ -321,27 +356,29 @@
   "edges": 15,
   "vertices": 10,
   "valid": true,
-  "volume": 1111.4539387567334,
+  "volume_occt_default": 1111.4539387567334,
+  "volume": 1111.4539387567313,
+  "moments": "gk",
   "center": [
-   2.997818116419135e-10,
-   -1.7059395953665994e-15,
-   6.660988889065174
+   2.9978295597318384e-10,
+   -1.6728542419915093e-15,
+   6.6609888890651705
   ],
   "inertia": [
    [
-    27138.314431503888,
-    -7.111069715270609e-12,
-    -1.0631018989379026e-06
+    27138.31443150361,
+    -5.449181782566556e-12,
+    -1.0631045114826715e-06
    ],
    [
-    -7.111069715270609e-12,
-    27138.31443308392,
-    1.0667016355469992e-11
+    -5.449181782566556e-12,
+    27138.314433084168,
+    1.1221985800762984e-11
    ],
    [
-    -1.0631018989379026e-06,
-    1.0667016355469992e-11,
-    13928.841446646285
+    -1.0631045114826715e-06,
+    1.1221985800762984e-11,
+    13928.841446646251
    ]
   ],
   "area": 633.682947950032,
@@ -353,11 +390,14 @@
    5.0000001,
    15.0000001
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.01,
+  "occt_seconds": 8.609,
   "kind": "synthetic",
   "bytes": 25381,
-  "why": "loft between incompatible sections"
+  "why": "loft between incompatible sections",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/partial_coincident.step": {
   "solids": 1,
@@ -366,30 +406,32 @@
   "edges": 32,
   "vertices": 20,
   "valid": true,
-  "volume": 1749.9999999999998,
+  "volume_occt_default": 1749.9999999999998,
+  "volume": 1749.9999999999995,
+  "moments": "gk",
   "center": [
-   7.500000000000001,
-   7.500000000000001,
-   5.000000000000001
+   7.500000000000002,
+   7.500000000000002,
+   5.0
   ],
   "inertia": [
    [
-    43229.16666666666,
-    -12499.999999999985,
+    43229.16666666663,
+    -12499.999999999942,
     1.4551915228366852e-11
    ],
    [
-    -12499.999999999985,
+    -12499.999999999942,
     43229.16666666663,
     1.4551915228366852e-11
    ],
    [
     1.4551915228366852e-11,
     1.4551915228366852e-11,
-    57291.66666666663
+    57291.66666666657
    ]
   ],
-  "area": 949.9999999999999,
+  "area": 950.0,
   "bbox": [
    0.0,
    0.0,
@@ -398,11 +440,14 @@
    15.0,
    10.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.011,
+  "occt_seconds": 0.013,
   "kind": "synthetic",
   "bytes": 38142,
-  "why": "coplanar top/bottom faces partly overlapping"
+  "why": "coplanar top/bottom faces partly overlapping",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/revolve_spline.step": {
   "solids": 1,
@@ -411,30 +456,32 @@
   "edges": 3,
   "vertices": 2,
   "valid": true,
-  "volume": 905.2332189982926,
+  "volume_occt_default": 905.2332189982926,
+  "volume": 905.2332189982924,
+  "moments": "gk",
   "center": [
-   -2.405018835674272e-14,
-   9.521739640577032e-17,
-   5.423142067556151
+   1.2558845094904818e-16,
+   -1.0095981800897074e-16,
+   5.423142067556052
   ],
   "inertia": [
    [
-    18846.944146159436,
-    8.662775390427523e-13,
-    -3.886420592990593e-10
+    18846.944146159054,
+    1.2311339678919163e-12,
+    -1.6571968822568065e-12
    ],
    [
-    8.662775390427523e-13,
-    18846.94414615919,
-    3.8399478372844536e-13
+    1.2311339678919163e-12,
+    18846.944146159054,
+    2.7237450188885224e-13
    ],
    [
-    -3.886420592990593e-10,
-    3.8399478372844536e-13,
-    11888.078532366442
+    -1.6571968822568065e-12,
+    2.7237450188885224e-13,
+    11888.078532366499
    ]
   ],
-  "area": 586.6798792250199,
+  "area": 586.6798807568731,
   "bbox": [
    -6.137499673495089,
    -6.137499673495089,
@@ -443,11 +490,14 @@
    6.137499673495089,
    14.0000001
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.004,
+  "occt_seconds": 8.95,
   "kind": "synthetic",
   "bytes": 6108,
-  "why": "revolved B-spline profile, axis on boundary"
+  "why": "revolved B-spline profile, axis on boundary",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/small_fillet.step": {
   "solids": 1,
@@ -456,30 +506,32 @@
   "edges": 56,
   "vertices": 24,
   "valid": true,
-  "volume": 7999.871406302325,
+  "volume_occt_default": 7999.871406302325,
+  "volume": 7999.871406302323,
+  "moments": "gk",
   "center": [
-   9.999999999999996,
-   10.000000000000005,
-   10.000000000000004
+   9.999999999999998,
+   10.000000000000002,
+   10.0
   ],
   "inertia": [
    [
-    533313.375560282,
+    533313.3755602825,
     0.0,
     0.0
    ],
    [
     0.0,
-    533313.3755602839,
-    5.820766091346741e-10
+    533313.3755602832,
+    1.1641532182693481e-10
    ],
    [
     0.0,
-    5.820766091346741e-10,
-    533313.3755602825
+    1.1641532182693481e-10,
+    533313.375560283
    ]
   ],
-  "area": 2394.846724068467,
+  "area": 2394.846724068468,
   "bbox": [
    -6.938893903907e-18,
    -6.938893903907e-18,
@@ -488,11 +540,14 @@
    20.0,
    20.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.028,
+  "occt_seconds": 0.845,
   "kind": "synthetic",
   "bytes": 64509,
-  "why": "all edges filleted r=0.05 (small radii)"
+  "why": "all edges filleted r=0.05 (small radii)",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/sphere.step": {
   "solids": 1,
@@ -501,30 +556,32 @@
   "edges": 3,
   "vertices": 2,
   "valid": true,
-  "volume": 1436.755040241732,
+  "volume_occt_default": 1436.755040241732,
+  "volume": 1436.75504024173,
+  "moments": "gk",
   "center": [
-   -1.5833488701458892e-16,
-   6.7034744271355474e-18,
-   -2.4858637985776096e-16
+   1.6669837551319704e-17,
+   3.414982273684044e-34,
+   0.0
   ],
   "inertia": [
    [
-    28160.398788737955,
-    1.1204520499962905e-12,
-    3.4842141505581335e-28
+    28160.398788737897,
+    4.750647115671334e-13,
+    0.0
    ],
    [
-    1.1204520499962905e-12,
-    28160.398788737948,
-    -2.3941977376371234e-30
+    4.750647115671334e-13,
+    28160.398788737904,
+    0.0
    ],
    [
-    3.4842141505581335e-28,
-    -2.3941977376371234e-30,
-    28160.398788737955
+    0.0,
+    0.0,
+    28160.398788737883
    ]
   ],
-  "area": 615.7521601035995,
+  "area": 615.7521601035993,
   "bbox": [
    -7.0,
    -7.0,
@@ -533,11 +590,14 @@
    7.0,
    7.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.002,
+  "occt_seconds": 4.882,
   "kind": "synthetic",
   "bytes": 2120,
-  "why": "primitive, degenerate pole edges"
+  "why": "primitive, degenerate pole edges",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/sphere_lens.step": {
   "solids": 1,
@@ -546,30 +606,32 @@
   "edges": 3,
   "vertices": 2,
   "valid": true,
-  "volume": 871.2683643530604,
+  "volume_occt_default": 871.2683643530604,
+  "volume": 871.2683626197858,
+  "moments": "gk",
   "center": [
-   5.99999999869403,
-   2.5255621888247345e-09,
-   8.898732281740497e-10
+   5.999999999994333,
+   -1.748259650737891e-11,
+   -8.333236022060149e-13
   ],
   "inertia": [
    [
-    19409.178317506558,
-    -3.315319440545843e-06,
-    4.627647871303011e-08
+    19409.17829379886,
+    -1.3491776610135098e-08,
+    -9.61240594588702e-14
    ],
    [
-    -3.315319440545843e-06,
-    12170.948821900376,
-    -2.909959655068272e-06
+    -1.3491776610135098e-08,
+    12170.948823346309,
+    3.603163823731485e-08
    ],
    [
-    4.627647871303011e-08,
-    -2.909959655068272e-06,
-    12170.948858653363
+    -9.61240594588702e-14,
+    3.603163823731485e-08,
+    12170.948819558118
    ]
   ],
-  "area": 502.65482569575886,
+  "area": 502.65482458632107,
   "bbox": [
    2.0,
    -8.0,
@@ -578,11 +640,14 @@
    8.0,
    8.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.012,
+  "occt_seconds": 0.098,
   "kind": "synthetic",
   "bytes": 19637,
-  "why": "common of two spheres (lens, sharp edge)"
+  "why": "common of two spheres (lens, sharp edge)",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/sphere_minus_box.step": {
   "solids": 1,
@@ -591,30 +656,32 @@
   "edges": 9,
   "vertices": 5,
   "valid": true,
-  "volume": 3665.1914291890507,
+  "volume_occt_default": 3665.1914291890507,
+  "volume": 3665.1914291890516,
+  "moments": "gk",
   "center": [
-   -0.5357142857140297,
-   -0.5357142857141863,
-   -0.5357142857139379
+   -0.535714285714035,
+   -0.5357142857141867,
+   -0.5357142857139527
   ],
   "inertia": [
    [
-    144503.91208702372,
-    7718.539206930582,
-    7718.539206927846
+    144503.91208702387,
+    7718.539206930603,
+    7718.539206927753
    ],
    [
-    7718.539206930582,
-    144503.91208702917,
-    7718.5392069302825
+    7718.539206930603,
+    144503.91208702914,
+    7718.539206930301
    ],
    [
-    7718.539206927846,
-    7718.5392069302825,
-    144503.9120870517
+    7718.539206927753,
+    7718.539206930301,
+    144503.91208705163
    ]
   ],
-  "area": 1335.1768777759626,
+  "area": 1335.1768777759228,
   "bbox": [
    -10.0,
    -10.0,
@@ -623,11 +690,14 @@
    10.0,
    10.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.014,
+  "occt_seconds": 0.046,
   "kind": "synthetic",
   "bytes": 10873,
-  "why": "cut through sphere poles' region"
+  "why": "cut through sphere poles' region",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/star_extrude.step": {
   "solids": 1,
@@ -636,30 +706,32 @@
   "edges": 72,
   "vertices": 48,
   "valid": true,
-  "volume": 621.1657082462058,
+  "volume_occt_default": 621.1657082462058,
+  "volume": 621.1657082462056,
+  "moments": "gk",
   "center": [
-   -2.370010673073485e-16,
-   6.726388395774943e-16,
+   1.3476187140030855e-16,
+   4.4386164652662845e-16,
    2.5
   ],
   "inertia": [
    [
-    9298.697071892608,
-    -2.1015722495576483e-10,
-    -1.77635683940025e-13
+    9298.697071892604,
+    -2.1049118004157208e-10,
+    -8.526512829121205e-14
    ],
    [
-    -2.1015722495576483e-10,
-    9298.697071892982,
-    6.097344851241362e-13
+    -2.1049118004157208e-10,
+    9298.697071892973,
+    7.633893517322576e-13
    ],
    [
-    -1.77635683940025e-13,
-    6.097344851241362e-13,
-    16009.203692759736
+    -8.526512829121205e-14,
+    7.633893517322576e-13,
+    16009.203692759718
    ]
   ],
-  "area": 995.2282588402204,
+  "area": 995.2282588402205,
   "bbox": [
    -10.0,
    -10.0,
@@ -668,11 +740,14 @@
    10.0,
    5.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.032,
+  "occt_seconds": 0.026,
   "kind": "synthetic",
   "bytes": 91133,
-  "why": "24-edge polygon extruded"
+  "why": "24-edge polygon extruded",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/sweep_pipe.step": {
   "solids": 1,
@@ -681,30 +756,32 @@
   "edges": 3,
   "vertices": 2,
   "valid": true,
-  "volume": 355.0243905891748,
+  "volume_occt_default": 355.0243905891748,
+  "volume": 355.02439555985865,
+  "moments": "gk",
   "center": [
-   15.000000011204692,
-   -6.2263462043213645e-09,
-   15.000000007791781
+   15.00000000000025,
+   -2.4631372875239844e-13,
+   14.999999999997533
   ],
   "inertia": [
    [
-    34596.18506846108,
-    10445.223837517262,
-    -27946.23211587312
+    34596.18541687788,
+    10445.224003447482,
+    -27946.232317110596
    ],
    [
-    10445.223837517262,
-    56291.86668295748,
-    10445.223831463398
+    10445.224003447482,
+    56291.86707922336,
+    10445.22400344667
    ],
    [
-    -27946.23211587312,
-    10445.223831463398,
-    34596.18507826366
+    -27946.232317110596,
+    10445.22400344667,
+    34596.185416880486
    ]
   ],
-  "area": 487.5029776505879,
+  "area": 487.5029781133087,
   "bbox": [
    -1.3429649887018213,
    -7.571224197348903,
@@ -713,11 +790,14 @@
    7.571224197348552,
    31.34296498870186
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.065,
+  "occt_seconds": 0.389,
   "kind": "synthetic",
   "bytes": 37905,
-  "why": "circle swept along a B-spline"
+  "why": "circle swept along a B-spline",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/tangent_cylinders.step": {
   "solids": 2,
@@ -726,30 +806,32 @@
   "edges": 9,
   "vertices": 6,
   "valid": true,
-  "volume": 1570.7963267949197,
+  "volume_occt_default": 1570.7963267949197,
+  "volume": 1570.7963267949272,
+  "moments": "gk",
   "center": [
-   5.000000000000231,
-   9.145292783698657e-17,
-   5.0
+   5.000000000000235,
+   -3.8367697808467575e-16,
+   4.999999999999999
   ],
   "inertia": [
    [
-    22907.44643242578,
-    -2.3539487968749878e-12,
-    -7.275957614183426e-12
+    22907.446432425713,
+    -1.971989939947799e-12,
+    -2.1827872842550278e-11
    ],
    [
-    -2.3539487968749878e-12,
-    62177.35460230135,
-    -6.890967633257144e-13
+    -1.971989939947799e-12,
+    62177.35460230129,
+    -1.1368683772161522e-13
    ],
    [
-    -7.275957614183426e-12,
-    -6.890967633257144e-13,
-    58904.86225481195
+    -2.1827872842550278e-11,
+    -1.1368683772161522e-13,
+    58904.862254811764
    ]
   ],
-  "area": 942.4777960769791,
+  "area": 942.4777960769479,
   "bbox": [
    -5.0,
    -5.0,
@@ -758,11 +840,14 @@
    5.0,
    10.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.009,
+  "occt_seconds": 0.031,
   "kind": "synthetic",
   "bytes": 16569,
-  "why": "fuse of cylinders tangent along a line"
+  "why": "fuse of cylinders tangent along a line",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/thin_wall.step": {
   "solids": 1,
@@ -771,27 +856,29 @@
   "edges": 24,
   "vertices": 16,
   "valid": true,
-  "volume": 2484.0320000000247,
+  "volume_occt_default": 2484.0320000000247,
+  "volume": 2484.032000000043,
+  "moments": "gk",
   "center": [
-   24.999999999999815,
-   25.000000000000075,
-   20.067858707134228
+   25.000000000000313,
+   25.000000000000057,
+   20.067858707134206
   ],
   "inertia": [
    [
-    1583899.4743725061,
-    -1.932494342327118e-08,
-    -1.5599653124809265e-08
+    1583899.4743725406,
+    4.889443516731262e-09,
+    6.28642737865448e-09
    ],
    [
-    -1.932494342327118e-08,
-    1583899.4743725364,
-    -3.725290298461914e-09
+    4.889443516731262e-09,
+    1583899.474372501,
+    -1.30385160446167e-08
    ],
    [
-    -1.5599653124809265e-08,
-    -3.725290298461914e-09,
-    1848519.360853368
+    6.28642737865448e-09,
+    -1.30385160446167e-08,
+    1848519.3608533335
    ]
   ],
   "area": 24880.319999999996,
@@ -803,11 +890,14 @@
    50.0,
    50.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.012,
+  "occt_seconds": 0.928,
   "kind": "synthetic",
   "bytes": 30269,
-  "why": "shell with 0.2 walls on a 50 box (thin walls)"
+  "why": "shell with 0.2 walls on a 50 box (thin walls)",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/torus.step": {
   "solids": 1,
@@ -816,30 +906,32 @@
   "edges": 2,
   "vertices": 1,
   "valid": true,
-  "volume": 789.5683520871796,
+  "volume_occt_default": 789.5683520871796,
+  "volume": 789.568352087178,
+  "moments": "gk",
   "center": [
-   3.854694341498543e-13,
-   4.664568100837592e-16,
-   -1.0819215788329296e-16
+   4.121147867408581e-13,
+   3.5869370615248914e-16,
+   7.905495903137964e-17
   ],
   "inertia": [
    [
-    41452.33848457534,
-    -6.60077513893819e-12,
-    -2.0983016884018763e-12
+    41452.33848457527,
+    -7.30976198883661e-12,
+    -5.949490032573317e-13
    ],
    [
-    -6.60077513893819e-12,
-    41452.33848457836,
-    2.999605236196302e-14
+    -7.30976198883661e-12,
+    41452.338484578795,
+    1.0962684878296417e-16
    ],
    [
-    -2.0983016884018763e-12,
-    2.999605236196302e-14,
-    81325.54026497924
+    -5.949490032573317e-13,
+    1.0962684878296417e-16,
+    81325.54026497965
    ]
   ],
-  "area": 789.5683520872007,
+  "area": 789.5683520871486,
   "bbox": [
    -12.0000001,
    -12.0000001,
@@ -848,11 +940,14 @@
    12.0000001,
    2.0000001
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.012,
+  "occt_seconds": 6.935,
   "kind": "synthetic",
   "bytes": 4142,
-  "why": "primitive, genus 1, two seams"
+  "why": "primitive, genus 1, two seams",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "synthetic/torus_cylinder_tangent.step": {
   "solids": 2,
@@ -861,30 +956,32 @@
   "edges": 9,
   "vertices": 5,
   "valid": true,
-  "volume": 2800.187650384616,
+  "volume_occt_default": 2800.187650384616,
+  "volume": 2800.18765038463,
+  "moments": "gk",
   "center": [
-   -1.5427894029987696e-15,
-   -3.5958377023131327e-16,
-   1.8675871720511422e-14
+   7.876345899519995e-14,
+   -2.7941502803526975e-16,
+   9.337935860255664e-15
   ],
   "inertia": [
    [
-    90377.40807648086,
-    3.945380754173095e-13,
-    -4.970388545189054e-10
+    90377.40807648015,
+    1.476735202400865e-12,
+    -2.4920154828578027e-10
    ],
    [
-    3.945380754173095e-13,
-    90377.40807648018,
-    -2.42009493935242e-13
+    1.476735202400865e-12,
+    90377.40807648256,
+    -6.06960424259261e-13
    ],
    [
-    -4.970388545189054e-10,
-    -2.42009493935242e-13,
-    145665.35781049554
+    -2.4920154828578027e-10,
+    -6.06960424259261e-13,
+    145665.35781049743
    ]
   ],
-  "area": 1694.347036321009,
+  "area": 1694.3470363210088,
   "bbox": [
    -12.0000001,
    -12.0,
@@ -893,11 +990,14 @@
    12.0,
    5.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.039,
+  "occt_seconds": 25.278,
   "kind": "synthetic",
   "bytes": 16448,
-  "why": "cylinder tangent to torus inner equator"
+  "why": "cylinder tangent to torus inner equator",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "external/cadquery__red_cube_blue_cylinder.step": {
   "solids": 2,
@@ -906,7 +1006,9 @@
   "edges": 15,
   "vertices": 10,
   "valid": true,
-  "volume": 1785.3981633974481,
+  "volume_occt_default": 1785.3981633974481,
+  "volume": 1785.3981633974463,
+  "moments": "occt_default",
   "center": [
    1.59851269732664,
    4.999999999999999,
@@ -938,11 +1040,14 @@
    10.0000001,
    10.0000001
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.009,
+  "occt_seconds": 0.007,
   "kind": "external",
   "bytes": 18322,
-  "origin": "FILE_NAME( '/vol/tmp/translate-6918553435174245178/5ae91bfac1c8a40ec8a27d60.step', '2018-05-02T02:01:30', ( '' ), ( '' ), ' ', ' ', ' ' ); FILE_SCHEMA( ( 'AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }' ) ); ENDSEC; DATA; #1 = MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION( ' ', ( #12, #13, #1"
+  "origin": "FILE_NAME( '/vol/tmp/translate-6918553435174245178/5ae91bfac1c8a40ec8a27d60.step', '2018-05-02T02:01:30', ( '' ), ( '' ), ' ', ' ', ' ' ); FILE_SCHEMA( ( 'AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }' ) ); ENDSEC; DATA; #1 = MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION( ' ', ( #12, #13, #1",
+  "tol_avg": 7.599999999999993e-07,
+  "tol_max": 1e-05
  },
  "external/freecad__Schenkel.stp": {
   "solids": 1,
@@ -951,7 +1056,9 @@
   "edges": 1053,
   "vertices": 679,
   "valid": true,
-  "volume": 121134.11568016197,
+  "volume_occt_default": 121134.11568016197,
+  "volume": 121134.11596630108,
+  "moments": "occt_default",
   "center": [
    51.72778633376674,
    48.58429319687775,
@@ -974,7 +1081,7 @@
     412688142.9964477
    ]
   ],
-  "area": 42626.30186741192,
+  "area": 42626.3029722668,
   "bbox": [
    -10.0,
    -10.0,
@@ -983,11 +1090,14 @@
    145.0000001,
    15.00000000000086
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.536,
+  "occt_seconds": 0.602,
   "kind": "external",
   "bytes": 590055,
-  "origin": "FILE_NAME('C:\\\\temp\\\\Schenkel.stp','2004-12-07T12:35:22+00:00',('none'),('none'),'CATIA Version 5 Release 14 (IN-10)','CATIA V5 STEP AP203','none'); FILE_SCHEMA(('CONFIG_CONTROL_DESIGN')); ENDSEC; DATA; #5=PRODUCT('Schenkel','','',(#2)) ; #1=APPLICATION_CONTEXT('configuration controlled 3D design of"
+  "origin": "FILE_NAME('C:\\\\temp\\\\Schenkel.stp','2004-12-07T12:35:22+00:00',('none'),('none'),'CATIA Version 5 Release 14 (IN-10)','CATIA V5 STEP AP203','none'); FILE_SCHEMA(('CONFIG_CONTROL_DESIGN')); ENDSEC; DATA; #5=PRODUCT('Schenkel','','',(#2)) ; #1=APPLICATION_CONTEXT('configuration controlled 3D design of",
+  "tol_avg": 8.750580467672875e-06,
+  "tol_max": 0.0006901642263038102
  },
  "external/freecad__as1-ac-214.stp": {
   "solids": 18,
@@ -996,7 +1106,9 @@
   "edges": 354,
   "vertices": 236,
   "valid": true,
-  "volume": 765931.7461970292,
+  "volume_occt_default": 765931.7461970292,
+  "volume": 765931.7461970296,
+  "moments": "occt_default",
   "center": [
    89.99999999999997,
    74.99999999999999,
@@ -1028,11 +1140,14 @@
    150.0,
    79.99999999999997
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.118,
+  "occt_seconds": 0.119,
   "kind": "external",
   "bytes": 83424,
-  "origin": "FILE_NAME('as1-ac-214.stp','1999-09-09T14:22:00',(''),(''),'AutoCAD STEP 2000','AutoCAD 2000',', , '); FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 2 10303 214 0 1 1 1 }')); ENDSEC; DATA; #8=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.)); #9=DIMENSIONAL_EXPONENTS(0.0,0.0,0.0,0.0,0.0,0.0,0.0); #10=PLANE"
+  "origin": "FILE_NAME('as1-ac-214.stp','1999-09-09T14:22:00',(''),(''),'AutoCAD STEP 2000','AutoCAD 2000',', , '); FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 2 10303 214 0 1 1 1 }')); ENDSEC; DATA; #8=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.)); #9=DIMENSIONAL_EXPONENTS(0.0,0.0,0.0,0.0,0.0,0.0,0.0); #10=PLANE",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "external/freecad__geometry_out.stp": {
   "solids": 0,
@@ -1041,7 +1156,9 @@
   "edges": 0,
   "vertices": 0,
   "valid": true,
+  "volume_occt_default": 0.0,
   "volume": 0.0,
+  "moments": "occt_default",
   "center": [
    0.0,
    0.0,
@@ -1065,6 +1182,7 @@
    ]
   ],
   "area": 0.0,
+  "integration_eps": 1e-10,
   "status": "ok",
   "occt_seconds": 0.001,
   "kind": "external",
@@ -1078,7 +1196,9 @@
   "edges": 108,
   "vertices": 74,
   "valid": true,
-  "volume": 3.847001708163139,
+  "volume_occt_default": 3.847001708163139,
+  "volume": 3.8470129560392987,
+  "moments": "occt_default",
   "center": [
    5.258715993068886,
    3.2208506462070567,
@@ -1101,7 +1221,7 @@
     10.043490201347709
    ]
   ],
-  "area": 32.1514207743479,
+  "area": 32.15143565988753,
   "bbox": [
    3.1249999,
    2.4999999,
@@ -1110,11 +1230,14 @@
    4.0000001,
    2.0000001
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 1.242,
+  "occt_seconds": 3.398,
   "kind": "external",
   "bytes": 1793282,
-  "origin": "FILE_NAME('Euclid Shape Model','1998-09-10T11:31:03',('Author Name'),( 'MATRA-DATAVISION'),'OL-2.0B','EUCLID','Authorisation status'); FILE_SCHEMA(('AUTOMOTIVE_DESIGN_CC1 { 1 2 10303 214 -1 1 3 2}')); ENDSEC; DATA; #1 = PRODUCT_RELATED_PRODUCT_CATEGORY('Undefined Category','Undefined De scription',("
+  "origin": "FILE_NAME('Euclid Shape Model','1998-09-10T11:31:03',('Author Name'),( 'MATRA-DATAVISION'),'OL-2.0B','EUCLID','Authorisation status'); FILE_SCHEMA(('AUTOMOTIVE_DESIGN_CC1 { 1 2 10303 214 -1 1 3 2}')); ENDSEC; DATA; #1 = PRODUCT_RELATED_PRODUCT_CATEGORY('Undefined Category','Undefined De scription',(",
+  "tol_avg": 2.7164066340047587e-05,
+  "tol_max": 0.0004131601195472809
  },
  "external/occt__screw.step": {
   "solids": 1,
@@ -1123,7 +1246,9 @@
   "edges": 22,
   "vertices": 14,
   "valid": true,
-  "volume": 3788.270593373757,
+  "volume_occt_default": 3788.270593373757,
+  "volume": 3788.2740173788275,
+  "moments": "occt_default",
   "center": [
    -17.898114046171752,
    -0.8262981684815364,
@@ -1146,7 +1271,7 @@
     70301.77556546801
    ]
   ],
-  "area": 1929.3326727317942,
+  "area": 1929.3313778541149,
   "bbox": [
    -27.819681208402184,
    -10.826297172242999,
@@ -1155,11 +1280,14 @@
    9.173703027757,
    7.73145013872336
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.051,
+  "occt_seconds": 0.11,
   "kind": "external",
   "bytes": 88552,
-  "origin": "FILE_NAME('Euclid Shape Model','1998-09-10T11:25:01',('Author Name'),( 'MATRA-DATAVISION'),'OL-2.0B','EUCLID','Authorisation status'); FILE_SCHEMA(('AUTOMOTIVE_DESIGN_CC1 { 1 2 10303 214 -1 1 3 2}')); ENDSEC; DATA; #1 = PRODUCT_RELATED_PRODUCT_CATEGORY('Undefined Category','Undefined De scription',("
+  "origin": "FILE_NAME('Euclid Shape Model','1998-09-10T11:25:01',('Author Name'),( 'MATRA-DATAVISION'),'OL-2.0B','EUCLID','Authorisation status'); FILE_SCHEMA(('AUTOMOTIVE_DESIGN_CC1 { 1 2 10303 214 -1 1 3 2}')); ENDSEC; DATA; #1 = PRODUCT_RELATED_PRODUCT_CATEGORY('Undefined Category','Undefined De scription',(",
+  "tol_avg": 3.8218131441189664e-05,
+  "tol_max": 0.00030026960457516763
  },
  "external/pythonocc__11752.stp": {
   "solids": 1,
@@ -1168,7 +1296,9 @@
   "edges": 2161,
   "vertices": 1353,
   "valid": true,
-  "volume": 4608825.745891865,
+  "volume_occt_default": 4608825.745891865,
+  "volume": 4608718.711787665,
+  "moments": "occt_default",
   "center": [
    0.004273011630319418,
    0.0001900582706310277,
@@ -1191,7 +1321,7 @@
     689572672742.3915
    ]
   ],
-  "area": 2449488.395778964,
+  "area": 2449497.078201162,
   "bbox": [
    -640.0800001,
    -72.13600000000001,
@@ -1200,11 +1330,14 @@
    72.13599999999994,
    66.6750001
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 2.232,
+  "occt_seconds": 6.985,
   "kind": "external",
   "bytes": 1579363,
-  "origin": "FILE_NAME('C:\\\\Users\\\\mrister\\\\Desktop\\\\11752.stp','2017-06-13T10:42:40',('mrister'),(''),'Autodesk Inventor 2013','Autodesk Inventor 2013',''); FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }')); ENDSEC; DATA; #5=APPLICATION_CONTEXT('automotive design'); #6=APPLICATION_PROTOCOL_DEFINITION"
+  "origin": "FILE_NAME('C:\\\\Users\\\\mrister\\\\Desktop\\\\11752.stp','2017-06-13T10:42:40',('mrister'),(''),'Autodesk Inventor 2013','Autodesk Inventor 2013',''); FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }')); ENDSEC; DATA; #5=APPLICATION_CONTEXT('automotive design'); #6=APPLICATION_PROTOCOL_DEFINITION",
+  "tol_avg": 0.00015117352793266226,
+  "tol_max": 0.008975475833110109
  },
  "external/pythonocc__KR600_R2830-4.stp": {
   "solids": 61,
@@ -1213,7 +1346,9 @@
   "edges": 10176,
   "vertices": 6498,
   "valid": true,
-  "volume": 1067268813.2612938,
+  "volume_occt_default": 1067268813.2612938,
+  "volume": 1065684938.4801264,
+  "moments": "occt_default",
   "center": [
    242.63741087827145,
    -52.090108454342776,
@@ -1236,7 +1371,7 @@
     254100588856819.03
    ]
   ],
-  "area": 23647992.9608133,
+  "area": 23646416.954830468,
   "bbox": [
    -2825.0,
    -2825.0,
@@ -1245,11 +1380,14 @@
    2825.0,
    3371.47454912433
   ],
+  "integration_eps": 1e-06,
   "status": "ok",
-  "occt_seconds": 12.761,
+  "occt_seconds": 139.018,
   "kind": "external",
   "bytes": 12587505,
-  "origin": "FILE_NAME( /* name */ 'KR600_R2830-4.stp', /* time_stamp */ '2014-02-06T13:57:13+01:00', /* author */ (''), /* organization */ (''), /* preprocessor_version */ 'ST-DEVELOPER v11', /* originating_system */ 'SIEMENS PLM Software NX 7.5', /* authorisation */ ''); FILE_SCHEMA (('AUTOMOTIVE_DESIGN { 1 0 "
+  "origin": "FILE_NAME( /* name */ 'KR600_R2830-4.stp', /* time_stamp */ '2014-02-06T13:57:13+01:00', /* author */ (''), /* organization */ (''), /* preprocessor_version */ 'ST-DEVELOPER v11', /* originating_system */ 'SIEMENS PLM Software NX 7.5', /* authorisation */ ''); FILE_SCHEMA (('AUTOMOTIVE_DESIGN { 1 0 ",
+  "tol_avg": 0.0027564737311246926,
+  "tol_max": 0.1001971375907875
  },
  "external/pythonocc__RC_Buggy_2_front_suspension.stp": {
   "solids": 211,
@@ -1258,7 +1396,9 @@
   "edges": 26768,
   "vertices": 16558,
   "valid": false,
-  "volume": 291326.50698224275,
+  "volume_occt_default": 291326.50698224275,
+  "volume": 291336.78718734055,
+  "moments": "occt_default",
   "center": [
    -0.10859901160419072,
    5.934304688436574,
@@ -1281,7 +1421,7 @@
     2768631273.4646897
    ]
   ],
-  "area": 249926.33215321385,
+  "area": 249926.63411213303,
   "bbox": [
    -149.03468667974175,
    -36.645023170560165,
@@ -1290,11 +1430,14 @@
    66.20000000000036,
    37.734760864234175
   ],
+  "integration_eps": 1e-06,
   "status": "ok",
-  "occt_seconds": 37.899,
+  "occt_seconds": 47.139,
   "kind": "external",
   "bytes": 15257496,
-  "origin": "FILE_NAME( /* name */ 'D:\\\\1. 3D\\\\1. Saj\\X\\E1t\\\\1. RC nitro buggy\\\\XRAY XB8 17\\\\3. Grabcad\\\\ STP\\\\RC Buggy_ 2 front suspension.stp', /* time_stamp */ '2017-12-16T18:26:57+01:00', /* author */ ('Nagy Imre'), /* organization */ (''), /* preprocessor_version */ 'ST-DEVELOPER v16.13', /* originating_sys"
+  "origin": "FILE_NAME( /* name */ 'D:\\\\1. 3D\\\\1. Saj\\X\\E1t\\\\1. RC nitro buggy\\\\XRAY XB8 17\\\\3. Grabcad\\\\ STP\\\\RC Buggy_ 2 front suspension.stp', /* time_stamp */ '2017-12-16T18:26:57+01:00', /* author */ ('Nagy Imre'), /* organization */ (''), /* preprocessor_version */ 'ST-DEVELOPER v16.13', /* originating_sys",
+  "tol_avg": 0.00041293312133069564,
+  "tol_max": 0.009730510167931965
  },
  "external/pythonocc__Ventilator.stp": {
   "solids": 1,
@@ -1303,7 +1446,9 @@
   "edges": 790,
   "vertices": 489,
   "valid": true,
-  "volume": 30939.039703241604,
+  "volume_occt_default": 30939.039703241604,
+  "volume": 30938.85382563335,
+  "moments": "occt_default",
   "center": [
    -9.005665460909013e-07,
    -9.70792768314586e-05,
@@ -1326,7 +1471,7 @@
     22876094.649078134
    ]
   ],
-  "area": 16924.627975756008,
+  "area": 16924.7712768095,
   "bbox": [
    -40.000000100000065,
    -40.0000001,
@@ -1335,11 +1480,14 @@
    40.00000010000004,
    16.834227784
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 1.877,
+  "occt_seconds": 50.177,
   "kind": "external",
   "bytes": 2257591,
-  "origin": "FILE_NAME('\\\\\\\\DNC\\\\Share DNC\\\\Ventilator.stp','2017-11-24T06:28:58+00:00',('none'),('none'),'CATIA Version 5 Release 18 SP 8 (IN-10)','CATIA V5 STEP AP203','none'); FILE_SCHEMA(('CONFIG_CONTROL_DESIGN')); ENDSEC; /* file written by CATIA V5R18 */ DATA; #5=PRODUCT('Part1','','',(#2)) ; #1=APPLICATIO"
+  "origin": "FILE_NAME('\\\\\\\\DNC\\\\Share DNC\\\\Ventilator.stp','2017-11-24T06:28:58+00:00',('none'),('none'),'CATIA Version 5 Release 18 SP 8 (IN-10)','CATIA V5 STEP AP203','none'); FILE_SCHEMA(('CONFIG_CONTROL_DESIGN')); ENDSEC; /* file written by CATIA V5R18 */ DATA; #5=PRODUCT('Part1','','',(#2)) ; #1=APPLICATIO",
+  "tol_avg": 0.0005108308874784004,
+  "tol_max": 0.013970656495100873
  },
  "external/pythonocc__as1-oc-214.stp": {
   "solids": 18,
@@ -1348,7 +1496,9 @@
   "edges": 354,
   "vertices": 236,
   "valid": true,
-  "volume": 764522.661571078,
+  "volume_occt_default": 764522.661571078,
+  "volume": 764518.0269895178,
+  "moments": "occt_default",
   "center": [
    89.99993484680212,
    75.00000000048564,
@@ -1371,7 +1521,7 @@
     3736251756.871664
    ]
   ],
-  "area": 141079.29788813318,
+  "area": 141079.33361709822,
   "bbox": [
    -10.000000100000005,
    -1e-07,
@@ -1380,11 +1530,14 @@
    150.0000001,
    80.0000001
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.19,
+  "occt_seconds": 0.488,
   "kind": "external",
   "bytes": 441968,
-  "origin": "FILE_NAME('Open CASCADE Shape Model','2008-07-24T15:00:20',( '--- Datakit Converter ---'),('--- Datakit www.datakit.com---'), ' Release Version Jun 30 2008','Open CASCADE 6.1',' '); FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }')); ENDSEC; DATA; #1 = APPLICATION_PROTOCOL_DEFINITION('inte"
+  "origin": "FILE_NAME('Open CASCADE Shape Model','2008-07-24T15:00:20',( '--- Datakit Converter ---'),('--- Datakit www.datakit.com---'), ' Release Version Jun 30 2008','Open CASCADE 6.1',' '); FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }')); ENDSEC; DATA; #1 = APPLICATION_PROTOCOL_DEFINITION('inte",
+  "tol_avg": 5.272897231700388e-06,
+  "tol_max": 2.825576197270164e-05
  },
  "external/pythonocc__as1_pe_203.stp": {
   "solids": 18,
@@ -1393,7 +1546,9 @@
   "edges": 386,
   "vertices": 300,
   "valid": true,
-  "volume": 12551372544.562483,
+  "volume_occt_default": 12551372544.562483,
+  "volume": 12551372544.562477,
+  "moments": "occt_default",
   "center": [
    -1269.9999999999989,
    -30.111526346094518,
@@ -1416,7 +1571,7 @@
     2.9665410190179544e+16
    ]
   ],
-  "area": 91383572.91865824,
+  "area": 91383572.9186582,
   "bbox": [
    -3810.0,
    -685.8,
@@ -1425,11 +1580,14 @@
    1524.0000000000014,
    1905.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.091,
+  "occt_seconds": 0.147,
   "kind": "external",
   "bytes": 139752,
-  "origin": "FILE_NAME('AS1_PE_ASM','2008-09-04T',('mmeadows'),(''), 'PRO/ENGINEER BY PARAMETRIC TECHNOLOGY CORPORATION, 2008340', 'PRO/ENGINEER BY PARAMETRIC TECHNOLOGY CORPORATION, 2008340',''); FILE_SCHEMA(( 'AP203_CONFIGURATION_CONTROLLED_3D_DESIGN_OF_MECHANICAL_PARTS_AND_ASSEMBLIES_MIM_LF')); ENDSEC; DATA; "
+  "origin": "FILE_NAME('AS1_PE_ASM','2008-09-04T',('mmeadows'),(''), 'PRO/ENGINEER BY PARAMETRIC TECHNOLOGY CORPORATION, 2008340', 'PRO/ENGINEER BY PARAMETRIC TECHNOLOGY CORPORATION, 2008340',''); FILE_SCHEMA(( 'AP203_CONFIGURATION_CONTROLLED_3D_DESIGN_OF_MECHANICAL_PARTS_AND_ASSEMBLIES_MIM_LF')); ENDSEC; DATA; ",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "external/pythonocc__face_recognition_sample_part.stp": {
   "solids": 1,
@@ -1438,7 +1596,9 @@
   "edges": 72,
   "vertices": 68,
   "valid": true,
-  "volume": 3063600.763399993,
+  "volume_occt_default": 3063600.763399993,
+  "volume": 3063600.7633999917,
+  "moments": "occt_default",
   "center": [
    191.4334864106387,
    -35.63395090871425,
@@ -1461,7 +1621,7 @@
     27929078294.305313
    ]
   ],
-  "area": 248641.90278239016,
+  "area": 248641.9027823902,
   "bbox": [
    0.0,
    -105.0,
@@ -1470,11 +1630,14 @@
    0.0,
    225.0000000000005
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.021,
+  "occt_seconds": 0.032,
   "kind": "external",
   "bytes": 36763,
-  "origin": "FILE_NAME( /* name */ 'part_parametric.stp', /* time_stamp */ '2017-11-23T15:24:29+01:00', /* author */ (''), /* organization */ (''), /* preprocessor_version */ 'ST-DEVELOPER v15', /* originating_system */ 'SIEMENS PLM Software NX 9.0', /* authorisation */ ''); FILE_SCHEMA (('AUTOMOTIVE_DESIGN { 1 "
+  "origin": "FILE_NAME( /* name */ 'part_parametric.stp', /* time_stamp */ '2017-11-23T15:24:29+01:00', /* author */ (''), /* organization */ (''), /* preprocessor_version */ 'ST-DEVELOPER v15', /* originating_system */ 'SIEMENS PLM Software NX 9.0', /* authorisation */ ''); FILE_SCHEMA (('AUTOMOTIVE_DESIGN { 1 ",
+  "tol_avg": 2.534883720930234e-07,
+  "tol_max": 1e-05
  },
  "external/pythonocc__splinecage.stp": {
   "solids": 0,
@@ -1483,7 +1646,9 @@
   "edges": 22,
   "vertices": 28,
   "valid": true,
-  "volume": -6.57300446050881,
+  "volume_occt_default": -6.57300446050881,
+  "volume": -6.574470358523536,
+  "moments": "occt_default",
   "center": [
    19.89859288340754,
    -3.957004020147324,
@@ -1506,7 +1671,7 @@
     -45.2825462645842
    ]
   ],
-  "area": 385.74417714398845,
+  "area": 385.74223196959866,
   "bbox": [
    -12.033995726374705,
    -17.419987236063037,
@@ -1515,11 +1680,14 @@
    11.447704384601705,
    4.12314617235801
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.011,
+  "occt_seconds": 0.033,
   "kind": "external",
   "bytes": 28886,
-  "origin": "FILE_NAME( /* name */ 'splinecage', /* time_stamp */ '2014-11-25T23:28:15+01:00', /* author */ (''), /* organization */ (''), /* preprocessor_version */ 'ST-DEVELOPER v15', /* originating_system */ '', /* authorisation */ ''); FILE_SCHEMA (('AUTOMOTIVE_DESIGN_CC2')); ENDSEC; DATA; #10=SHAPE_REPRESEN"
+  "origin": "FILE_NAME( /* name */ 'splinecage', /* time_stamp */ '2014-11-25T23:28:15+01:00', /* author */ (''), /* organization */ (''), /* preprocessor_version */ 'ST-DEVELOPER v15', /* originating_system */ '', /* authorisation */ ''); FILE_SCHEMA (('AUTOMOTIVE_DESIGN_CC2')); ENDSEC; DATA; #10=SHAPE_REPRESEN",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "external/trimesh__base_interface_AP203.STEP": {
   "solids": 1,
@@ -1528,7 +1696,9 @@
   "edges": 84,
   "vertices": 56,
   "valid": true,
-  "volume": 1257991.5256268496,
+  "volume_occt_default": 1257991.5256268496,
+  "volume": 1257991.5256268475,
+  "moments": "occt_default",
   "center": [
    2.4153103083655212e-14,
    8.282385923322381e-15,
@@ -1551,7 +1721,7 @@
     64083144460.39315
    ]
   ],
-  "area": 541917.2413620483,
+  "area": 541917.2413620482,
   "bbox": [
    -299.7061859329997,
    -319.336190401276,
@@ -1560,11 +1730,14 @@
    319.336190401276,
    2.38125
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.033,
+  "occt_seconds": 0.057,
   "kind": "external",
   "bytes": 79251,
-  "origin": "FILE_NAME ('base_interface_AP203.STEP', '2019-04-21T23:16:03', ( '' ), ( '' ), 'SwSTEP 2.0', 'SolidWorks 2018', '' ); FILE_SCHEMA (( 'CONFIG_CONTROL_DESIGN' )); ENDSEC; DATA; #1 = DIRECTION ( 'NONE', ( -0.0000000000000000000, -0.0000000000000000000, -1.000000000000000000 ) ) ; #2 = DIRECTION ( 'NONE"
+  "origin": "FILE_NAME ('base_interface_AP203.STEP', '2019-04-21T23:16:03', ( '' ), ( '' ), 'SwSTEP 2.0', 'SolidWorks 2018', '' ); FILE_SCHEMA (( 'CONFIG_CONTROL_DESIGN' )); ENDSEC; DATA; #1 = DIRECTION ( 'NONE', ( -0.0000000000000000000, -0.0000000000000000000, -1.000000000000000000 ) ) ; #2 = DIRECTION ( 'NONE",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "external/trimesh__base_interface_AP214.STEP": {
   "solids": 1,
@@ -1573,7 +1746,9 @@
   "edges": 84,
   "vertices": 56,
   "valid": true,
-  "volume": 1257991.5256268496,
+  "volume_occt_default": 1257991.5256268496,
+  "volume": 1257991.5256268475,
+  "moments": "occt_default",
   "center": [
    2.4153103083655212e-14,
    8.282385923322381e-15,
@@ -1596,7 +1771,7 @@
     64083144460.39315
    ]
   ],
-  "area": 541917.2413620483,
+  "area": 541917.2413620482,
   "bbox": [
    -299.7061859329997,
    -319.336190401276,
@@ -1605,11 +1780,14 @@
    319.336190401276,
    2.38125
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.031,
+  "occt_seconds": 0.058,
   "kind": "external",
   "bytes": 78542,
-  "origin": "FILE_NAME ('base_interface_AP214.STEP', '2019-04-21T23:16:16', ( '' ), ( '' ), 'SwSTEP 2.0', 'SolidWorks 2018', '' ); FILE_SCHEMA (( 'AUTOMOTIVE_DESIGN' )); ENDSEC; DATA; #1 = DIMENSIONAL_EXPONENTS ( 1.000000000000000000, 0.0000000000000000000, 0.0000000000000000000, 0.0000000000000000000, 0.0000000"
+  "origin": "FILE_NAME ('base_interface_AP214.STEP', '2019-04-21T23:16:16', ( '' ), ( '' ), 'SwSTEP 2.0', 'SolidWorks 2018', '' ); FILE_SCHEMA (( 'AUTOMOTIVE_DESIGN' )); ENDSEC; DATA; #1 = DIMENSIONAL_EXPONENTS ( 1.000000000000000000, 0.0000000000000000000, 0.0000000000000000000, 0.0000000000000000000, 0.0000000",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "external/trimesh__box_sides.STEP": {
   "solids": 10,
@@ -1618,7 +1796,9 @@
   "edges": 1191,
   "vertices": 794,
   "valid": true,
-  "volume": 263542.0309457442,
+  "volume_occt_default": 263542.0309457442,
+  "volume": 263542.0309457443,
+  "moments": "occt_default",
   "center": [
    71.00994694734325,
    104.34658805801745,
@@ -1650,11 +1830,14 @@
    161.018433566483,
    207.81541727531751
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.325,
+  "occt_seconds": 0.491,
   "kind": "external",
   "bytes": 756876,
-  "origin": "FILE_NAME ('box_sides.STEP', '2015-10-25T22:20:26', ( '' ), ( '' ), 'SwSTEP 2.0', 'SolidWorks 2015', '' ); FILE_SCHEMA (( 'AUTOMOTIVE_DESIGN' )); ENDSEC; DATA; #1 = VERTEX_POINT ( 'NONE', #5228 ) ; #2 = VECTOR ( 'NONE', #7983, 39.37007874015748100 ) ; #3 = VECTOR ( 'NONE', #4840, 39.3700787401574810"
+  "origin": "FILE_NAME ('box_sides.STEP', '2015-10-25T22:20:26', ( '' ), ( '' ), 'SwSTEP 2.0', 'SolidWorks 2015', '' ); FILE_SCHEMA (( 'AUTOMOTIVE_DESIGN' )); ENDSEC; DATA; #1 = VERTEX_POINT ( 'NONE', #5228 ) ; #2 = VECTOR ( 'NONE', #7983, 39.37007874015748100 ) ; #3 = VECTOR ( 'NONE', #4840, 39.3700787401574810",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "external/trimesh__featuretype.STEP": {
   "solids": 1,
@@ -1663,7 +1846,9 @@
   "edges": 243,
   "vertices": 162,
   "valid": true,
-  "volume": 190531.99542365113,
+  "volume_occt_default": 190531.99542365113,
+  "volume": 190447.65921230346,
+  "moments": "occt_default",
   "center": [
    -0.1714242111335213,
    0.002574476546017241,
@@ -1686,7 +1871,7 @@
     277348165.16732633
    ]
   ],
-  "area": 34733.60265675094,
+  "area": 34733.53010887128,
   "bbox": [
    -63.5,
    -31.75,
@@ -1695,11 +1880,14 @@
    31.75,
    34.925
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
-  "occt_seconds": 0.094,
+  "occt_seconds": 0.11,
   "kind": "external",
   "bytes": 225626,
-  "origin": "FILE_NAME ('featuretype.STEP', '2014-10-03T02:30:11', ( '' ), ( '' ), 'SwSTEP 2.0', 'SolidWorks 2013', '' ); FILE_SCHEMA (( 'AUTOMOTIVE_DESIGN' )); ENDSEC; DATA; #1 = EDGE_CURVE ( 'NONE', #1685, #2945, #662, .T. ) ; #2 = FACE_BOUND ( 'NONE', #288, .T. ) ; #3 = CARTESIAN_POINT ( 'NONE', ( -1.50000000"
+  "origin": "FILE_NAME ('featuretype.STEP', '2014-10-03T02:30:11', ( '' ), ( '' ), 'SwSTEP 2.0', 'SolidWorks 2013', '' ); FILE_SCHEMA (( 'AUTOMOTIVE_DESIGN' )); ENDSEC; DATA; #1 = EDGE_CURVE ( 'NONE', #1685, #2945, #662, .T. ) ; #2 = FACE_BOUND ( 'NONE', #288, .T. ) ; #3 = CARTESIAN_POINT ( 'NONE', ( -1.50000000",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  },
  "external/trimesh__two_color_cube.STEP": {
   "solids": 1,
@@ -1708,7 +1896,9 @@
   "edges": 12,
   "vertices": 8,
   "valid": true,
-  "volume": 0.9999999999999998,
+  "volume_occt_default": 0.9999999999999998,
+  "volume": 0.9999999999999997,
+  "moments": "occt_default",
   "center": [
    0.5,
    0.5,
@@ -1731,7 +1921,7 @@
     0.16666666666666663
    ]
   ],
-  "area": 6.0,
+  "area": 5.999999999999999,
   "bbox": [
    0.0,
    0.0,
@@ -1740,10 +1930,13 @@
    1.0,
    1.0
   ],
+  "integration_eps": 1e-10,
   "status": "ok",
   "occt_seconds": 0.005,
   "kind": "external",
   "bytes": 6389,
-  "origin": "FILE_NAME('two_color_cube.STEP','2026-01-01T00:00:00',(''),(''),'','',''); FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }')); ENDSEC; DATA; #1=CARTESIAN_POINT('',(0.,0.,0.)); #2=VERTEX_POINT('',#1); #3=CARTESIAN_POINT('',(0.,0.,1.)); #4=VERTEX_POINT('',#3); #5=CARTESIAN_POINT('',(0.,1.,0."
+  "origin": "FILE_NAME('two_color_cube.STEP','2026-01-01T00:00:00',(''),(''),'','',''); FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }')); ENDSEC; DATA; #1=CARTESIAN_POINT('',(0.,0.,0.)); #2=VERTEX_POINT('',#1); #3=CARTESIAN_POINT('',(0.,0.,1.)); #4=VERTEX_POINT('',#3); #5=CARTESIAN_POINT('',(0.,1.,0.",
+  "tol_avg": 1e-07,
+  "tol_max": 1e-07
  }
 }

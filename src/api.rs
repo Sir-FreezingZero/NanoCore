@@ -650,3 +650,58 @@ pub extern "C" fn nk_curve_eval(c: u32, t: f64) -> u32 {
     out_f64(&o);
     0
 }
+
+// ---- byte blobs and STEP ------------------------------------------------------------
+
+static mut BLOB: Vec<u8> = Vec::new();
+
+/// Reserve `n` bytes for input (e.g. a STEP file) and return their address.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_blob(n: u32) -> u32 {
+    unsafe {
+        BLOB = Vec::new();
+        BLOB.resize(n as usize, 0);
+        BLOB.as_ptr() as u32
+    }
+}
+/// Address and length of the current blob (output of nk_step_write).
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_blob_ptr() -> u32 {
+    unsafe { BLOB.as_ptr() as u32 }
+}
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_blob_len() -> u32 {
+    unsafe { BLOB.len() as u32 }
+}
+/// Import the STEP file held in the blob; returns the root shape.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_step_read() -> u32 {
+    let data = unsafe { core::mem::take(&mut BLOB) };
+    match guard().and_then(|_| crate::step::read::import(k(), &data)) {
+        Ok(s) => s.0,
+        Err(e) => {
+            set_err(e);
+            NONE
+        }
+    }
+}
+/// Export a shape as STEP (schema 0 = AP214, 1 = AP203) into the blob; returns its length.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_step_write(root: u32, schema: u32) -> u32 {
+    let sc = if schema == 1 { crate::step::write::Schema::Ap203 } else { crate::step::write::Schema::Ap214 };
+    match guard().and_then(|_| crate::step::write::export(k(), S(root), sc)) {
+        Ok(v) => unsafe {
+            BLOB = v;
+            BLOB.len() as u32
+        },
+        Err(e) => {
+            set_err(e);
+            NONE
+        }
+    }
+}

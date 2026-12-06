@@ -476,8 +476,23 @@ impl Store {
         if !self.refs_ok(root, &mut r, 0) {
             return r;
         }
+        // shells of solids must be closed; free edges of standalone shells are boundary
+        let mut closed_req = IdMap::new(16);
+        for so in self.explore(root, Kind::Solid) {
+            for sh in self.kids(so) {
+                closed_req.insert(sh.idx(), 0);
+            }
+        }
         for sh in self.explore(root, Kind::Shell) {
+            let before = r.free_edges;
+            let first = r.first;
             self.check_shell(sh, &mut r);
+            if closed_req.get(sh.idx()).is_none() && r.free_edges > before {
+                r.free_edges = before;
+                if first.is_none() && r.first.map(|e| e.code) == Some(Code::NotClosed) {
+                    r.first = None;
+                }
+            }
         }
         // faces not inside any shell still get wire and tolerance checks
         for f in self.explore(root, Kind::Face) {

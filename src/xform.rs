@@ -2,7 +2,8 @@
 //! from milestone 5, by the public transform operations (scale and mirror added there).
 //! A rigid motion preserves every surface parameterisation, so pcurves are reused.
 
-use crate::err::R;
+use crate::err::{R, NONE};
+use crate::topo::{IdMap, Kind, Store, S};
 use crate::geom::{Curve, Geo, Surf};
 use crate::math::*;
 
@@ -89,6 +90,73 @@ pub fn surf(g: &mut Geo, s: u32, tr: &Tr) -> R<u32> {
     };
     g.surfs.push(n);
     Ok(g.surfs.len() as u32 - 1)
+}
+
+/// Deep copy of a shape under a rigid transform. Shared sub-shapes stay shared in the
+/// copy; pcurves are reused (a rigid motion keeps surface parameterisations).
+pub fn shape(st: &mut Store, s: S, tr: &Tr) -> R<S> {
+    let mut maps: [IdMap; 8] = core::array::from_fn(|_| IdMap::new(64));
+    copy(st, s, tr, &mut maps)
+}
+
+fn copy(st: &mut Store, s: S, tr: &Tr, m: &mut [IdMap; 8]) -> R<S> {
+    let k = s.kind() as usize;
+    if let Some(i) = m[k].get(s.idx()) {
+        return Ok(S::new(s.kind(), i).xor(s.rev()));
+    }
+    let n = match s.kind() {
+        Kind::Vertex => {
+            let v = st.v[s.i()];
+            st.vertex(tr.pt(v.p), v.tol)?
+        }
+        Kind::Edge => {
+            let e = st.e[s.i()];
+            let a = copy(st, S::new(Kind::Vertex, e.v[0]), tr, m)?;
+            let b = copy(st, S::new(Kind::Vertex, e.v[1]), tr, m)?;
+            let c = if e.c == NONE { NONE } else { curve(&mut st.g, e.c, tr)? };
+            st.edge(c, e.t[0], e.t[1], a, b, e.tol)?
+        }
+        Kind::Face => {
+            let f = st.f[s.i()];
+            let ns = match m[7].get(f.s) {
+                Some(x) => x,
+                None => {
+                    let x = surf(&mut st.g, f.s, tr)?;
+                    m[7].insert(f.s, x);
+                    x
+                }
+            };
+            let mut ws = alloc::vec::Vec::new();
+            for w in st.kids(s.fwd()).to_vec() {
+                ws.push(copy(st, w, tr, m)?);
+            }
+            for w in st.kids(s.fwd()).to_vec() {
+                for e in st.kids(w).to_vec() {
+                    let ne = S::new(Kind::Edge, m[1].get(e.idx()).unwrap());
+                    if let Some(pc) = st.pcurve(e, f.s) {
+                        if st.pcurve(ne, ns).is_none() {
+                            st.add_pcurve(ne, ns, pc)?;
+                        }
+                    }
+                }
+            }
+            st.face(ns, &ws, f.tol)?
+        }
+        _ => {
+            let mut kids = alloc::vec::Vec::new();
+            for c in st.kids(s.fwd()).to_vec() {
+                kids.push(copy(st, c, tr, m)?);
+            }
+            match s.kind() {
+                Kind::Wire => st.wire(&kids)?,
+                Kind::Shell => st.shell(&kids)?,
+                Kind::Solid => st.solid(&kids)?,
+                _ => st.compound(&kids)?,
+            }
+        }
+    };
+    m[k].insert(s.idx(), n.idx());
+    Ok(n.xor(s.rev()))
 }
 
 #[cfg(test)]

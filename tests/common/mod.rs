@@ -3,7 +3,7 @@
 use nano_kernel::mass::Mass;
 
 /// Minimal reader for tests/models/reference.json: numbers and number arrays of one model.
-pub struct Ref(String);
+pub struct Ref(pub String);
 impl Ref {
     pub fn load(model: &str) -> Ref {
         let txt = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/models/reference.json")).unwrap();

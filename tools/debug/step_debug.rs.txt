@@ -1,0 +1,132 @@
+use nano_kernel::topo::{Kind, Store};
+use nano_kernel::{mass, step};
+#[test]
+fn dbg() {
+    let f = std::env::var("F").unwrap();
+    let src = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), f)).unwrap();
+    let mut st = Store::new();
+    let p = step::p21::P21::parse(&src).unwrap();
+    let mut r = step::read::Reader::new(&p, &mut st);
+    let t = std::time::Instant::now();
+    let s = r.run();
+    println!("import {:?} in {:?}, approximated pcurves {}", s.map(|x| x.0), t.elapsed(), r.approx);
+    let s = s.unwrap();
+    let mut tols: Vec<(f64, u32)> = st.explore(s, Kind::Edge).iter().map(|e| (st.e[e.i()].tol, e.0)).collect();
+    tols.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    println!("largest edge tolerances {:?}", &tols[..tols.len().min(6)]);
+    // per-face area sign / magnitude
+    let mut bad = 0;
+    for f in st.explore(s, Kind::Face) {
+        let mut a = [0.0; 14];
+        mass::face(&st, f, [0.0; 3], &mut a, false).unwrap();
+        if a[0] <= 0.0 { bad += 1; println!("face {:x} surf {:?} area {}", f.0, std::mem::discriminant(&st.g.surfs[st.f[f.i()].s as usize]), a[0]); }
+    }
+    println!("faces with non-positive area: {}", bad);
+}
+#[test]
+fn areas() {
+    let f = std::env::var("F").unwrap();
+    let src = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), f)).unwrap();
+    let mut st = Store::new();
+    let s = step::read::import(&mut st, &src).unwrap();
+    let mut v: Vec<(f64, String)> = st.explore(s, Kind::Face).iter().map(|f| (mass::props(&st, *f).unwrap().area, format!("{:?}", std::mem::discriminant(&st.g.surfs[st.f[f.i()].s as usize])))).collect();
+    v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    for (a, t) in v { println!("AREA {:.6} {}", a, t); }
+}
+#[test]
+fn gaps() {
+    use nano_kernel::eval;
+    let f = std::env::var("F").unwrap();
+    let src = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), f)).unwrap();
+    let mut st = Store::new();
+    let s = step::read::import(&mut st, &src).unwrap();
+    for fc in st.explore(s, Kind::Face) {
+        let a = mass::props(&st, fc).unwrap().area;
+        let sf = st.f[fc.i()].s;
+        let mut worst: f64 = 0.0;
+        for u in mass::uses(&st, fc).unwrap() {
+            let ed = &st.e[u.e.i()];
+            if ed.c == u32::MAX { continue; }
+            for k in 0..=20 {
+                let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 20.0;
+                let uv = eval::curve2(&st.g, u.c2, t)[0];
+                worst = worst.max(nano_kernel::math::dist(eval::surf(&st.g, sf, uv[0], uv[1]).p, eval::curve(&st.g, ed.c, t).p));
+            }
+        }
+        if worst > 1e-5 { println!("GAP face area {:.6} max curve-surface gap {:.3e}", a, worst); }
+    }
+}
+#[test]
+fn faces2() {
+    let f = std::env::var("F").unwrap();
+    let src = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), f)).unwrap();
+    let mut st = Store::new();
+    let s = step::read::import(&mut st, &src).unwrap();
+    for f in st.explore(s, Kind::Face) {
+        let m = mass::props(&st, f).unwrap();
+        println!("F2 {} {} {} {} {:?} {:x}", m.area, m.area_center[0], m.area_center[1], m.area_center[2], std::mem::discriminant(&st.g.surfs[st.f[f.i()].s as usize]), f.0);
+    }
+}
+#[test]
+fn edge_info() {
+    use nano_kernel::eval;
+    use nano_kernel::topo::S;
+    let f = std::env::var("F").unwrap();
+    let fid = u32::from_str_radix(&std::env::var("FACE").unwrap(), 16).unwrap();
+    let src = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), f)).unwrap();
+    let mut st = Store::new();
+    let _s = step::read::import(&mut st, &src).unwrap();
+    let fc = S(fid);
+    let sf = st.f[fc.i()].s;
+    for (u, v) in [(0.0, -3.7), (0.0, -4.0), (0.0, -4.5), (1.0, -4.0), (0.5, -4.0)] {
+        let e = eval::surf(&st.g, sf, u, v);
+        println!("S({},{}) = {:?} |Su| {:.3e} |Sv| {:.3e}", u, v, e.p, nano_kernel::math::len(e.su), nano_kernel::math::len(e.sv));
+    }
+    for u in mass::uses(&st, fc).unwrap() {
+        let ed = &st.e[u.e.i()];
+        let a = st.v[ed.v[0] as usize].p; let b = st.v[ed.v[1] as usize].p;
+        println!("edge {:x} curve {:?} len {:.4} tol {:.2e} from {:?} to {:?}", u.e.0, std::mem::discriminant(&st.g.curves[ed.c as usize]), nano_kernel::math::dist(a, b), ed.tol, a, b);
+    }
+}
+#[test]
+fn pcdev() {
+    use nano_kernel::eval;
+    let f = std::env::var("F").unwrap();
+    let src = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), f)).unwrap();
+    let mut st = Store::new();
+    let s = step::read::import(&mut st, &src).unwrap();
+    for fc in st.explore(s, Kind::Face) {
+        let sf = st.f[fc.i()].s;
+        for u in mass::uses(&st, fc).unwrap() {
+            let ed = &st.e[u.e.i()];
+            let mut w: f64 = 0.0; let mut wt = 0.0;
+            for k in 0..=4 {
+                let t = u.t0 + (u.t1 - u.t0) * k as f64 / 4.0;
+                let uv = eval::curve2(&st.g, u.c2, t)[0];
+                let pc = if ed.c == u32::MAX { st.v[ed.v[0] as usize].p } else { eval::curve(&st.g, ed.c, t).p };
+                let d = nano_kernel::math::dist(eval::surf(&st.g, sf, uv[0], uv[1]).p, pc);
+                if d > w { w = d; wt = (t - ed.t[0]) / (ed.t[1] - ed.t[0]); }
+            }
+            if w > ed.tol.max(1e-7) * 1.01 {
+                println!("DEV face {:x} surf {:?} edge {:x} curve {:?} tol {:.2e} dev {:.3e} at frac {:.2} deg {}", fc.0, std::mem::discriminant(&st.g.surfs[sf as usize]), u.e.0, if ed.c == u32::MAX { None } else { Some(std::mem::discriminant(&st.g.curves[ed.c as usize])) }, ed.tol, w, wt, ed.c == u32::MAX);
+            }
+        }
+    }
+}
+#[test]
+fn one_edge() {
+    use nano_kernel::eval;
+    let f = std::env::var("F").unwrap();
+    let fid = u32::from_str_radix(&std::env::var("FACE").unwrap(), 16).unwrap();
+    let src = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), f)).unwrap();
+    let mut st = Store::new();
+    let _s = step::read::import(&mut st, &src).unwrap();
+    let fc = nano_kernel::topo::S(fid);
+    let sf = st.f[fc.i()].s;
+    for u in mass::uses(&st, fc).unwrap() {
+        let ed = &st.e[u.e.i()];
+        let c0 = eval::curve(&st.g, ed.c, ed.t[0]).p; let c1 = eval::curve(&st.g, ed.c, ed.t[1]).p;
+        let p0 = eval::curve2(&st.g, u.c2, ed.t[0])[0]; let p1 = eval::curve2(&st.g, u.c2, ed.t[1])[0];
+        println!("ONE edge {:x} t {:?} C0 {:?} C1 {:?} V0 {:?} V1 {:?} S(pc0) {:?} S(pc1) {:?} pc {:?}", u.e.0, ed.t, c0, c1, st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p, eval::surf(&st.g, sf, p0[0], p0[1]).p, eval::surf(&st.g, sf, p1[0], p1[1]).p, st.g.curves2[u.c2 as usize]);
+    }
+}

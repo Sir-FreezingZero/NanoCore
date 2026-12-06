@@ -1,5 +1,38 @@
 # Nano Kernel: Notes
 
+## Status after milestone 3 (2026-12-05)
+
+**Milestone 3 complete**: STEP AP203/AP214 import and export (geometry, topology, units, assemblies flattened with placements), exposed in the wasm API and JS (`importStep`, `exportStep`).
+
+| Measure | Value |
+|---|---|
+| Checklist Done | 42 / 91 (46.2%), 9 Partial (was 38): 4 STEP rows Done; STEP assemblies Partial |
+| Package | 225,241 B (nano.wasm 217,921 + nano.js 7,320); limit headroom 774,759; target headroom 674,759; gzip 96,024. STEP costs 78.8 KB (88% of its 90 KB budget) |
+| Import vs OCCT | 37/37 regular test-set files (20 synthetic, 17 external; AP203 + AP214) match OCCT solid/face counts and volume/area: 35 within 1e-6 relative, linkrods and Ventilator within the file's own tolerance band (3% and 6% of the band) |
+| Export | kernel primitives + sweeps and 9 imported models: written, re-imported valid, volume/area within 1e-7 (tests/m3_export.rs). OCCT reads all 48 exported files; 46 valid with volume within 1e-6 and area within 1e-5 of the kernel (reports/occt-export-m3.txt); 2 = known issue below |
+| JS end to end | 46/46 checks on the shipped package (tests/js/m3.test.mjs): 37 imports, 8 export/re-import round trips, malformed-file error |
+| Import time (wasm in Node) | the 37 regular files: 2.0 s total. Large files (native): KR600 1.5 s vs OCCT 12.8 s, RC_Buggy 2.3 s vs OCCT 37.9 s |
+
+### Milestone 3 decisions and findings
+- **Reference values use OCCT's adaptive Gauss-Kronrod integration** (`VolumePropertiesGK`, eps 1e-10, 1e-6 for files over 3 MB, with centre and inertia flags). OCCT's default `VolumeProperties` is only accurate to ~4e-4 on featuretype; we first saw that as our error.
+- **OCCT's SurfaceProperties is the less accurate side on extrusion surfaces**: slot_oblique, kernel 83.906924404993 equals the analytic area; OCCT 83.9069122 even at eps 1e-12. The export check allows 1e-5 on area for that reason.
+- **Tolerance-aware comparison**: a STEP model is only defined to within its edge tolerances, so the second criterion is |dV| <= A * tol_avg and |dA| <= L * tol_avg, with OCCT's own average tolerance.
+- **pcurves on import**: exact for iso lines and plane projections (including offset curves), file pcurves re-parameterised on planes/B-splines and used directly when same-parameter by sampling, otherwise cubic interpolation of inverted samples; tolerance raised to the measured gap. Singular (pole) junctions get degenerate edges by a direction rule, including at loop closure. Unaligned periodic bands get a fitted uv-straight seam.
+- **Export writes pcurves** on planes, B-splines, cylinders, spheres and tori (parameterisations equal STEP's), as SURFACE_CURVE / SEAM_CURVE. Cones are not given pcurves (STEP's v runs along the axis, ours along the generatrix). Narrowing cones are written with the axis reversed, because STEP needs a positive semi-angle.
+- **Deterministic output**: a fixed header timestamp, so the same model exports to identical bytes.
+- New wasm exports: `nk_blob`, `nk_blob_ptr`, `nk_blob_len`, `nk_step_read`, `nk_step_write`.
+
+### Known issues (open)
+- **pythonocc__11752 export, 1 of 1018 faces**: a cylinder band with a notch whose reader-fitted seam runs along the notch top. Our checker and our re-import accept it; OCCT's BRepCheck reports the wire as not closed in 2D (a gap of one period). Fix: place the fitted seam away from boundary edges (choose the seam u from the largest uv gap in the loop).
+- **KR600** (60/61 solids, 4121/4123 faces, volume off 5%) and **RC_Buggy** (10504/10665 faces; OCCT also reports it invalid): very large dirty files, excluded from the pass count and tracked here.
+- **Size watch**: `step` uses 88% of its budget; `Reader::shell` alone is 21.7 KB after inlining. Planned shrink: outline the per-entity-type matching in `shell`, share the pcurve fitting with `fit.rs` (M6 approximation).
+
+### Next steps (milestone 4: intersection engine and Booleans)
+1. One intersection engine: curve/curve (2D), curve/surface and surface/surface by subdivision + marching with analytic fast paths (plane/plane, plane/quadric, quadric/quadric where closed-form).
+2. Face splitting by intersection curves in uv (reuse the CDT/loop assembly code from import), classification of split faces (point-in-solid by ray parity with the mass-property face integrator as fallback).
+3. Section, split, fuse/cut/common with lineage (Modified/Deleted/Generated), fuzzy tolerance option.
+4. Run the synthetic Boolean models (box_hole, coincident_boxes, partial_coincident, sphere_minus_box, ...) built from primitives against OCCT references.
+
 ## Status after milestone 2 (2026-12-05)
 
 **Milestone 2 complete**: geometry evaluation, primitives, extrude, revolve, tessellation, mass properties, bounding boxes, plus geometric validity checks, orientation fixing and a browser demo.
@@ -25,7 +58,7 @@
 - **Watch**: `build` is at 57% of its 60 KB budget before sweeps/lofts/patterns/transforms (M5-M6). Plan: factor the cap-copy and pcurve code shared by extrude and revolve when sweeps arrive; rebalance from api (8.8% used) if needed.
 - Demo: demo/index.html (not shipped), verified in headless Chrome with tools/demo_check.mjs (screenshots in reports/demo-*.png).
 
-### Next steps (milestone 3: STEP export and import)
+### Next steps planned at the end of milestone 2 (done in M3)
 1. STEP Part 21 tokenizer/parser (streaming, low memory), entity table driven by a data table of AP203/AP214 entity types.
 2. Import: geometry (cartesian points, directions, axis placements, lines, circles, ellipses, B-spline curves/surfaces with knots, rational variants, conics -> NURBS, surfaces of revolution/extrusion, offset surfaces, trimmed curves), topology (vertex_point, edge_curve, oriented_edge, edge_loop, face_bound/face_outer_bound, advanced_face, closed_shell, manifold_solid_brep, brep_with_voids, shell_based_surface_model), units (mm/m/inch, radians/degrees), assemblies flattened with placements (names/colors later, M8).
 3. pcurve computation for imported faces on non-planar surfaces (analytic inversion for cylinder/cone/sphere/torus; projection + approximation for NURBS), periodic seam handling, and face orientation from STEP's same_sense flags to our CCW convention.
