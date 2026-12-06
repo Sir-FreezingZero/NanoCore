@@ -167,6 +167,12 @@ pub struct Report {
     pub bad_pcurves: u32,
     /// face loops with the wrong orientation in (u,v)
     pub bad_loops: u32,
+    /// wires crossing themselves or each other in a face's (u,v) plane
+    pub self_intersections: u32,
+    /// edges shorter than their tolerance (not degenerate by construction)
+    pub small_edges: u32,
+    /// closed solids whose shells enclose a negative volume (inside out)
+    pub inside_out: u32,
     /// first problem found (code Ok when none)
     pub first: Option<Error>,
 }

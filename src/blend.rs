@@ -1,0 +1,737 @@
+//! Fillets (constant radius) and chamfers (two distances; distance and angle), built as
+//! compositions of the kernel's primitives:
+//!
+//!  * For every selected edge, a 2D section problem: in the plane across the edge
+//!    (straight edges between planes / cylinders parallel to it) or in the meridian half
+//!    plane (circular edges between coaxial surfaces of revolution), each face is a line
+//!    or a circle. Offsetting both by the radius toward the ball gives the fillet centre,
+//!    and its feet are the contact points; a chamfer takes points at given distances (or a
+//!    distance and an angle) instead. The region between the edge and the fillet arc (or
+//!    chamfer segment) is the edge's "tool": extruded along a straight edge, revolved
+//!    about the axis of a circular one. Faces and arcs are exact (cylinders and tori for
+//!    fillets, planes and cones for chamfers).
+//!  * Where three convex planar faces meet and all three edges are filleted with the same
+//!    radius, a corner tool (the corner polyhedron beyond the three end planes, minus the
+//!    ball) gives the spherical vertex blend; for chamfers the corner tool is the
+//!    tetrahedron beyond the plane through the three chamfer corners.
+//!  * Convex tools are removed in one Boolean cut, concave ones added by a fuse, so the
+//!    face trimming, coincident faces and tangent contacts are the Boolean engine's.
+//! History: each fillet / chamfer face is Generated from its edge; the edge is Deleted;
+//! trimmed faces are Modified.
+
+use crate::boolean::{boolean, in_face, finfo, Op};
+use crate::build;
+use crate::err::{fail, Code, Error, R, NONE};
+use crate::eval;
+use crate::geom::{Curve, Surf};
+use crate::lineage::H;
+use crate::mass;
+use crate::math::*;
+use crate::topo::{Kind, Store, S};
+use alloc::vec::Vec;
+
+/// The invalid result of the last failed blend (diagnostics, feature "debug" only).
+#[cfg(feature = "debug")]
+pub static mut LAST: u32 = 0;
+
+/// What to build along an edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Blend {
+    /// rolling-ball fillet of radius r
+    Fillet(f64),
+    /// chamfer: distance d1 on the reference face, d2 on the other
+    Chamfer(f64, f64),
+    /// chamfer: distance d on the reference face, angle (radians) to it
+    ChamferAngle(f64, f64),
+}
+
+/// A face trace in the section: line (point, unit direction) or circle (centre, radius).
+#[derive(Clone, Copy, Debug)]
+enum T2 {
+    L(V2, V2),
+    C(V2, f64),
+}
+
+fn v2(a: V2, b: V2, s: f64) -> V2 {
+    [a[0] + b[0] * s, a[1] + b[1] * s]
+}
+fn d2v(a: V2, b: V2) -> V2 {
+    [a[0] - b[0], a[1] - b[1]]
+}
+fn n2(a: V2) -> f64 {
+    sqrt(a[0] * a[0] + a[1] * a[1])
+}
+fn u2(a: V2) -> V2 {
+    let l = n2(a).max(1e-300);
+    [a[0] / l, a[1] / l]
+}
+fn dt2(a: V2, b: V2) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+/// One use of an edge by a face of the solid.
+#[derive(Clone, Copy)]
+struct EUse {
+    f: S,
+    /// intrinsic traversal direction of the edge in the face's loop
+    rev: bool,
+}
+
+/// The two faces of each edge in `solid` (oriented as in the solid).
+fn edge_faces(st: &Store, solid: S, e: S) -> R<[EUse; 2]> {
+    let mut out: Vec<EUse> = Vec::new();
+    for f in mass::face_uses(st, solid) {
+        for w in st.kids(f.fwd()) {
+            for x in st.kids(*w) {
+                if x.idx() == e.idx() {
+                    out.push(EUse { f, rev: x.rev() ^ w.rev() });
+                }
+            }
+        }
+    }
+    if out.len() != 2 || out[0].f.idx() == out[1].f.idx() {
+        return fail(Code::NotManifold, e.0, out.len() as f64);
+    }
+    Ok([out[0], out[1]])
+}
+
+/// Outward normal and unit direction into the face (perpendicular to the edge, in the
+/// face's tangent plane) at parameter t of the edge.
+fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
+    let s = st.f[u.f.i()].s;
+    let pc = st.pcurve(e, s).ok_or(Error::new(Code::Geometry, e.0, s as f64))?;
+    let c2 = if u.rev && pc[1] != NONE { pc[1] } else { pc[0] };
+    let q = eval::curve2(&st.g, c2, t);
+    let se = eval::surf(&st.g, s, q[0][0], q[0][1]);
+    let mut n = unit(eval::normal(&se), 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 0.0))?;
+    if u.f.rev() {
+        n = scale(n, -1.0);
+    }
+    let d = if u.rev { [-q[1][0], -q[1][1]] } else { q[1] };
+    let left = [-d[1], d[0]];
+    let w = add(scale(se.su, left[0]), scale(se.sv, left[1]));
+    let tg = unit(eval::curve(&st.g, st.e[e.i()].c, t).d1, 1e-300).unwrap_or([0.0, 0.0, 1.0]);
+    let into = unit(sub(w, scale(tg, dot(w, tg))), 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 1.0))?;
+    Ok((n, into))
+}
+
+/// The section frame and the 2D problem for one edge.
+struct Sec {
+    /// 3D point of the 2D origin and axes; for revolved sections `axis` is the axis
+    origin: V3,
+    a: V3,
+    b: V3,
+    revolved: bool,
+    /// edge point E in 2D, traces, outward normals at E, directions into the faces
+    e: V2,
+    tr: [T2; 2],
+    nout: [V2; 2],
+    into: [V2; 2],
+    convex: bool,
+}
+
+fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
+    let ed = st.e[e.i()];
+    let c = ed.c;
+    let t0 = ed.t[0];
+    let p0 = eval::curve(&st.g, c, t0).p;
+    let (n1, i1) = frame_at(st, &uses[0], e, t0)?;
+    let (n2_, i2) = frame_at(st, &uses[1], e, t0)?;
+    let convex = dot(i1, n2_) < 0.0;
+    let unsup = || Error::new(Code::Unsupported, e.0, 0.0);
+    match st.g.curves[c as usize] {
+        Curve::Line { d, .. } => {
+            let a = i1;
+            let b = cross(d, a);
+            let to2 = |x: V3| [dot(sub(x, p0), a), dot(sub(x, p0), b)];
+            let dir2 = |x: V3| [dot(x, a), dot(x, b)];
+            let mut tr = [T2::L([0.0; 2], [1.0, 0.0]); 2];
+            for (k, (u, into)) in [(uses[0], i1), (uses[1], i2)].iter().enumerate() {
+                tr[k] = match st.g.surfs[st.f[u.f.i()].s as usize] {
+                    Surf::Plane { .. } => T2::L([0.0, 0.0], u2(dir2(*into))),
+                    Surf::Cyl { f, r } if abs(abs(dot(f.z, d)) - 1.0) < 1e-9 => T2::C(to2(f.o), r),
+                    _ => return Err(unsup()),
+                };
+            }
+            Ok(Sec { origin: p0, a, b, revolved: false, e: [0.0, 0.0], tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex })
+        }
+        Curve::Conic { f, a: ra, b: rb } if abs(ra - rb) < 1e-12 * ra => {
+            let z = f.z;
+            let rad = unit(sub(p0, f.o), 1e-300).ok_or(unsup())?;
+            let to2 = |x: V3| [dot(sub(x, f.o), rad), dot(sub(x, f.o), z)];
+            let dir2 = |x: V3| [dot(x, rad), dot(x, z)];
+            let on_axis = |o: V3| len(cross(sub(o, f.o), z)) < 1e-9 * (1.0 + ra);
+            let mut tr = [T2::L([0.0; 2], [1.0, 0.0]); 2];
+            for (k, (u, into)) in [(uses[0], i1), (uses[1], i2)].iter().enumerate() {
+                let e2 = to2(p0);
+                tr[k] = match st.g.surfs[st.f[u.f.i()].s as usize] {
+                    Surf::Plane { f: pf } if abs(abs(dot(pf.z, z)) - 1.0) < 1e-9 => T2::L(e2, u2(dir2(*into))),
+                    Surf::Cyl { f: cf, .. } | Surf::Cone { f: cf, .. } if abs(abs(dot(cf.z, z)) - 1.0) < 1e-9 && on_axis(cf.o) => T2::L(e2, u2(dir2(*into))),
+                    Surf::Sphere { f: sf, r } if on_axis(sf.o) => T2::C(to2(sf.o), r),
+                    Surf::Torus { f: tf, big, r } if abs(abs(dot(tf.z, z)) - 1.0) < 1e-9 && on_axis(tf.o) => {
+                        let h = dot(sub(tf.o, f.o), z);
+                        T2::C([big, h], r)
+                    }
+                    _ => return Err(unsup()),
+                };
+            }
+            Ok(Sec { origin: f.o, a: rad, b: z, revolved: true, e: to2(p0), tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex })
+        }
+        _ => Err(unsup()),
+    }
+}
+
+/// Offset a trace by `d` along the outward normal `n` at the edge point e.
+fn offset(t: T2, e: V2, n: V2, d: f64) -> T2 {
+    match t {
+        T2::L(p, dir) => T2::L(v2(p, n, d), dir),
+        T2::C(c, r) => {
+            let away = dt2(n, d2v(e, c)) > 0.0;
+            T2::C(c, r + if away { d } else { -d })
+        }
+    }
+}
+
+/// Intersections of two traces.
+fn meet(a: T2, b: T2) -> Vec<V2> {
+    match (a, b) {
+        (T2::L(p, d), T2::L(q, e)) => {
+            let det = d[0] * e[1] - d[1] * e[0];
+            if abs(det) < 1e-14 {
+                return Vec::new();
+            }
+            let w = d2v(q, p);
+            let s = (w[0] * e[1] - w[1] * e[0]) / det;
+            alloc::vec![v2(p, d, s)]
+        }
+        (T2::L(p, d), T2::C(c, r)) | (T2::C(c, r), T2::L(p, d)) => {
+            let w = d2v(p, c);
+            let bq = dt2(w, d);
+            let cq = dt2(w, w) - r * r;
+            let disc = bq * bq - cq;
+            if disc < 0.0 {
+                return Vec::new();
+            }
+            let s = sqrt(disc);
+            alloc::vec![v2(p, d, -bq - s), v2(p, d, -bq + s)]
+        }
+        (T2::C(c1, r1), T2::C(c2, r2)) => {
+            let w = d2v(c2, c1);
+            let dd = n2(w);
+            if dd < 1e-14 {
+                return Vec::new();
+            }
+            let x = (dd * dd + r1 * r1 - r2 * r2) / (2.0 * dd);
+            let h2 = r1 * r1 - x * x;
+            if h2 < 0.0 {
+                return Vec::new();
+            }
+            let u = [w[0] / dd, w[1] / dd];
+            let base = v2(c1, u, x);
+            let h = sqrt(h2);
+            alloc::vec![v2(base, [-u[1], u[0]], h), v2(base, [-u[1], u[0]], -h)]
+        }
+    }
+}
+
+/// Foot of p on a trace.
+fn foot(t: T2, p: V2) -> V2 {
+    match t {
+        T2::L(q, d) => v2(q, d, dt2(d2v(p, q), d)),
+        T2::C(c, r) => v2(c, u2(d2v(p, c)), r),
+    }
+}
+
+/// Point at arc length s from e along a trace, in direction `into`.
+fn along(t: T2, e: V2, into: V2, s: f64) -> V2 {
+    match t {
+        T2::L(..) => v2(e, into, s),
+        T2::C(c, r) => {
+            let w = d2v(e, c);
+            let sg = if w[0] * into[1] - w[1] * into[0] > 0.0 { 1.0 } else { -1.0 };
+            let (sn, cs) = sincos(sg * s / r);
+            [c[0] + w[0] * cs - w[1] * sn, c[1] + w[0] * sn + w[1] * cs]
+        }
+    }
+}
+
+/// Midpoint of the trace between e and p (on a circle: the arc through the short side).
+fn mid_on(t: T2, e: V2, p: V2) -> V2 {
+    match t {
+        T2::L(..) => [0.5 * (e[0] + p[0]), 0.5 * (e[1] + p[1])],
+        T2::C(c, r) => v2(c, u2([e[0] + p[0] - 2.0 * c[0], e[1] + p[1] - 2.0 * c[1]]), r),
+    }
+}
+
+/// The tool's 2D boundary: closed list of (point, midpoint of the arc to the next point
+/// or None for a straight segment).
+fn profile(sec: &Sec, b: Blend, e: S) -> R<Vec<(V2, Option<V2>)>> {
+    let bad = |x: f64| Error::new(Code::Geometry, e.0, x);
+    let sg = if sec.convex { -1.0 } else { 1.0 };
+    let (p1, p2, mid) = match b {
+        Blend::Fillet(r) => {
+            if !(r > 0.0) {
+                return fail(Code::InvalidArg, e.0, r);
+            }
+            let o1 = offset(sec.tr[0], sec.e, sec.nout[0], sg * r);
+            let o2 = offset(sec.tr[1], sec.e, sec.nout[1], sg * r);
+            // the centre nearest the bisector guess
+            let guess = v2(v2(sec.e, sec.nout[0], sg * r), sec.nout[1], sg * r);
+            let c = meet(o1, o2).into_iter().min_by(|a, b| n2(d2v(*a, guess)).partial_cmp(&n2(d2v(*b, guess))).unwrap_or(core::cmp::Ordering::Equal)).ok_or(bad(0.0))?;
+            let (p1, p2) = (foot(sec.tr[0], c), foot(sec.tr[1], c));
+            let mut m = u2([p1[0] + p2[0] - 2.0 * c[0], p1[1] + p2[1] - 2.0 * c[1]]);
+            if dt2(m, d2v(sec.e, c)) < 0.0 {
+                m = [-m[0], -m[1]];
+            }
+            (p1, p2, Some(v2(c, m, r)))
+        }
+        Blend::Chamfer(d1, d2) => {
+            if !(d1 > 0.0 && d2 > 0.0) {
+                return fail(Code::InvalidArg, e.0, d1.min(d2));
+            }
+            (along(sec.tr[0], sec.e, sec.into[0], d1), along(sec.tr[1], sec.e, sec.into[1], d2), None)
+        }
+        Blend::ChamferAngle(d, ang) => {
+            if !(d > 0.0 && ang > 0.0 && ang < HALF_PI) {
+                return fail(Code::InvalidArg, e.0, ang);
+            }
+            let p1 = along(sec.tr[0], sec.e, sec.into[0], d);
+            // the chamfer line leaves p1 at `ang` from the face (toward the edge side)
+            let back = u2(d2v(sec.e, p1));
+            let (sn, cs) = sincos(ang);
+            let mut best: Option<V2> = None;
+            for s in [1.0, -1.0] {
+                let dir = [back[0] * cs - s * back[1] * sn, s * back[0] * sn + back[1] * cs];
+                for q in meet(T2::L(p1, dir), sec.tr[1]) {
+                    if dt2(d2v(q, sec.e), sec.into[1]) > 0.0 && dt2(d2v(q, p1), dir) > 0.0 && best.map_or(true, |b| n2(d2v(q, sec.e)) < n2(d2v(b, sec.e))) {
+                        best = Some(q);
+                    }
+                }
+            }
+            (p1, best.ok_or(bad(ang))?, None)
+        }
+    };
+    // contact points must lie on the faces' side of the edge
+    for (k, p) in [p1, p2].iter().enumerate() {
+        if dt2(d2v(*p, sec.e), sec.into[k]) <= 0.0 {
+            return Err(bad(k as f64 + 1.0));
+        }
+    }
+    Ok(alloc::vec![(sec.e, mid_on(sec.tr[0], sec.e, p1).into()), (p1, mid), (p2, Some(mid_on(sec.tr[1], p2, sec.e)))]
+        .into_iter()
+        .map(|(p, m): (V2, Option<V2>)| {
+            // straight trace segments carry no midpoint
+            (p, m)
+        })
+        .collect())
+}
+
+/// Planar face from a 2D profile mapped into 3D by `map`.
+fn profile_face(st: &mut Store, prof: &[(V2, Option<V2>)], lines: [bool; 3], map: &dyn Fn(V2) -> V3) -> R<S> {
+    let vs: Vec<S> = prof.iter().map(|(p, _)| st.vertex(map(*p), 0.0)).collect::<R<Vec<S>>>()?;
+    let mut es = Vec::new();
+    for k in 0..prof.len() {
+        let (a, b) = (vs[k], vs[(k + 1) % vs.len()]);
+        let e = match prof[k].1 {
+            Some(m) if !lines[k] => build::arc3(st, a, map(m), b)?,
+            _ => build::line_edge(st, a, b)?,
+        };
+        es.push(e);
+    }
+    let w = st.wire(&es)?;
+    build::planar_face(st, &[w])
+}
+
+/// Convex polyhedron {x : n_i . x <= h_i} as a solid (None if empty or unbounded).
+pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
+    let n = planes.len();
+    let scale_ = planes.iter().map(|p| abs(p.1)).fold(1.0, max);
+    let eps = 1e-9 * scale_;
+    let mut pts: Vec<V3> = Vec::new();
+    for i in 0..n {
+        for j in i + 1..n {
+            for k in j + 1..n {
+                let (a, b, c) = (planes[i].0, planes[j].0, planes[k].0);
+                let det = dot(a, cross(b, c));
+                if abs(det) < 1e-12 {
+                    continue;
+                }
+                let p = scale(add(add(scale(cross(b, c), planes[i].1), scale(cross(c, a), planes[j].1)), scale(cross(a, b), planes[k].1)), 1.0 / det);
+                if planes.iter().all(|q| dot(q.0, p) <= q.1 + eps) && !pts.iter().any(|x| dist(*x, p) <= eps) {
+                    pts.push(p);
+                }
+            }
+        }
+    }
+    if pts.len() < 4 {
+        return fail(Code::Degenerate, NONE, pts.len() as f64);
+    }
+    let vs: Vec<S> = pts.iter().map(|p| st.vertex(*p, 0.0)).collect::<R<Vec<S>>>()?;
+    let mut edges: Vec<((usize, usize), S)> = Vec::new();
+    let mut faces = Vec::new();
+    for (nrm, h) in planes {
+        let on: Vec<usize> = (0..pts.len()).filter(|&k| abs(dot(*nrm, pts[k]) - h) <= eps).collect();
+        if on.len() < 3 {
+            continue;
+        }
+        let cen = scale(on.iter().fold([0.0; 3], |a, &k| add(a, pts[k])), 1.0 / on.len() as f64);
+        let f = Frame::new(cen, *nrm, None).ok_or(Error::new(Code::Degenerate, NONE, 0.0))?;
+        let mut ord: Vec<(f64, usize)> = on.iter().map(|&k| {
+            let l = f.to_local(pts[k]);
+            (atan2(l[1], l[0]), k)
+        }).collect();
+        ord.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+        let mut es = Vec::new();
+        for m in 0..ord.len() {
+            let (a, b) = (ord[m].1, ord[(m + 1) % ord.len()].1);
+            let key = (a.min(b), a.max(b));
+            let e = match edges.iter().find(|x| x.0 == key) {
+                Some(x) => x.1,
+                None => {
+                    let e = build::line_edge(st, vs[key.0], vs[key.1])?;
+                    edges.push((key, e));
+                    e
+                }
+            };
+            es.push(if a == key.0 { e } else { e.flip() });
+        }
+        let w = st.wire(&es)?;
+        let s = st.g.plane(f)?;
+        faces.push(build::face_auto(st, s, &[w], 0.0)?);
+    }
+    let sh = st.shell(&faces)?;
+    let sh = if mass::volume(st, sh)? < 0.0 {
+        let fl: Vec<S> = faces.iter().map(|f| f.flip()).collect();
+        st.shell(&fl)?
+    } else {
+        sh
+    };
+    st.solid(&[sh])
+}
+
+/// Fillet or chamfer `edges` of `solid`. `refs` optionally names, per edge, the face that
+/// the first distance is measured on (chamfers). Returns the new solid.
+pub fn blend(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S> {
+    st.chk(solid, None)?;
+    if edges.is_empty() {
+        return fail(Code::InvalidArg, NONE, 0.0);
+    }
+    let size = {
+        let bb = mass::bbox(st, solid)?;
+        dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]])
+    };
+    let rad = match b {
+        Blend::Fillet(r) => r,
+        Blend::Chamfer(a, c) => max(a, c),
+        Blend::ChamferAngle(d, a) => d * max(1.0, tan(a)),
+    };
+    if !(rad > 0.0) || rad > size {
+        return fail(Code::InvalidArg, NONE, rad);
+    }
+    let mark = st.mark();
+    let r = run(st, solid, edges, b, refs, rad);
+    if r.is_err() && !cfg!(feature = "debug") {
+        let _ = st.rollback(mark);
+    }
+    r
+}
+
+fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) -> R<S> {
+    // per edge: its faces (reference face first) and its section
+    let mut info: Vec<(S, [EUse; 2], Sec)> = Vec::new();
+    for (i, &e) in edges.iter().enumerate() {
+        st.chk(e, Some(Kind::Edge))?;
+        if st.e[e.i()].c == NONE {
+            return fail(Code::Degenerate, e.0, 0.0);
+        }
+        let mut uses = edge_faces(st, solid, e)?;
+        if let Some(rf) = refs.get(i) {
+            if uses[1].f.idx() == rf.idx() {
+                uses.swap(0, 1);
+            } else if uses[0].f.idx() != rf.idx() && *rf != S::NONE {
+                return fail(Code::InvalidArg, rf.0, i as f64);
+            }
+        }
+        let sec = section(st, e.fwd(), &uses)?;
+        info.push((e.fwd(), uses, sec));
+    }
+    // vertices: how many treated edges meet there
+    let mut vcount: Vec<(u32, u32)> = Vec::new();
+    for (e, _, _) in &info {
+        let ed = st.e[e.i()];
+        for v in ed.v {
+            match vcount.iter_mut().find(|x| x.0 == v) {
+                Some(x) => x.1 += 1,
+                None => vcount.push((v, 1)),
+            }
+        }
+    }
+    let all_edges: Vec<S> = st.explore(solid, Kind::Edge);
+    let degree = |st: &Store, v: u32| all_edges.iter().filter(|e| st.e[e.i()].v.contains(&v) && st.e[e.i()].c != NONE).count() as u32;
+    let mut cut_tools: Vec<S> = Vec::new();
+    let mut fuse_tools: Vec<S> = Vec::new();
+    let mut gen: Vec<(u32, usize)> = Vec::new(); // (edge tag, tool index in its list) per fillet face
+    let mut corner_done: Vec<u32> = Vec::new();
+    for (k, (e, uses, sec)) in info.iter().enumerate() {
+        let ed = st.e[e.i()];
+        let prof = profile(sec, b, *e)?;
+        // straight pieces of the profile: traces that are lines; the blend segment is a
+        // line for chamfers
+        let lines = [matches!(sec.tr[0], T2::L(..)), !matches!(b, Blend::Fillet(_)), matches!(sec.tr[1], T2::L(..))];
+        let free = |v: u32| vcount.iter().find(|x| x.0 == v).map_or(1, |x| x.1) < degree(st, v) || vcount.iter().find(|x| x.0 == v).map_or(1, |x| x.1) == 1;
+        let tool = if !sec.revolved {
+            let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
+            let len_ = ed.t[1] - ed.t[0];
+            // free ends are extended through the end face; ends at a corner blend too
+            // (the union of the tools is cut); concave tools stop at the edge's ends
+            let ext = if sec.convex { 2.0 * rad } else { 0.0 };
+            let (m0, m1) = (if sec.convex || free(ed.v[0]) { ext } else { 0.0 }, if sec.convex || free(ed.v[1]) { ext } else { 0.0 });
+            if !sec.convex {
+                for v in ed.v {
+                    if vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1) > 1 {
+                        return fail(Code::Unsupported, v, 1.0);
+                    }
+                }
+            }
+            let start = madd(sec.origin, d, -m0);
+            let (a3, b3) = (sec.a, sec.b);
+            let face = profile_face(st, &prof, lines, &|p: V2| add(add(start, scale(a3, p[0])), scale(b3, p[1])))?;
+            build::extrude(st, face, scale(d, len_ + m0 + m1))?
+        } else {
+            let Curve::Conic { f, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
+            let closed = ed.v[0] == ed.v[1] && ed.t[1] - ed.t[0] >= TAU - 1e-9;
+            let (a3, b3, o3) = (sec.a, sec.b, sec.origin);
+            let rho = sec.e[0].max(1e-9);
+            let (m_ang, span) = if closed { (0.0, TAU) } else {
+                let m = if sec.convex { min(2.0 * rad / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0]))) } else { 0.0 };
+                (m, ed.t[1] - ed.t[0] + 2.0 * m)
+            };
+            let tr = crate::xform::Tr::rotate(o3, f.z, -m_ang);
+            let face = profile_face(st, &prof, lines, &|p: V2| tr.pt(add(add(o3, scale(a3, p[0])), scale(b3, p[1]))))?;
+            build::revolve(st, face, o3, f.z, span)?
+        };
+        if sec.convex {
+            cut_tools.push(tool);
+            gen.push((ed.tag, cut_tools.len() - 1));
+        } else {
+            fuse_tools.push(tool);
+            gen.push((ed.tag | 0x8000_0000, fuse_tools.len() - 1));
+        }
+        // corner blends: three convex planar faces, all three edges treated
+        for v in ed.v {
+            if corner_done.contains(&v) || vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1) != 3 || degree(st, v) != 3 {
+                continue;
+            }
+            corner_done.push(v);
+            let es3: Vec<usize> = (0..info.len()).filter(|&j| st.e[info[j].0.i()].v.contains(&v)).collect();
+            if es3.iter().any(|&j| !info[j].2.convex || info[j].2.revolved) {
+                return fail(Code::Unsupported, v, 2.0);
+            }
+            let ct = corner(st, solid, v, &es3.iter().map(|&j| &info[j]).collect::<Vec<_>>(), b)?;
+            cut_tools.push(ct);
+        }
+        let _ = (k, uses);
+    }
+    // apply: one cut with every convex tool, one fuse with every concave tool
+    let mut cur = solid;
+    let mut ops: Vec<(u32, Vec<S>, bool)> = Vec::new();
+    if !cut_tools.is_empty() {
+        let mut args = alloc::vec![cur];
+        args.extend_from_slice(&cut_tools);
+        cur = boolean(st, Op::Cut, &args, 0.0)?;
+        ops.push((st.ops.len() as u32 - 1, cut_tools.clone(), false));
+    }
+    if !fuse_tools.is_empty() {
+        let mut args = alloc::vec![cur];
+        args.extend_from_slice(&fuse_tools);
+        cur = boolean(st, Op::Fuse, &args, 0.0)?;
+        ops.push((st.ops.len() as u32 - 1, fuse_tools.clone(), true));
+    }
+    let chk = st.check(cur);
+    if !chk.ok() || st.counts(cur)[Kind::Solid as usize] == 0 {
+        #[cfg(feature = "debug")]
+        unsafe {
+            LAST = cur.0;
+        }
+        return fail(Code::Topology, cur.0, 0.0);
+    }
+    // history of the whole operation
+    let kind = match b {
+        Blend::Fillet(_) => 30,
+        _ => 31,
+    };
+    let mut params = Vec::new();
+    let (x, y) = match b {
+        Blend::Fillet(r) => (r, 0.0),
+        Blend::Chamfer(a, c) => (a, c),
+        Blend::ChamferAngle(a, c) => (a, c),
+    };
+    params.extend_from_slice(&x.to_le_bytes());
+    params.extend_from_slice(&y.to_le_bytes());
+    let mut inputs = alloc::vec![solid];
+    inputs.extend_from_slice(edges);
+    let result_faces: Vec<S> = st.explore(cur, Kind::Face);
+    let rtags: Vec<u32> = result_faces.iter().map(|f| st.f[f.i()].tag).collect();
+    // images of a face tag through the Boolean ops (Modified records, or unchanged)
+    let images = |st: &Store, tag: u32| -> Vec<u32> {
+        let mut cur_t = alloc::vec![tag];
+        for (op, _, _) in &ops {
+            let mut next = Vec::new();
+            for t in &cur_t {
+                let m = st.modified(*op, *t);
+                if m.is_empty() {
+                    if !st.deleted(*op, *t) {
+                        next.push(*t);
+                    }
+                } else {
+                    next.extend(m);
+                }
+            }
+            cur_t = next;
+        }
+        cur_t.retain(|t| rtags.contains(t));
+        cur_t
+    };
+    let mut recs: Vec<(H, u32, u32)> = Vec::new();
+    for f in mass::face_uses(st, solid) {
+        let t = st.f[f.i()].tag;
+        let im = images(st, t);
+        if im.is_empty() {
+            recs.push((H::Deleted, t, 0));
+        } else if im != [t] {
+            for x in im {
+                recs.push((H::Modified, t, x));
+            }
+        }
+    }
+    for (etag, ti) in &gen {
+        let concave = etag & 0x8000_0000 != 0;
+        let tool = if concave { fuse_tools[*ti] } else { cut_tools[*ti] };
+        // the tool's curved / slanted face: not coplanar with either adjacent face, i.e.
+        // the face whose image is new and not a trace of the solid's faces
+        for f in mass::face_uses(st, tool) {
+            let t = st.f[f.i()].tag;
+            for x in images(st, t) {
+                recs.push((H::Generated, etag & 0x7fff_ffff, x));
+            }
+        }
+    }
+    let present: Vec<u32> = st.explore(cur, Kind::Edge).iter().map(|e| st.e[e.i()].tag).collect();
+    for e in edges {
+        let t = st.e[e.i()].tag;
+        if !present.contains(&t) {
+            recs.push((H::Deleted, t, 0));
+        }
+    }
+    let op = st.op_begin(kind, &params, &inputs);
+    for (k, a, c) in recs {
+        st.op_rec(op, k, a, c)?;
+    }
+    st.op_end(op, cur);
+    Ok(cur)
+}
+
+/// Corner tool at vertex v where three treated convex edges between planar faces meet.
+fn corner(st: &mut Store, solid: S, v: u32, es: &[&(S, [EUse; 2], Sec)], b: Blend) -> R<S> {
+    let vp = st.v[v as usize].p;
+    // the three faces (planes) around the corner, outward
+    let mut planes: Vec<(V3, f64)> = Vec::new();
+    for (e, uses, _) in es {
+        for u in uses.iter() {
+            let s = st.f[u.f.i()].s;
+            let Surf::Plane { f } = st.g.surfs[s as usize] else { return fail(Code::Unsupported, e.0, 3.0) };
+            let n = if u.f.rev() { scale(f.z, -1.0) } else { f.z };
+            if !planes.iter().any(|p| dot(p.0, n) > 1.0 - 1e-12 && abs(p.1 - dot(n, f.o)) < 1e-9 * (1.0 + abs(p.1))) {
+                planes.push((n, dot(n, f.o)));
+            }
+        }
+    }
+    if planes.len() != 3 {
+        return fail(Code::Unsupported, v, planes.len() as f64);
+    }
+    let solve3 = |p: &[(V3, f64)]| -> Option<V3> {
+        let (a, b_, c) = (p[0].0, p[1].0, p[2].0);
+        let det = dot(a, cross(b_, c));
+        if abs(det) < 1e-12 {
+            return None;
+        }
+        Some(scale(add(add(scale(cross(b_, c), p[0].1), scale(cross(c, a), p[1].1)), scale(cross(a, b_), p[2].1)), 1.0 / det))
+    };
+    let deg = Error::new(Code::Degenerate, v, 0.0);
+    match b {
+        Blend::Fillet(r) => {
+            // ball centre: on all three planes offset inward by r
+            let off: Vec<(V3, f64)> = planes.iter().map(|p| (p.0, p.1 - r)).collect();
+            let c = solve3(&off).ok_or(deg)?;
+            // corner region: inside the faces, beyond the end planes (normal to each edge
+            // through the centre, toward the vertex)
+            let mut hs = planes.clone();
+            for (e, _, _) in es {
+                let ed = st.e[e.i()];
+                let other = if ed.v[0] == v { ed.v[1] } else { ed.v[0] };
+                let w = unit(sub(st.v[other as usize].p, vp), 1e-300).ok_or(deg)?;
+                hs.push((w, dot(w, c)));
+            }
+            let poly = polyhedron(st, &hs)?;
+            let ball = build::sphere(st, Frame::new(c, [0.0, 0.0, 1.0], None).unwrap(), r)?;
+            let _ = solid;
+            boolean(st, Op::Cut, &[poly, ball], 0.0)
+        }
+        _ => {
+            // the chamfer corners on each face: face plane and the two chamfer planes of
+            // the face's edges at v
+            let mut cham: Vec<(V3, f64)> = Vec::new();
+            for (e, _, sec) in es {
+                let prof = profile(sec, b, *e)?;
+                let map = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
+                let (p1, p2) = (map(prof[1].0), map(prof[2].0));
+                let Curve::Line { d, .. } = st.g.curves[st.e[e.i()].c as usize] else { return fail(Code::Unsupported, e.0, 4.0) };
+                let mut n = unit(cross(sub(p2, p1), d), 1e-300).ok_or(deg)?;
+                // oriented away from the solid's material (toward the edge)
+                if dot(n, sub(st.v[st.e[e.i()].v[0] as usize].p, p1)) < 0.0 {
+                    n = scale(n, -1.0);
+                }
+                cham.push((n, dot(n, p1)));
+            }
+            let mut q: Vec<V3> = Vec::new();
+            for pl in &planes {
+                // the two chamfer planes whose edges lie on this face
+                let mut sel = alloc::vec![*pl];
+                for (j, (e, uses, _)) in es.iter().enumerate() {
+                    let _ = e;
+                    if uses.iter().any(|u| {
+                        let Surf::Plane { f } = st.g.surfs[st.f[u.f.i()].s as usize] else { return false };
+                        let n = if u.f.rev() { scale(f.z, -1.0) } else { f.z };
+                        dot(n, pl.0) > 1.0 - 1e-12
+                    }) {
+                        sel.push(cham[j]);
+                    }
+                }
+                if sel.len() != 3 {
+                    return fail(Code::Unsupported, v, 5.0);
+                }
+                q.push(solve3(&sel).ok_or(deg)?);
+            }
+            let mut n = unit(cross(sub(q[1], q[0]), sub(q[2], q[0])), 1e-300).ok_or(deg)?;
+            if dot(n, sub(vp, q[0])) < 0.0 {
+                n = scale(n, -1.0);
+            }
+            // tetrahedron: inside the three faces, beyond the corner plane
+            let mut hs = planes.clone();
+            hs.push((scale(n, -1.0), -dot(n, q[0])));
+            polyhedron(st, &hs)
+        }
+    }
+}
+
+/// Faces of a solid that use edge e (for the API: pick the reference face).
+pub fn faces_of_edge(st: &Store, solid: S, e: S) -> R<[S; 2]> {
+    let u = edge_faces(st, solid, e)?;
+    Ok([u[0].f, u[1].f])
+}
+
+#[allow(dead_code)]
+fn unused(st: &Store, f: S) -> R<()> {
+    let _ = (finfo(st, f, 0, 1e-7)?, in_face);
+    Ok(())
+}

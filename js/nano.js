@@ -110,8 +110,8 @@ export class Kernel {
   }
   check(s) {
     const valid = !!this.x.nk_check(s);
-    const [freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs, badVertices, badPcurves, badLoops, code, entity] = this._out(11);
-    return { valid, freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs, badVertices, badPcurves, badLoops,
+    const [freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs, badVertices, badPcurves, badLoops, code, entity, selfIntersections, smallEdges, insideOut] = this._out(14);
+    return { valid, freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs, badVertices, badPcurves, badLoops, selfIntersections, smallEdges, insideOut,
       first: valid ? null : { code, codeName: ERRORS[code], entity } };
   }
   euler(s) {

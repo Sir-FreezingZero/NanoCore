@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod api;
+pub mod blend;
 pub mod boolean;
 pub mod build;
 pub mod err;

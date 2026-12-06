@@ -327,7 +327,7 @@ pub extern "C" fn nk_check(root: u32) -> u32 {
         Some(x) => (x.code as u32, x.entity),
         None => (0, NONE),
     };
-    out_u32(&[r.free_edges, r.nonmanifold_edges, r.bad_orientation, r.open_wires, r.bad_tolerance, r.bad_refs, r.bad_vertices, r.bad_pcurves, r.bad_loops, c, e]);
+    out_u32(&[r.free_edges, r.nonmanifold_edges, r.bad_orientation, r.open_wires, r.bad_tolerance, r.bad_refs, r.bad_vertices, r.bad_pcurves, r.bad_loops, c, e, r.self_intersections, r.small_edges, r.inside_out]);
     r.ok() as u32
 }
 /// Euler data to buffer as i32: V E F L S genus (i32::MIN if not integral).

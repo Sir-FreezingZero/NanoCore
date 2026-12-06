@@ -145,7 +145,26 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
                     break;
                 }
             }
-            let m = 0.5 * (a + b);
+            let mut m = 0.5 * (a + b);
+            // |h| is flat at a double root: polish with Newton on h' (central differences
+            // are exact for the local quadratic)
+            let dl = 1e-4 * (ts[i + 1] - ts[i - 1]);
+            for _ in 0..6 {
+                let (hp, h0, hm) = (h(m + dl), h(m), h(m - dl));
+                let d1 = (hp - hm) / (2.0 * dl);
+                let d2 = (hp - 2.0 * h0 + hm) / (dl * dl);
+                if abs(d2) < 1e-300 {
+                    break;
+                }
+                let step = d1 / d2;
+                if !(abs(step) < 2.0 * dl.max(abs(b - a))) {
+                    break;
+                }
+                m -= step;
+                if abs(step) < 1e-15 * (1.0 + abs(m)) {
+                    break;
+                }
+            }
             if abs(h(m)) <= tol {
                 out.push((m, true));
             }

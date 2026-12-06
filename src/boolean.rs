@@ -34,6 +34,18 @@ use alloc::vec::Vec;
 
 const INF: f64 = f64::INFINITY;
 
+/// Half-edges (edge, start vertex, end vertex, start uv, end uv, range) of the last face
+/// whose rebuild failed (diagnostics, feature "debug" only).
+#[cfg(feature = "debug")]
+pub static mut DEBUG: Vec<(u32, u32, u32, V2, V2, [f64; 2])> = Vec::new();
+/// Split points per edge after edge/face interference (edge, owner, points).
+#[cfg(feature = "debug")]
+pub static mut VSRC: Vec<(u32, u32)> = Vec::new();
+#[cfg(feature = "debug")]
+pub static mut SRC: u32 = 0;
+#[cfg(feature = "debug")]
+pub static mut SPLITS: Vec<(u32, u32, Vec<V3>)> = Vec::new();
+
 // ------------------------------------------------------------------ face geometry
 
 /// A face with its sampled (u, v) boundary and boxes.
@@ -282,8 +294,8 @@ struct B<'a> {
     eslot: IdMap,
     edges: Vec<(S, u32)>, // (edge, owner)
     splits: Vec<Vec<(f64, u32)>>,
-    /// edge slot -> its pieces (piece id, same direction)
-    epieces: Vec<Vec<(u32, bool)>>,
+    /// edge slot -> its pieces (piece id, same direction, range on the original edge)
+    epieces: Vec<Vec<(u32, bool, f64, f64)>>,
     pieces: Vec<Piece>,
     pkeys: Vec<(u64, u32)>,
     /// (edge slot, face index, vertex) edge/face hits
@@ -299,9 +311,14 @@ struct B<'a> {
 
 impl<'a> B<'a> {
     fn vtx(&mut self, p: V3) -> R<u32> {
+        self.vtx_r(p, self.tol)
+    }
+
+    /// Pool vertex within `r` (plus its tolerance) of p, or a new one.
+    fn vtx_r(&mut self, p: V3, r: f64) -> R<u32> {
         for &(q, v) in &self.pool {
             let d = dist(p, q);
-            if d <= self.tol + self.st.v[v as usize].tol {
+            if d <= r + self.st.v[v as usize].tol {
                 // the merged vertex must cover the point
                 crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), d * 1.01);
                 return Ok(v);
@@ -309,6 +326,11 @@ impl<'a> B<'a> {
         }
         let v = self.st.vertex(p, self.tol * 0.5)?.idx();
         self.pool.push((p, v));
+        #[cfg(feature = "debug")]
+        unsafe {
+            #[allow(static_mut_refs)]
+            VSRC.push((v, SRC));
+        }
         Ok(v)
     }
 
@@ -431,7 +453,11 @@ impl<'a> B<'a> {
                             let xs = isect::curve_curve(&ca, ed.t, &cb, ed2.t, ftol + ed2.tol);
                             for (ta, tb, _) in xs {
                                 let p = eval::curve(&self.st.g, ed.c, ta).p;
-                                let v = self.vtx(p)?;
+#[cfg(feature = "debug")]
+                                unsafe {
+                                    SRC = 1;
+                                }
+                                let v = self.vtx_r(p, 10.0 * self.tol)?;
                                 self.add_split(slot as u32, ta, v);
                                 let s2 = self.slot(e2);
                                 if s2 != NONE {
@@ -455,7 +481,12 @@ impl<'a> B<'a> {
                             if w == 0 {
                                 continue;
                             }
-                            let v = self.vtx(h.p)?;
+                            // tangential contacts are only known to about sqrt(eps)
+#[cfg(feature = "debug")]
+                            unsafe {
+                                SRC = 2;
+                            }
+                            let v = if h.tangent { self.vtx_r(h.p, 10.0 * self.tol)? } else { self.vtx(h.p)? };
                             self.add_split(slot as u32, h.t, v);
                             self.hits.push((slot as u32, fidx as u32, v));
                             if w == 2 {
@@ -492,10 +523,24 @@ impl<'a> B<'a> {
             let ed = self.st.e[e.i()];
             let (v0, v1) = (self.cv(ed.v[0]), self.cv(ed.v[1]));
             if ed.c == NONE {
-                // degenerate edges stay (local to their face)
+                // degenerate edges stay local to their face; a merged pole vertex gives a
+                // copy on the merged vertex (same 2D curves)
+                let x = if v0 == ed.v[0] {
+                    e
+                } else {
+                    let vs = S::new(Kind::Vertex, v0);
+                    let x = self.st.edge(NONE, ed.t[0], ed.t[1], vs, vs, ed.tol)?;
+                    let mut i = ed.pc;
+                    while i != NONE {
+                        let pc = self.st.pc[i as usize];
+                        self.st.add_pcurve(x, pc.s, pc.c)?;
+                        i = pc.next;
+                    }
+                    x
+                };
                 let id = self.pieces.len() as u32;
-                self.pieces.push(Piece { e, v: [v0, v1], src: e.idx() });
-                self.epieces[slot].push((id, true));
+                self.pieces.push(Piece { e: x, v: [v0, v1], src: e.idx() });
+                self.epieces[slot].push((id, true, ed.t[0], ed.t[1]));
                 continue;
             }
             // a split at the edge's own end vertex is no split (tangential contacts give
@@ -541,7 +586,7 @@ impl<'a> B<'a> {
                         }
                     }
                 };
-                self.epieces[slot].push((pid, same));
+                self.epieces[slot].push((pid, same, ta, tb));
             }
         }
         Ok(())
@@ -602,6 +647,10 @@ impl<'a> B<'a> {
                         let xs = isect::curve_curve(&fa_, brs[i].t, &fb_, brs[j].t, tol);
                         for (ti, tj, _) in xs {
                             let p = eval::curve(&self.st.g, ci, ti).p;
+#[cfg(feature = "debug")]
+                            unsafe {
+                                SRC = 3;
+                            }
                             let v = self.vtx(p)?;
                             extra[i].push((ti, v));
                             extra[j].push((tj, v));
@@ -642,6 +691,28 @@ impl<'a> B<'a> {
                 ps.push((t, v));
             }
         }
+        // any other vertex on the branch inside both faces (crossings of imprinted
+        // edges, tangential contacts) cuts it too
+        for k in 0..self.pool.len() {
+            let (p, v) = self.pool[k];
+            if ps.iter().any(|x| x.1 == v) {
+                continue;
+            }
+            let vt = self.st.v[v as usize].tol;
+            let (t, d) = eval::project_curve(&self.st.g, br.c, br.t[0], br.t[1], p);
+            if d > 10.0 * tol + vt {
+                continue;
+            }
+            let inside = |x: usize| {
+                let fi = &self.faces[x];
+                let (u, w, _) = eval::invert(&self.st.g, fi.s, p, None, [-1e9, 1e9, -1e9, 1e9]);
+                in_face(self.st, fi, [u, w], p, 10.0 * tol + vt) != 0
+            };
+            if inside(a) && inside(b) {
+                ps.push((t, v));
+            }
+        }
+        let g = &self.st.g;
         ps.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
         ps.dedup_by(|x, y| x.1 == y.1);
         let per = if br.closed { br.t[1] - br.t[0] } else { 0.0 };
@@ -685,6 +756,10 @@ impl<'a> B<'a> {
             if !ok(a, self.st, &self.faces) || !ok(b, self.st, &self.faces) {
                 continue;
             }
+#[cfg(feature = "debug")]
+            unsafe {
+                SRC = 4;
+            }
             let (va, vb) = if va == NONE {
                 let v = self.vtx(eval::curve(&self.st.g, br.c, ta).p)?;
                 (v, v)
@@ -724,7 +799,7 @@ impl<'a> B<'a> {
     fn imprints(&mut self) -> R<()> {
         for k in 0..self.on.len() {
             let (slot, fidx) = self.on[k];
-            for &(pid, _) in &self.epieces[slot as usize].clone() {
+            for &(pid, ..) in &self.epieces[slot as usize].clone() {
                 let pe = self.pieces[pid as usize].e;
                 let ed = self.st.e[pe.i()];
                 let m = eval::curve(&self.st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
@@ -771,6 +846,39 @@ impl<'a> B<'a> {
         Ok(c2)
     }
 
+    /// pcurve of edge pe on surface s for one use (reversed or not) whose point at
+    /// parameter t must be at uv `at`. A second use at another lift (a seam) gets the
+    /// edge's second pcurve: forward uses take c[0], reversed ones c[1].
+    fn pc_lift(&mut self, pe: S, s: u32, t: f64, at: V2, reversed: bool, fi: usize) -> R<u32> {
+        let per = self.faces[fi].per;
+        let close = |g: &crate::geom::Geo, c: u32| d2(eval::curve2(g, c, t)[0], at) < 1e-12 * (1.0 + at[0] * at[0] + at[1] * at[1]);
+        if let Some(pc) = self.st.pcurve(pe, s) {
+            for c in pc {
+                if c != NONE && close(&self.st.g, c) {
+                    return Ok(c);
+                }
+            }
+            if pc[1] != NONE {
+                return Ok(if reversed { pc[1] } else { pc[0] });
+            }
+            // a second lift: make the pair
+            let q = eval::curve2(&self.st.g, pc[0], t)[0];
+            let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
+            let c2 = crate::pcurve::shifted(&mut self.st.g, pc[0], sh)?;
+            let pair = if reversed { [pc[0], c2] } else { [c2, pc[0]] };
+            let mut i = self.st.e[pe.i()].pc;
+            while i != NONE {
+                if self.st.pc[i as usize].s == s {
+                    self.st.pc[i as usize].c = pair;
+                    break;
+                }
+                i = self.st.pc[i as usize].next;
+            }
+            return Ok(c2);
+        }
+        self.pc_on(pe, s, &[(t, at)], fi)
+    }
+
     fn half(&self, e: S, c2: u32, t: [f64; 2], va: u32, vb: u32) -> Half {
         let a = eval::curve2(&self.st.g, c2, t[0])[0];
         let b = eval::curve2(&self.st.g, c2, t[1])[0];
@@ -798,7 +906,7 @@ impl<'a> B<'a> {
             if r {
                 ps.reverse();
             }
-            for (pid, same) in ps {
+            for (pid, same, ota, otb) in ps {
                 let pc = self.pieces[pid as usize];
                 let ped = self.st.e[pc.e.i()];
                 // direction of travel along the piece edge
@@ -809,12 +917,10 @@ impl<'a> B<'a> {
                     // same parameter as the original: the original's 2D curve
                     u.c2
                 } else {
-                    // a merged edge: its own pcurve, lifted onto the original's
-                    let oe = self.st.e[u.e.i()];
-                    let p0 = self.st.v[va as usize].p;
-                    let (ot, _) = eval::project_curve(&self.st.g, oe.c, oe.t[0], oe.t[1], p0);
-                    let at = eval::curve2(&self.st.g, u.c2, ot)[0];
-                    self.pc_on(pc.e, s, &[(tt[0], at)], fi)?
+                    // a merged edge: its own pcurve, lifted so that it starts where the
+                    // original's use starts (the original's parameter at that end)
+                    let at = eval::curve2(&self.st.g, u.c2, if r { otb } else { ota })[0];
+                    self.pc_lift(pc.e, s, tt[0], at, !fwd, fi)?
                 };
                 bnd.push(pc.e.idx());
                 hs.push(self.half(if fwd { pc.e } else { pc.e.flip() }, c2, tt, va, vb));
@@ -1008,6 +1114,10 @@ impl<'a> B<'a> {
             out.push(nf.xor(f.rev()));
         }
         if out.is_empty() {
+            #[cfg(feature = "debug")]
+            unsafe {
+                DEBUG = hs.iter().map(|h| (h.e.0, h.va, h.vb, h.a, h.b, h.t)).collect();
+            }
             return fail(Code::Topology, f.0, (hs.len() * 1000 + loops.len()) as f64);
         }
         Ok(out)
@@ -1018,6 +1128,10 @@ impl<'a> B<'a> {
     fn run(&mut self, op: Op) -> R<S> {
         self.init()?;
         self.edge_face()?;
+        #[cfg(feature = "debug")]
+        unsafe {
+            SPLITS = self.edges.iter().zip(self.splits.iter()).map(|((e, o), sp)| (e.idx(), *o, sp.iter().map(|x| self.st.v[x.1 as usize].p).collect())).collect();
+        }
         self.cut_edges()?;
         self.face_face()?;
         self.imprints()?;
@@ -1086,16 +1200,20 @@ impl<'a> B<'a> {
         };
         // object = argument 0, tool(s) = the rest
         let others = |row: &[u8], own: usize, f: &dyn Fn(u8) -> bool| (0..nargs).filter(|&k| k != own).all(|k| f(row[k]));
+        // n-ary rules: a face of argument `own` against every other argument k. A face
+        // coincident with another argument's face in the same direction is kept once
+        // (by the lower index); opposite coincident faces are internal and dropped.
         let fuse = |own: usize, row: &[u8]| -> Option<bool> {
-            if others(row, own, &|c| c == 0) || (others(row, own, &|c| c == 0 || c == 2) && own == 0) { Some(false) } else { None }
+            if (0..nargs).filter(|&k| k != own).all(|k| row[k] == 0 || (row[k] == 2 && k > own)) { Some(false) } else { None }
         };
         let common = |own: usize, row: &[u8]| -> Option<bool> {
-            if others(row, own, &|c| c == 1) || (others(row, own, &|c| c == 1 || c == 2) && own == 0) { Some(false) } else { None }
+            if (0..nargs).filter(|&k| k != own).all(|k| row[k] == 1 || (row[k] == 2 && k > own)) { Some(false) } else { None }
         };
+        // cut: object minus the union of the tools
         let cut = |own: usize, row: &[u8]| -> Option<bool> {
             if own == 0 {
                 if others(row, own, &|c| c == 0 || c == 3) { Some(false) } else { None }
-            } else if row[0] == 1 {
+            } else if row[0] == 1 && (1..nargs).filter(|&k| k != own).all(|k| row[k] == 0 || (row[k] == 2 && k > own)) {
                 Some(true)
             } else {
                 None
@@ -1375,7 +1493,9 @@ pub fn boolean(st: &mut Store, op: Op, args: &[S], fuzzy: f64) -> R<S> {
             Ok(r)
         }
         Err(e) => {
-            let _ = st.rollback(mark);
+            if !cfg!(feature = "debug") {
+                let _ = st.rollback(mark);
+            }
             Err(e)
         }
     }

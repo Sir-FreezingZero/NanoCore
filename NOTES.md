@@ -1,5 +1,21 @@
 # Nano Kernel: Notes
 
+## Milestone 5 in progress (2026-12-05, work-in-progress commit)
+
+Done and tested (native tests; not yet exposed in the wasm/JS API, size report not yet rerun):
+- **Transforms** (src/xform.rs): translate, rotate, uniform scale, mirror as exact similarity transforms of every curve/surface type with diagonal parameter maps for pcurves; reflections reverse wires or flip faces so solids stay outward. tests/m5_xform.rs: 8 shapes (primitives, Boolean results, imported B-spline model) x 6 transforms, all valid, volume/area/centre exact to 1e-9; non-similarity refused.
+- **Fillet (constant radius) and chamfer (two distances; distance + angle)** (src/blend.rs): per-edge 2D section problem (lines/circles across straight edges or in the meridian of circular edges), exact tool solids (extruded or revolved), spherical / tetrahedral corner tools at fully treated convex trihedral corners, applied by one multi-tool Boolean. tests/m5_blend.rs: OCCT fillet_box (r 3), small_fillet (r 0.05), chamfer_box (d 2) match OCCT topology exactly (26/56/24, 26/48/24) and volume/area to 3e-14; single edge, chamfers 2x3 and 2@30deg, mitre of two edges, cylinder rim (torus / cone), concave L-block fillet and chamfer, hole rim after a cut: all exact vs analytic (<= 1e-11).
+- **Validity checking** (src/valid.rs): added wire self-intersection / intersecting wires in (u,v) (tolerance aware), small edges, inside-out solids; report and JS check() extended.
+- **Boolean fixes found by fillets**: n-ary selection rules (tool faces inside other tools), exact lift of merged pcurves (closed curves, seam pairs), degenerate edges on merged pole vertices, branches cut at every vertex on them, tangent roots polished (Newton on h'), tangent/edge-on-surface vertices merged within 10x tolerance.
+- **STEP reader**: the fitted seam of an unaligned periodic band is now the shortest one crossing neither loop. This fixes the known 11752 issue (our new self-intersection check flagged it, as OCCT did on export): the import test set is again 35 strict / 37 within tolerance, all valid.
+- A `debug` cargo feature keeps diagnostics of failed operations (tests only; not in the release build).
+
+Remaining for milestone 5:
+1. Healing: sewing of loose faces (vertex/edge merging within tolerance, pcurve recomputation, shells -> solid) and gap fixing of wires (merge or bridge gaps); tests.
+2. wasm API + JS: fillet, chamfer, chamferAngle, translate/rotate/scale/mirror, sew, fixWire; docs/API.md; JS test m5; demo scenes with screenshots.
+3. Run test_all m5, size report, OCCT validation of exported fillet/chamfer results, update matrix (Fillet, 2 chamfers, 4 transforms, validity, sewing, gap fixing -> expected 66/91), commit milestone 5.
+4. Limitations to record: fillets/chamfers need planar or cylindrical faces parallel to straight edges, or coaxial surfaces of revolution at circular edges; corners need three convex planar faces with all edges treated (else mitre or Unsupported error); concave edges cannot meet other treated edges.
+
 ## Status after milestone 4 (2026-12-05)
 
 **Milestone 4 complete**: one intersection engine (curve/surface, curve/curve, surface/surface), point-in-solid, and the Boolean family (fuse, common, cut, section, split, general fuse) with lineage, fuzzy tolerance and a public intersection API; Boolean scenes in the browser demo, checked by screenshots.

@@ -1189,35 +1189,68 @@ impl<'a, 'b> Reader<'a, 'b> {
                     return Ok(());
                 }
             }
-            // no vertex pair at the same parameter: a seam straight in (u,v) between the
-            // nearest pair; its 3D curve is fitted to the surface and is used by this
-            // face only, so neighbouring faces keep their edges
-            let a = uses[la].clone();
-            let mut bl = uses[lb].clone();
-            let pa = self.ends(&a[0])[0];
-            let (mut ib, mut bd) = (0usize, f64::MAX);
-            for (i, u) in bl.iter().enumerate() {
-                let pb = self.ends(u)[0];
-                let d = abs(eval::rem(pb[k] - pa[k] + 0.5 * per[k], per[k]) - 0.5 * per[k]);
-                if d < bd {
-                    bd = d;
-                    ib = i;
+            // no vertex pair at the same parameter: a seam straight in (u,v) between a
+            // vertex of A and a vertex of B; its 3D curve is fitted to the surface and is
+            // used by this face only, so neighbouring faces keep their edges. Of all
+            // pairs, the shortest seam that crosses neither loop is taken.
+            let mut best: Option<(f64, usize, usize)> = None;
+            let cr = |a: V2, b: V2, c: V2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            for ia in 0..uses[la].len() {
+                for ibc in 0..uses[lb].len() {
+                    let (a, bl, from, pb) = self.seam_layout(&uses[la], &uses[lb], ia, ibc, k, na, nb, per);
+                    let l = sqrt((pb[0] - from[0]) * (pb[0] - from[0]) + (pb[1] - from[1]) * (pb[1] - from[1]));
+                    if best.map_or(false, |b| l >= b.0) || l <= 0.0 {
+                        continue;
+                    }
+                    // the loops' polylines (as laid out) against the seam segment
+                    let mut crosses = false;
+                    'chk: for (lp, back) in [(&a, 0.0), (&bl, 0.0), (&a, -na * per[k]), (&a, na * per[k]), (&bl, -na * per[k]), (&bl, na * per[k])] {
+                        for u in lp.iter() {
+                            let ed = self.st.e[u.e.i()];
+                            let n = 16;
+                            let mut prev: Option<V2> = None;
+                            for i in 0..=n {
+                                let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
+                                let mut q = eval::curve2(&self.st.g, u.c2, t)[0];
+                                q = [q[0] + u.sh[0], q[1] + u.sh[1]];
+                                q[k] += back;
+                                if let Some(p0) = prev {
+                                    let (d1, d2) = (cr(from, pb, p0), cr(from, pb, q));
+                                    let (d3, d4) = (cr(p0, q, from), cr(p0, q, pb));
+                                    let e = 1e-12 * (1.0 + l * l);
+                                    if d1 * d2 < -e && d3 * d4 < -e {
+                                        crosses = true;
+                                        break 'chk;
+                                    }
+                                }
+                                prev = Some(q);
+                            }
+                        }
+                    }
+                    if !crosses {
+                        best = Some((l, ia, ibc));
+                    }
                 }
             }
-            for u in bl.iter_mut().take(ib) {
-                u.sh[k] += nb * per[k];
-            }
-            bl.rotate_left(ib);
+            let (ia, ibc) = best.map_or((0, usize::MAX), |b| (b.1, b.2));
+            let (a, bl, from, _) = if ibc == usize::MAX {
+                // no clean pair: first vertex of A, nearest of B
+                let pa = self.ends(&uses[la][0])[0];
+                let mut ib = 0usize;
+                let mut bd = f64::MAX;
+                for (i, u) in uses[lb].iter().enumerate() {
+                    let pb = self.ends(u)[0];
+                    let d = abs(eval::rem(pb[k] - pa[k] + 0.5 * per[k], per[k]) - 0.5 * per[k]);
+                    if d < bd {
+                        bd = d;
+                        ib = i;
+                    }
+                }
+                self.seam_layout(&uses[la], &uses[lb], 0, ib, k, na, nb, per)
+            } else {
+                self.seam_layout(&uses[la], &uses[lb], ia, ibc, k, na, nb, per)
+            };
             let pb = self.ends(&bl[0])[0];
-            let ua_end = pa[k] + na * per[k];
-            // put B's start next to A's end
-            let shb = per[k] * round((ua_end - pb[k]) / per[k]);
-            for u in bl.iter_mut() {
-                u.sh[k] += shb;
-            }
-            let pb = self.ends(&bl[0])[0];
-            let mut from = pa;
-            from[k] = ua_end;
             let d = [pb[0] - from[0], pb[1] - from[1]];
             let l = sqrt(d[0] * d[0] + d[1] * d[1]);
             let dir = [d[0] / l, d[1] / l];
@@ -1285,6 +1318,33 @@ impl<'a, 'b> Reader<'a, 'b> {
             return Ok(());
         }
         fail(Code::Unsupported, NONE, 22.0 + wrap.len() as f64)
+    }
+
+    /// Loops A and B rotated to start at uses ia and ib, with B moved next to A's end;
+    /// returns (A, B, seam start = A's end, seam end = B's start).
+    #[allow(clippy::too_many_arguments)]
+    fn seam_layout(&self, la: &[Use], lb: &[Use], ia: usize, ib: usize, k: usize, na: f64, nb: f64, per: V2) -> (Vec<Use>, Vec<Use>, V2, V2) {
+        let mut a: Vec<Use> = la.to_vec();
+        for u in a.iter_mut().take(ia) {
+            u.sh[k] += na * per[k];
+        }
+        a.rotate_left(ia);
+        let mut bl: Vec<Use> = lb.to_vec();
+        for u in bl.iter_mut().take(ib) {
+            u.sh[k] += nb * per[k];
+        }
+        bl.rotate_left(ib);
+        let pa = self.ends(&a[0])[0];
+        let ua_end = pa[k] + na * per[k];
+        let pb = self.ends(&bl[0])[0];
+        let shb = per[k] * round((ua_end - pb[k]) / per[k]);
+        for u in bl.iter_mut() {
+            u.sh[k] += shb;
+        }
+        let mut from = pa;
+        from[k] = ua_end;
+        let pb = self.ends(&bl[0])[0];
+        (a, bl, from, pb)
     }
 
     /// v of the singular row (pole) on the material side, if the surface has one.

@@ -195,3 +195,23 @@ fn surface_surface_traced() {
     println!("bezier patch/sphere (traced): {} branches, closed {:?}, worst deviation {:.1e}", r.len(), r.iter().map(|x| x.closed).collect::<Vec<_>>(), worst);
     assert!(r.len() == 1 && r[0].closed && worst < 1e-6);
 }
+
+#[test]
+fn curve_curve_long_lines() {
+    let a = |t: f64| ([10.0, -4.0 + t, 28.0], [0.0, 1.0, 0.0]);
+    let b = |t: f64| ([10.0, 18.0, -4.0 + t], [0.0, 0.0, 1.0]);
+    let r = isect::curve_curve(&a, [0.0, 28.0], &b, [0.0, 38.0], 1e-7);
+    println!("long crossing lines: {:?}", r);
+    assert!(r.len() == 1 && (r[0].0 - 22.0).abs() < 1e-9 && (r[0].1 - 32.0).abs() < 1e-9);
+}
+
+#[test]
+fn plane_through_sphere_centre() {
+    let mut g = Geo::default();
+    let sp = g.sphere(Frame::new([17.0, 3.0, 17.0], [0.0, 0.0, 1.0], None).unwrap(), 3.0).unwrap();
+    let pl = g.plane(Frame::new([17.0, 1.5, 17.0], [0.0, 0.0, 1.0], None).unwrap()).unwrap();
+    let b = curves(isect::surf_surf(&mut g, pl, UV, sp, ANG, &BIG, 1e-7).unwrap());
+    let Curve::Conic { f, a, .. } = g.curves[b[0].c as usize] else { panic!() };
+    println!("plane through centre: circle centre {:?} radius {a}", f.o);
+    assert!((f.o[2] - 17.0).abs() < 1e-12 && (a - 3.0).abs() < 1e-12);
+}
