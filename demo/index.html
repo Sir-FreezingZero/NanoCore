@@ -24,6 +24,8 @@
   .ok { color: #2e8b57; } .bad { color: #c0392b; }
   canvas { width: 100%; height: 100vh; display: block; cursor: grab; }
   .btns { display: flex; gap: 6px; margin-top: 12px; }
+  .views { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
+  .views button { flex: 1 0 22%; padding: 4px 0; font-size: 12px; }
   button { flex: 1; padding: 6px; font: inherit; font-size: 12px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
   button:hover { border-color: var(--acc); }
 </style>
@@ -81,6 +83,7 @@
   </select>
   <label for="defl">Deflection <span id="dv"></span></label>
   <input id="defl" type="range" min="-3" max="0" step="0.25" value="-1.5">
+  <div class="views" id="views"><button data-v="front">Front</button><button data-v="back">Back</button><button data-v="left">Left</button><button data-v="right">Right</button><button data-v="top">Top</button><button data-v="bottom">Bottom</button><button data-v="iso">Iso</button></div>
   <div class="btns"><button id="stl">STL</button><button id="glb">glTF</button><button id="stp">STEP</button><button id="nkb">Native</button></div>
   <div class="btns"><button id="open">Open STEP file…</button><input id="fin" type="file" accept=".step,.stp,.STEP,.STP" hidden></div>
   <table id="info"></table>
@@ -277,6 +280,10 @@ precision mediump float; uniform vec3 col; out vec4 o; void main(){ o = vec4(col
 let overlay = [], extra = [], current = null;
 let geo = null, rx = -1.0, rz = 0.6, zoom = 1, center = [0, 0, 0], radius = 1, lastShape = null;
 // per-scene start views [tilt, turn]
+// standard views (Z up), as [tilt, turn]: the camera sits along the third row of
+// Rx(tilt) Rz(turn); front looks along +Y with X to the right
+const H = Math.PI / 2;
+const STD = { top: [0, 0], bottom: [Math.PI, 0], front: [-H, 0], back: [-H, Math.PI], right: [-H, -H], left: [-H, H] };
 const VIEWS = { knob: [-0.75, 0.6], roundedplate: [-0.85, 0.5], octant: [-0.95, 0.6 + Math.PI * 0.75], lens: [-1.15, 0.3], steinmetz: [-1.0, 0.75] };
 function upload(mesh) {
   const buf = (d, t = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(t, b); gl.bufferData(t, d, gl.STATIC_DRAW); return b; };
@@ -392,6 +399,23 @@ function refresh() {
 }
 $('shape').onchange = refresh; $('defl').oninput = refresh;
 let drag = null;
+// a standard view of the current shape (also used by tools/demo_check.mjs)
+window.setView = (name) => {
+  const v = name === 'iso' ? (VIEWS[$('shape').value] || [-1.0, 0.6]) : STD[name];
+  if (!v) return false;
+  [rx, rz] = v;
+  zoom = 1;
+  draw();
+  return true;
+};
+// screen right, screen up and towards-the-viewer directions in model space
+window.viewBasis = () => {
+  const [cx, sx, cz, sz] = [Math.cos(rx), Math.sin(rx), Math.cos(rz), Math.sin(rz)];
+  return [[cz, -sz, 0], [cx * sz, cx * cz, -sx], [sx * sz, sx * cz, cx]];
+};
+// a standard view of the current shape as a PNG data URL (drawn and read in one go)
+window.viewImage = (name) => { if (!window.setView(name)) return null; return cv.toDataURL('image/png'); };
+for (const b of document.querySelectorAll('#views button')) b.onclick = () => window.setView(b.dataset.v);
 cv.onpointerdown = e => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); };
 cv.onpointermove = e => { if (!drag) return; rz += (e.clientX - drag[0]) * 0.01; rx += (e.clientY - drag[1]) * 0.01; drag = [e.clientX, e.clientY]; draw(); };
 let down = null;

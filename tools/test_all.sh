@@ -32,6 +32,11 @@ mkdir -p reports
   echo "== release build + JS end-to-end tests on the shipped package"
   ./tools/build.sh && for t in tests/js/*.test.mjs; do echo "-- $t"; node "$t"; echo "exit: $?"; done
   echo
+  echo "== demo: every scene at its start view and from the six standard views (reports/demo-<scene>-views.png)"
+  node tools/demo_check.mjs 2>&1; node -e "
+    const fs = require('fs'); const n = fs.readdirSync('reports').filter((f) => f.endsWith('-views.png')).length;
+    console.log('six-view sheets in reports/: ' + n);"
+  echo
   echo "== benchmarks (tests/js/bench.mjs)"
   node tests/js/bench.mjs
 } 2>&1 | tee "$OUT"
