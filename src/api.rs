@@ -392,7 +392,9 @@ pub extern "C" fn nk_hist(op: u32, kind: u32, tag: u32) -> u32 {
             out_u32(&v);
             v.len() as u32
         }
-        _ => st.deleted(op, tag) as u32,
+        2 => st.deleted(op, tag) as u32,
+        // the id of the latest operation
+        _ => (st.ops.len() as u32).wrapping_sub(1),
     }
 }
 
@@ -704,4 +706,85 @@ pub extern "C" fn nk_step_write(root: u32, schema: u32) -> u32 {
             NONE
         }
     }
+}
+
+// ------------------------------------------------------------------ milestone 4
+
+/// Boolean family on n argument shapes in the buffer (argument 0 = object, the rest
+/// tools): op 0 fuse, 1 common, 2 cut, 3 section, 4 split, 5 general fuse.
+#[no_mangle]
+pub extern "C" fn nk_bool(op: u32, n: u32, fuzzy: f64) -> u32 {
+    use crate::boolean::Op;
+    let args = buf_refs(n as usize);
+    let op = match op {
+        0 => Op::Fuse,
+        1 => Op::Common,
+        2 => Op::Cut,
+        3 => Op::Section,
+        4 => Op::Split,
+        5 => Op::General,
+        _ => return ret(Err(Error::new(Code::InvalidArg, NONE, op as f64))),
+    };
+    ret(guard().and_then(|_| crate::boolean::boolean(k(), op, &args, fuzzy)))
+}
+/// Point in solid: 0 outside, 1 inside, 2 on the boundary.
+#[no_mangle]
+pub extern "C" fn nk_classify(root: u32, x: f64, y: f64, z: f64, tol: f64) -> u32 {
+    let st = k();
+    ret_u(crate::boolean::classify(st, S(root), [x, y, z], tol.max(st.tol.lin)).map(|c| c as u32))
+}
+/// Curve/surface intersection: hits (t, x, y, z, u, v) to the buffer; returns the
+/// count, or NONE - 1 when the curve lies on the surface.
+#[no_mangle]
+pub extern "C" fn nk_isect_cs(c: u32, t0: f64, t1: f64, s: u32) -> u32 {
+    let st = k();
+    if let Err(e) = st.g.chk_curve(c).and(st.g.chk_surf(s)) {
+        return ret_u(Err(e));
+    }
+    match crate::isect::curve_surf(&st.g, c, t0, t1, s, st.tol.lin) {
+        None => NONE - 1,
+        Some(h) => {
+            let v: Vec<f64> = h.iter().flat_map(|x| [x.t, x.p[0], x.p[1], x.p[2], x.uv[0], x.uv[1]]).collect();
+            out_f64(&v);
+            h.len() as u32
+        }
+    }
+}
+/// Surface/surface intersection within the 3D box in the buffer (6 numbers): branches
+/// (curve id, t0, t1, closed, tangent) to the buffer; returns the count, or NONE - 1
+/// for coincident surfaces.
+#[no_mangle]
+pub extern "C" fn nk_isect_ss(s1: u32, s2: u32) -> u32 {
+    let b = buf_f64(6);
+    let st = k();
+    if let Err(e) = st.g.chk_surf(s1).and(st.g.chk_surf(s2)) {
+        return ret_u(Err(e));
+    }
+    let bx = [b[0], b[1], b[2], b[3], b[4], b[5]];
+    let (p1, p2) = (crate::isect::param_box(&st.g, s1, &bx), crate::isect::param_box(&st.g, s2, &bx));
+    let tol = st.tol.lin;
+    match crate::isect::surf_surf(&mut st.g, s1, p1, s2, p2, &bx, tol) {
+        Ok(crate::isect::Ss::Coincident) => NONE - 1,
+        Ok(crate::isect::Ss::Curves(c)) => {
+            let v: Vec<f64> = c.iter().flat_map(|x| [x.c as f64, x.t[0], x.t[1], x.closed as u32 as f64, x.tangent as u32 as f64]).collect();
+            out_f64(&v);
+            c.len() as u32
+        }
+        Err(e) => ret_u(Err(e)),
+    }
+}
+/// Curve/curve intersection (3D): (t1, t2, distance) per point to the buffer; count.
+#[no_mangle]
+pub extern "C" fn nk_isect_cc(c1: u32, a0: f64, a1: f64, c2: u32, b0: f64, b1: f64) -> u32 {
+    let st = k();
+    if let Err(e) = st.g.chk_curve(c1).and(st.g.chk_curve(c2)) {
+        return ret_u(Err(e));
+    }
+    let g = &st.g;
+    let fa = |t: f64| { let d = crate::eval::curve(g, c1, t); (d.p, d.d1) };
+    let fb = |t: f64| { let d = crate::eval::curve(g, c2, t); (d.p, d.d1) };
+    let r = crate::isect::curve_curve(&fa, [a0, a1], &fb, [b0, b1], st.tol.lin.max(1e-9));
+    let v: Vec<f64> = r.iter().flat_map(|x| [x.0, x.1, x.2]).collect();
+    out_f64(&v);
+    r.len() as u32
 }

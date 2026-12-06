@@ -53,7 +53,9 @@
   "mass": "query",
   "step": "step",
   "io": "io",
-  "valid": "heal"
+  "valid": "heal",
+  "boolean": "bool",
+  "pcurve": "geom"
  },
  "export_map": {
   "nk_mesh": "mesh",
@@ -80,6 +82,13 @@
   "nk_hist": "lineage",
   "nk_tag": "lineage",
   "nk_tol_set": "core_types",
-  "nk_tol_get": "core_types"
+  "nk_tol_get": "core_types",
+  "nk_bool": "bool",
+  "nk_classify": "bool",
+  "nk_isect_cs": "isect",
+  "nk_isect_ss": "isect",
+  "nk_isect_cc": "isect",
+  "nk_step_read": "step",
+  "nk_step_write": "step"
  }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent validation of kernel-exported STEP files with OCCT.
 
-Reads every file in target/step_out/ (written by tests/m3_export.rs), checks that OCCT
+Reads every file in target/step_out/ (or the directory given as argument) (written by tests/m3_export.rs), checks that OCCT
 imports it, that BRepCheck_Analyzer reports it valid, and that OCCT's volume and area
 (adaptive integration, eps 1e-9) agree with the kernel's values in
 kernel_values.json / imported_values.json. Exit status 1 on any failure.
@@ -14,9 +14,9 @@ from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-D = os.path.join(ROOT, "target/step_out")
+D = os.path.join(ROOT, sys.argv[1] if len(sys.argv) > 1 else "target/step_out")
 vals = {}
-for j in ("kernel_values.json", "imported_values.json"):
+for j in ("kernel_values.json", "imported_values.json", "values.json"):
     p = os.path.join(D, j)
     if os.path.exists(p):
         vals.update(json.load(open(p)))

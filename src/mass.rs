@@ -310,7 +310,7 @@ fn grow(b: &mut [f64; 6], p: V3) {
 }
 
 /// Extremes of an edge's curve along each axis inside its range.
-fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
+pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
     let ed = &st.e[e.i()];
     for v in ed.v {
         grow(b, st.v[v as usize].p);

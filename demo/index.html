@@ -36,6 +36,15 @@
     <option value="torus">Torus R 10, r 2</option>
     <option value="star">Star with hole, extruded</option>
     <option value="vase">Bezier profile, revolved 270 deg</option>
+    <optgroup label="Booleans">
+      <option value="plate">Plate with 9 holes (cut)</option>
+      <option value="boxsphere">Box + sphere on a face (fuse)</option>
+      <option value="octant">Sphere minus box (cut through the poles)</option>
+      <option value="lens">Lens: common of two spheres</option>
+      <option value="steinmetz">Steinmetz: common of two cylinders</option>
+      <option value="coplanar">Partly coplanar boxes (fuse)</option>
+      <option value="bracket">10-feature bracket</option>
+    </optgroup>
   </select>
   <label for="defl">Deflection <span id="dv"></span></label>
   <input id="defl" type="range" min="-3" max="0" step="0.25" value="-1.5">
@@ -66,8 +75,31 @@ function build(name) {
       const w = k.wire([k.lineEdge(a0, p0), k.edge(c, 0, 1, p0, p1), k.lineEdge(p1, a1), k.lineEdge(a1, a0)]);
       return k.revolve(k.planarFace([w]), [0, 0, 0], [0, 0, 1], 1.5 * Math.PI);
     }
+    case 'plate': {
+      let p = k.box(60, 60, 8);
+      for (let i = 0; i < 9; i++) p = k.cut(p, k.cylinder(4 + (i % 3), 20, at([12 + (i % 3) * 18, 12 + Math.floor(i / 3) * 18, -5])));
+      return p;
+    }
+    case 'boxsphere': return k.fuse(k.box(10, 10, 10), k.sphere(4, at([5, 5, 10])));
+    case 'octant': return k.cut(k.sphere(10), k.box(20, 20, 20));
+    case 'lens': return k.common(k.sphere(10), k.sphere(10, at([12, 0, 0])));
+    case 'steinmetz': return k.common(k.cylinder(4, 20, at([0, 0, -10])), k.cylinder(4, 20, { origin: [-10, 0, 0], axis: [1, 0, 0], xDir: [0, 1, 0] }));
+    case 'coplanar': return k.fuse(k.box(10, 10, 10), k.box(10, 10, 10, at([5, 5, 0])));
+    case 'bracket': {
+      let p = k.box(100, 60, 20);
+      p = k.cut(p, k.cylinder(8, 30, at([25, 30, -5])));
+      p = k.cut(p, k.cylinder(8, 30, at([75, 30, -5])));
+      p = k.fuse(p, k.cylinder(12, 15, at([50, 30, 18])));
+      p = k.cut(p, k.box(20, 70, 8, at([40, -5, -1])));
+      p = k.fuse(p, k.sphere(6, at([50, 30, 33])));
+      p = k.cut(p, k.cylinder(3, 60, at([50, 30, -10])));
+      p = k.cut(p, k.box(6, 6, 30, at([5, 5, -5])));
+      p = k.fuse(p, k.box(10, 10, 5, at([85, 45, 19])));
+      return p;
+    }
   }
 }
+function at(o) { return { origin: o, axis: [0, 0, 1], xDir: [1, 0, 0] }; }
 
 // ---- minimal WebGL renderer
 const cv = $('c'), gl = cv.getContext('webgl2', { antialias: true });
@@ -84,7 +116,9 @@ const L = prog(`#version 300 es
 in vec3 p; uniform mat4 m; void main(){ gl_Position = m * vec4(p, 1.0) * vec4(1,1,-0.02,1) + vec4(0,0,-0.0005,0); }`,
 `#version 300 es
 precision mediump float; uniform vec3 col; out vec4 o; void main(){ o = vec4(col, 1.0); }`);
-let geo = null, rx = -1.0, rz = 0.6, zoom = 1, center = [0, 0, 0], radius = 1;
+let geo = null, rx = -1.0, rz = 0.6, zoom = 1, center = [0, 0, 0], radius = 1, lastShape = null;
+// per-scene start views [tilt, turn]
+const VIEWS = { octant: [-0.95, 0.6 + Math.PI * 0.75], lens: [-1.15, 0.3], steinmetz: [-1.0, 0.75] };
 function upload(mesh) {
   const buf = (d, t = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(t, b); gl.bufferData(t, d, gl.STATIC_DRAW); return b; };
   // edges as line segments
@@ -141,6 +175,16 @@ function refresh() {
   const bb = k.boundingBox(s), c = k.counts(s), chk = k.check(s), eu = k.euler(s);
   center = bb.min.map((v, i) => (v + bb.max[i]) / 2);
   radius = Math.hypot(...bb.max.map((v, i) => v - bb.min[i])) / 2 * 1.15;
+  // seam edges (used twice by the same face) are parameterisation, not shape: hide them
+  const seams = new Set();
+  for (const f of k.explore(s, 'face')) {
+    const seen = new Map();
+    for (const w of k.children(f)) for (const e of k.children(w)) { const i = e & 0x0fffffff; seen.set(i, (seen.get(i) || 0) + 1); }
+    for (const [i, n] of seen) if (n > 1) seams.add(i);
+  }
+  mesh.edges = mesh.edges.filter((e) => !seams.has(e.edge & 0x0fffffff));
+  const view = VIEWS[$('shape').value] || [-1.0, 0.6];
+  if (lastShape !== $('shape').value) { [rx, rz] = view; zoom = 1; lastShape = $('shape').value; }
   upload(mesh); draw();
   const f = x => x.toFixed(4);
   const rows = [

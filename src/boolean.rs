@@ -1,0 +1,1382 @@
+//! Booleans (fuse, common, cut), section, split and general fuse, plus point-in-solid.
+//!
+//! One pipeline (in the spirit of OCCT's General Fuse) serves every operation:
+//!  1. edge/face interference: each edge of one argument against each face of the
+//!     others (curve/surface intersection). Hits inside a face become vertices that
+//!     split the edge; hits on a face's boundary also split that boundary edge. An edge
+//!     lying in the other face's surface is intersected with that face's boundary edges
+//!     (curve/curve) and its pieces inside the face are imprinted on it (coplanar faces).
+//!  2. edges are cut into pieces at those vertices. A registry of pieces keyed by their
+//!     end vertices and midpoint merges coincident edges of different arguments, so a
+//!     shared boundary is one edge.
+//!  3. face/face: surface/surface intersection of every overlapping face pair; branches
+//!     are cut at the edge/face vertices that lie on them, and pieces inside both faces
+//!     become section edges (reusing an existing edge when they coincide with one).
+//!  4. every face with new edges is rebuilt: a half-edge graph in its (u, v) plane,
+//!     loops traced with the smallest clockwise turn, outer loops (counter-clockwise)
+//!     and holes assembled into faces on the same surface.
+//!  5. each face is classified against the other arguments (IN / OUT / ON with the same
+//!     or opposite normal) by point-in-solid, and selected per operation.
+//!  6. selected faces are sewn into shells by their shared edges (edges with more than
+//!     two faces are paired by the angular order of the faces around them), shells are
+//!     made outward / voids and grouped into solids.
+//! History: split faces are Modified, faces without image Deleted, section edges
+//! Generated from both faces.
+
+use crate::err::{fail, Code, Error, R, NONE};
+use crate::eval;
+use crate::isect::{self, Ss};
+use crate::lineage::H;
+use crate::mass;
+use crate::math::*;
+use crate::topo::{IdMap, Kind, Store, S};
+use alloc::vec::Vec;
+
+const INF: f64 = f64::INFINITY;
+
+// ------------------------------------------------------------------ face geometry
+
+/// A face with its sampled (u, v) boundary and boxes.
+pub struct FInfo {
+    pub f: S,
+    pub owner: u32,
+    pub s: u32,
+    pub loops: Vec<Vec<V2>>,
+    pub uvb: [f64; 4],
+    pub b3: [f64; 6],
+    pub per: [f64; 2],
+}
+
+pub fn finfo(st: &Store, f: S, owner: u32, tol: f64) -> R<FInfo> {
+    let s = st.f[f.i()].s;
+    let loops = mass::uv_loops(st, f, 4)?;
+    let mut uvb = [INF, -INF, INF, -INF];
+    for l in &loops {
+        for p in l {
+            uvb = [min(uvb[0], p[0]), max(uvb[1], p[0]), min(uvb[2], p[1]), max(uvb[3], p[1])];
+        }
+    }
+    let mut b3 = mass::bbox(st, f)?;
+    let pad = tol + st.f[f.i()].tol;
+    for k in 0..3 {
+        b3[k] -= pad;
+        b3[k + 3] += pad;
+    }
+    Ok(FInfo { f, owner, s, loops, uvb, b3, per: eval::periods(&st.g, s) })
+}
+
+fn boxes_meet(a: &[f64; 6], b: &[f64; 6]) -> bool {
+    (0..3).all(|k| a[k] <= b[k + 3] && b[k] <= a[k + 3])
+}
+
+/// Distance from p to the boundary edges of face f.
+fn boundary_dist(st: &Store, f: S, p: V3) -> f64 {
+    let mut d = INF;
+    for e in st.explore(f, Kind::Edge) {
+        let ed = &st.e[e.i()];
+        if ed.c == NONE {
+            d = min(d, dist(st.v[ed.v[0] as usize].p, p));
+        } else {
+            d = min(d, eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], p).1);
+        }
+    }
+    d
+}
+
+/// 0 outside, 1 inside, 2 on the boundary (within tol) for a point p on the face's
+/// surface with parameters uv (any period).
+pub fn in_face(st: &Store, fi: &FInfo, uv: V2, p: V3, tol: f64) -> u8 {
+    if boundary_dist(st, fi.f, p) <= tol {
+        return 2;
+    }
+    for ku in -2i32..=2 {
+        for kv in -2i32..=2 {
+            if (ku != 0 && fi.per[0] == 0.0) || (kv != 0 && fi.per[1] == 0.0) {
+                continue;
+            }
+            let q = [uv[0] + ku as f64 * fi.per[0], uv[1] + kv as f64 * fi.per[1]];
+            if q[0] < fi.uvb[0] - 1e-9 || q[0] > fi.uvb[1] + 1e-9 || q[1] < fi.uvb[2] - 1e-9 || q[1] > fi.uvb[3] + 1e-9 {
+                continue;
+            }
+            if mass::inside_uv(&fi.loops, q) {
+                return 1;
+            }
+        }
+    }
+    0
+}
+
+/// A point well inside the face: candidates at the middle of the inside intervals of
+/// several scanlines through its uv loops; the one farthest from the boundary wins.
+fn interior_uv(fi: &FInfo) -> Option<V2> {
+    let mut best: Option<(f64, V2)> = None;
+    let segdist = |p: V2| -> f64 {
+        let mut d = INF;
+        for l in &fi.loops {
+            for i in 0..l.len() {
+                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                let ab = [b[0] - a[0], b[1] - a[1]];
+                let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+                let t = if l2 > 0.0 { clamp(((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2, 0.0, 1.0) } else { 0.0 };
+                d = min(d, d2(p, [a[0] + ab[0] * t, a[1] + ab[1] * t]));
+            }
+        }
+        sqrt(d)
+    };
+    for k in 1..16 {
+        // fractions spread over (0, 1) without hitting simple ratios
+        let x = k as f64 * 0.618_033_988_749_894_8;
+        let frac = x - floor(x);
+        let v = fi.uvb[2] + (fi.uvb[3] - fi.uvb[2]) * frac;
+        let mut xs: Vec<f64> = Vec::new();
+        for l in &fi.loops {
+            for i in 0..l.len() {
+                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                if (a[1] <= v) != (b[1] <= v) {
+                    xs.push(a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+                }
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+        for w in xs.windows(2) {
+            let m = [0.5 * (w[0] + w[1]), v];
+            if w[1] - w[0] <= 0.0 || !mass::inside_uv(&fi.loops, m) {
+                continue;
+            }
+            let d = segdist(m);
+            if best.map_or(true, |b| d > b.0) {
+                best = Some((d, m));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+// ------------------------------------------------------------------ point in solid
+
+/// Classify point p against a solid (or compound of solids, or closed shells):
+/// 0 outside, 1 inside, 2 on the boundary. Ray parity over exact line/surface hits; a ray
+/// that grazes a face or meets an edge is replaced by another direction.
+pub fn classify(st: &Store, shape: S, p: V3, tol: f64) -> R<u8> {
+    let faces = mass::face_uses(st, shape);
+    let mut infos = Vec::with_capacity(faces.len());
+    for &f in &faces {
+        infos.push(finfo(st, f, 0, tol)?);
+    }
+    Ok(classify_in(st, &infos, p, tol).0)
+}
+
+/// As `classify`, over prepared faces; also returns the face index for ON.
+fn classify_in(st: &Store, faces: &[FInfo], p: V3, tol: f64) -> (u8, usize) {
+    let mut bb = [INF, INF, INF, -INF, -INF, -INF];
+    for fi in faces {
+        for k in 0..3 {
+            bb[k] = min(bb[k], fi.b3[k]);
+            bb[k + 3] = max(bb[k + 3], fi.b3[k + 3]);
+        }
+    }
+    // on the boundary
+    for (i, fi) in faces.iter().enumerate() {
+        if (0..3).any(|k| p[k] < fi.b3[k] - tol || p[k] > fi.b3[k + 3] + tol) {
+            continue;
+        }
+        let mut h = None;
+        if abs(isect::fval(&st.g, fi.s, p, &mut h).0) <= tol {
+            let (u, v, _) = eval::invert(&st.g, fi.s, p, h, [-1e9, 1e9, -1e9, 1e9]);
+            if in_face(st, fi, [u, v], p, tol) != 0 {
+                return (2, i);
+            }
+        }
+    }
+    if (0..3).any(|k| p[k] < bb[k] || p[k] > bb[k + 3]) {
+        return (0, 0);
+    }
+    let diag = dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]);
+    const DIRS: [V3; 6] = [[0.5773, 0.5774, 0.5775], [-0.7071, 0.2357, 0.6667], [0.267, -0.8018, 0.5345], [0.1, 0.2, -0.9747], [-0.6, -0.64, -0.48], [0.9285, -0.2785, 0.2459]];
+    'dirs: for d in DIRS {
+        let d = unit(d, 1e-300).unwrap();
+        let l = diag * 2.0 + 1.0;
+        let mut n = 0u32;
+        for fi in faces {
+            // ray segment box against face box
+            let (mut t0, mut t1) = (0.0, l);
+            for k in 0..3 {
+                if abs(d[k]) < 1e-300 {
+                    if p[k] < fi.b3[k] || p[k] > fi.b3[k + 3] {
+                        t1 = -1.0;
+                    }
+                } else {
+                    let (a, b) = ((fi.b3[k] - p[k]) / d[k], (fi.b3[k + 3] - p[k]) / d[k]);
+                    t0 = max(t0, min(a, b));
+                    t1 = min(t1, max(a, b));
+                }
+            }
+            if t1 < t0 {
+                continue;
+            }
+            for h in isect::line_surf(&st.g, p, d, max(0.0, t0 - tol), t1 + tol, fi.s, tol * 0.1) {
+                if h.t <= tol {
+                    continue;
+                }
+                match in_face(st, fi, h.uv, h.p, tol * 10.0) {
+                    0 => {}
+                    1 if !h.tangent => {
+                        // grazing incidence is ambiguous too
+                        let e = eval::surf(&st.g, fi.s, h.uv[0], h.uv[1]);
+                        let nn = unit(eval::normal(&e), 1e-300).unwrap_or(d);
+                        if abs(dot(nn, d)) < 1e-3 {
+                            continue 'dirs;
+                        }
+                        n += 1;
+                    }
+                    _ => continue 'dirs,
+                }
+            }
+        }
+        return ((n & 1) as u8, 0);
+    }
+    (0, 0)
+}
+
+// ------------------------------------------------------------------ the pipeline
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Op {
+    Fuse,
+    Common,
+    Cut,
+    Section,
+    Split,
+    General,
+}
+
+#[derive(Clone, Copy)]
+struct Piece {
+    e: S,
+    v: [u32; 2],
+    /// original edge it was cut from (pcurves copied), NONE for section edges
+    src: u32,
+}
+
+/// One oriented use of an edge in a face's (u, v) plane.
+#[derive(Clone, Copy)]
+struct Half {
+    e: S,
+    c2: u32,
+    t: [f64; 2],
+    a: V2,
+    b: V2,
+    va: u32,
+    vb: u32,
+}
+
+struct B<'a> {
+    st: &'a mut Store,
+    tol: f64,
+    args: Vec<S>,
+    faces: Vec<FInfo>,
+    /// vertex pool: (point, vertex index); `canon` maps original vertices
+    pool: Vec<(V3, u32)>,
+    canon: IdMap,
+    /// edge index -> slot in `splits`
+    eslot: IdMap,
+    edges: Vec<(S, u32)>, // (edge, owner)
+    splits: Vec<Vec<(f64, u32)>>,
+    /// edge slot -> its pieces (piece id, same direction)
+    epieces: Vec<Vec<(u32, bool)>>,
+    pieces: Vec<Piece>,
+    pkeys: Vec<(u64, u32)>,
+    /// (edge slot, face index, vertex) edge/face hits
+    hits: Vec<(u32, u32, u32)>,
+    /// (edge slot, face index) edges lying in a face's surface
+    on: Vec<(u32, u32)>,
+    /// face index -> internal (section / imprint) pieces
+    inner: Vec<Vec<u32>>,
+    /// section pieces with the face pair that generated them
+    sections: Vec<(u32, u32, u32)>,
+    op: u32,
+}
+
+impl<'a> B<'a> {
+    fn vtx(&mut self, p: V3) -> R<u32> {
+        for &(q, v) in &self.pool {
+            let d = dist(p, q);
+            if d <= self.tol + self.st.v[v as usize].tol {
+                // the merged vertex must cover the point
+                crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), d * 1.01);
+                return Ok(v);
+            }
+        }
+        let v = self.st.vertex(p, self.tol * 0.5)?.idx();
+        self.pool.push((p, v));
+        Ok(v)
+    }
+
+    fn slot(&self, e: S) -> u32 {
+        self.eslot.get(e.idx()).unwrap_or(NONE)
+    }
+
+    fn add_split(&mut self, slot: u32, t: f64, v: u32) {
+        let s = &mut self.splits[slot as usize];
+        if !s.iter().any(|x| x.1 == v) {
+            s.push((t, v));
+        }
+    }
+
+    /// Register a piece (v0 -> v1 along edge e, whose midpoint is m); an existing piece
+    /// with the same ends and midpoint is returned instead (same direction flag).
+    fn piece(&mut self, e: S, v: [u32; 2], m: V3, src: u32) -> (u32, bool) {
+        let key = pkey(v);
+        let lo = self.pkeys.partition_point(|x| x.0 < key);
+        let mut i = lo;
+        while i < self.pkeys.len() && self.pkeys[i].0 == key {
+            let pid = self.pkeys[i].1;
+            let pe = self.pieces[pid as usize].e;
+            if self.st.e[pe.i()].c != NONE && self.st.e[e.i()].c != NONE {
+                let ed = self.st.e[pe.i()];
+                let d = eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], m).1;
+                if d <= 10.0 * self.tol + ed.tol {
+                    let same = self.pieces[pid as usize].v == v;
+                    return (pid, same || v[0] == v[1]);
+                }
+            }
+            i += 1;
+        }
+        self.pieces.push(Piece { e, v, src });
+        let id = self.pieces.len() as u32 - 1;
+        self.pkeys.insert(lo, (key, id));
+        (id, true)
+    }
+
+    fn init(&mut self) -> R<()> {
+        for (k, &a) in self.args.clone().iter().enumerate() {
+            for f in mass::face_uses(self.st, a) {
+                let fi = finfo(self.st, f, k as u32, self.tol)?;
+                self.faces.push(fi);
+            }
+            for v in self.st.explore(a, Kind::Vertex) {
+                let p = self.st.v[v.i()].p;
+                let c = {
+                    let mut found = NONE;
+                    for &(q, w) in &self.pool {
+                        if dist(p, q) <= self.tol + self.st.v[w as usize].tol + self.st.v[v.i()].tol {
+                            found = w;
+                            break;
+                        }
+                    }
+                    if found == NONE {
+                        self.pool.push((p, v.idx()));
+                        v.idx()
+                    } else {
+                        let d = dist(p, self.st.v[found as usize].p) + self.st.v[v.i()].tol;
+                        crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, found), d * 1.01);
+                        found
+                    }
+                };
+                self.canon.insert(v.idx(), c);
+            }
+            for e in self.st.explore(a, Kind::Edge) {
+                if self.eslot.get(e.idx()).is_none() {
+                    self.eslot.insert(e.idx(), self.edges.len() as u32);
+                    self.edges.push((e.fwd(), k as u32));
+                    self.splits.push(Vec::new());
+                }
+            }
+        }
+        self.inner = (0..self.faces.len()).map(|_| Vec::new()).collect();
+        Ok(())
+    }
+
+    fn cv(&self, v: u32) -> u32 {
+        self.canon.get(v).unwrap_or(v)
+    }
+
+    // ---------------------------------------------------------- 1. edge / face
+
+    fn edge_face(&mut self) -> R<()> {
+        let tol = self.tol;
+        for slot in 0..self.edges.len() {
+            let (e, owner) = self.edges[slot];
+            let ed = self.st.e[e.i()];
+            if ed.c == NONE {
+                continue;
+            }
+            let mut eb = [INF, INF, INF, -INF, -INF, -INF];
+            mass::edge_box(self.st, e, &mut eb);
+            for fidx in 0..self.faces.len() {
+                if self.faces[fidx].owner == owner || !boxes_meet(&eb, &self.faces[fidx].b3) {
+                    continue;
+                }
+                let s = self.faces[fidx].s;
+                let ftol = tol + ed.tol;
+                match isect::curve_surf(&self.st.g, ed.c, ed.t[0], ed.t[1], s, ftol) {
+                    None => {
+                        self.on.push((slot as u32, fidx as u32));
+                        // crossings with the face's boundary edges
+                        let f = self.faces[fidx].f;
+                        for e2 in self.st.explore(f, Kind::Edge) {
+                            let ed2 = self.st.e[e2.i()];
+                            if ed2.c == NONE {
+                                continue;
+                            }
+                            let g = &self.st.g;
+                            let ca = |t: f64| {
+                                let d = eval::curve(g, ed.c, t);
+                                (d.p, d.d1)
+                            };
+                            let cb = |t: f64| {
+                                let d = eval::curve(g, ed2.c, t);
+                                (d.p, d.d1)
+                            };
+                            let xs = isect::curve_curve(&ca, ed.t, &cb, ed2.t, ftol + ed2.tol);
+                            for (ta, tb, _) in xs {
+                                let p = eval::curve(&self.st.g, ed.c, ta).p;
+                                let v = self.vtx(p)?;
+                                self.add_split(slot as u32, ta, v);
+                                let s2 = self.slot(e2);
+                                if s2 != NONE {
+                                    self.add_split(s2, tb, v);
+                                }
+                            }
+                        }
+                    }
+                    Some(mut hs) => {
+                        // end points on the surface (within tolerance) count as hits
+                        for (k, t) in [(0usize, ed.t[0]), (1, ed.t[1])] {
+                            let p = self.st.v[ed.v[k] as usize].p;
+                            let mut h = None;
+                            if abs(isect::fval(&self.st.g, s, p, &mut h).0) <= ftol + self.st.v[ed.v[k] as usize].tol && !hs.iter().any(|x| abs(x.t - t) < 1e-9 * (1.0 + abs(t))) {
+                                let (u, v, _) = eval::invert(&self.st.g, s, p, h, [-1e9, 1e9, -1e9, 1e9]);
+                                hs.push(isect::Hit { t, p, uv: [u, v], tangent: false });
+                            }
+                        }
+                        for h in hs {
+                            let w = in_face(self.st, &self.faces[fidx], h.uv, h.p, ftol);
+                            if w == 0 {
+                                continue;
+                            }
+                            let v = self.vtx(h.p)?;
+                            self.add_split(slot as u32, h.t, v);
+                            self.hits.push((slot as u32, fidx as u32, v));
+                            if w == 2 {
+                                // on the face's boundary: split that edge too
+                                let f = self.faces[fidx].f;
+                                for e2 in self.st.explore(f, Kind::Edge) {
+                                    let ed2 = self.st.e[e2.i()];
+                                    if ed2.c == NONE {
+                                        continue;
+                                    }
+                                    let (tb, d) = eval::project_curve(&self.st.g, ed2.c, ed2.t[0], ed2.t[1], h.p);
+                                    if d <= ftol + ed2.tol {
+                                        let s2 = self.slot(e2);
+                                        if s2 != NONE {
+                                            self.add_split(s2, tb, v);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- 2. pieces
+
+    fn cut_edges(&mut self) -> R<()> {
+        self.epieces = (0..self.edges.len()).map(|_| Vec::new()).collect();
+        for slot in 0..self.edges.len() {
+            let (e, _) = self.edges[slot];
+            let ed = self.st.e[e.i()];
+            let (v0, v1) = (self.cv(ed.v[0]), self.cv(ed.v[1]));
+            if ed.c == NONE {
+                // degenerate edges stay (local to their face)
+                let id = self.pieces.len() as u32;
+                self.pieces.push(Piece { e, v: [v0, v1], src: e.idx() });
+                self.epieces[slot].push((id, true));
+                continue;
+            }
+            // a split at the edge's own end vertex is no split (tangential contacts give
+            // only approximate parameters there)
+            let mut sp: Vec<(f64, u32)> = self.splits[slot].iter().copied().filter(|&(_, v)| v != v0 && v != v1).collect();
+            sp.retain(|&(t, _)| t > ed.t[0] && t < ed.t[1]);
+            sp.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+            sp.dedup_by(|a, b| a.1 == b.1);
+            let mut ts = alloc::vec![(ed.t[0], v0)];
+            ts.extend(sp);
+            ts.push((ed.t[1], v1));
+            let unchanged = ts.len() == 2 && v0 == ed.v[0] && v1 == ed.v[1];
+            for k in 0..ts.len() - 1 {
+                let (ta, va) = ts[k];
+                let (tb, vb) = ts[k + 1];
+                if tb - ta <= 1e-12 * (1.0 + abs(ta)) {
+                    continue;
+                }
+                let m = eval::curve(&self.st.g, ed.c, 0.5 * (ta + tb)).p;
+                let ne = if unchanged {
+                    e
+                } else {
+                    // a candidate; only created if no existing piece matches
+                    S::NONE
+                };
+                let (pid, same) = if ne != S::NONE {
+                    self.piece(ne, [va, vb], m, e.idx())
+                } else {
+                    // look up first with a probe edge = the original (same curve)
+                    let probe = self.piece_lookup([va, vb], m);
+                    match probe {
+                        Some(r) => r,
+                        None => {
+                            let x = self.st.edge(ed.c, ta, tb, S::new(Kind::Vertex, va), S::new(Kind::Vertex, vb), ed.tol)?;
+                            // pcurves: same parameter, so the original 2D curves serve
+                            let mut i = ed.pc;
+                            while i != NONE {
+                                let pc = self.st.pc[i as usize];
+                                self.st.add_pcurve(x, pc.s, pc.c)?;
+                                i = pc.next;
+                            }
+                            self.piece(x, [va, vb], m, e.idx())
+                        }
+                    }
+                };
+                self.epieces[slot].push((pid, same));
+            }
+        }
+        Ok(())
+    }
+
+    fn piece_lookup(&self, v: [u32; 2], m: V3) -> Option<(u32, bool)> {
+        let key = pkey(v);
+        let mut i = self.pkeys.partition_point(|x| x.0 < key);
+        while i < self.pkeys.len() && self.pkeys[i].0 == key {
+            let pid = self.pkeys[i].1;
+            let ed = self.st.e[self.pieces[pid as usize].e.i()];
+            if ed.c != NONE && eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], m).1 <= 10.0 * self.tol + ed.tol {
+                return Some((pid, self.pieces[pid as usize].v == v || v[0] == v[1]));
+            }
+            i += 1;
+        }
+        None
+    }
+
+    // ---------------------------------------------------------- 3. face / face
+
+    fn face_face(&mut self) -> R<()> {
+        let tol = self.tol;
+        let n = self.faces.len();
+        for a in 0..n {
+            for b in a + 1..n {
+                if self.faces[a].owner == self.faces[b].owner || !boxes_meet(&self.faces[a].b3, &self.faces[b].b3) {
+                    continue;
+                }
+                let (fa, fb) = (&self.faces[a], &self.faces[b]);
+                let mut bx = [0.0; 6];
+                for k in 0..3 {
+                    bx[k] = max(fa.b3[k], fb.b3[k]) - tol;
+                    bx[k + 3] = min(fa.b3[k + 3], fb.b3[k + 3]) + tol;
+                }
+                let grow = |b: [f64; 4], per: [f64; 2]| -> [f64; 4] {
+                    let (du, dv) = (0.02 * (b[1] - b[0]) + 1e-9, 0.02 * (b[3] - b[2]) + 1e-9);
+                    let mut r = [b[0] - du, b[1] + du, b[2] - dv, b[3] + dv];
+                    if per[0] > 0.0 && r[1] - r[0] > per[0] {
+                        r[1] = r[0] + per[0];
+                    }
+                    if per[1] > 0.0 && r[3] - r[2] > per[1] {
+                        r[3] = r[2] + per[1];
+                    }
+                    r
+                };
+                let (sa, sb, ba, bb) = (fa.s, fb.s, grow(fa.uvb, fa.per), grow(fb.uvb, fb.per));
+                let res = isect::surf_surf(&mut self.st.g, sa, ba, sb, bb, &bx, tol)?;
+                let Ss::Curves(brs) = res else { continue };
+                // branches crossing each other (e.g. the two ellipses of equal cylinders)
+                let mut extra: Vec<Vec<(f64, u32)>> = brs.iter().map(|_| Vec::new()).collect();
+                for i in 0..brs.len() {
+                    for j in i + 1..brs.len() {
+                        let g = &self.st.g;
+                        let (ci, cj) = (brs[i].c, brs[j].c);
+                        let fa_ = |t: f64| { let d = eval::curve(g, ci, t); (d.p, d.d1) };
+                        let fb_ = |t: f64| { let d = eval::curve(g, cj, t); (d.p, d.d1) };
+                        let xs = isect::curve_curve(&fa_, brs[i].t, &fb_, brs[j].t, tol);
+                        for (ti, tj, _) in xs {
+                            let p = eval::curve(&self.st.g, ci, ti).p;
+                            let v = self.vtx(p)?;
+                            extra[i].push((ti, v));
+                            extra[j].push((tj, v));
+                        }
+                    }
+                }
+                for (br, ex) in brs.into_iter().zip(extra) {
+                    self.branch(a, b, br, ex)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Cut one intersection branch of faces a, b into section edges.
+    fn branch(&mut self, a: usize, b: usize, br: isect::Branch, extra: Vec<(f64, u32)>) -> R<()> {
+        let tol = self.tol;
+        let g = &self.st.g;
+        // vertices on this branch: edge/face hits of a's edges on b and b's edges on a,
+        // plus crossings with other branches
+        let mut ps: Vec<(f64, u32)> = extra;
+        for &(slot, fidx, v) in &self.hits {
+            let owner_face = |x: usize| self.faces[x].owner;
+            let (fe, ff) = (self.edges[slot as usize].1, fidx as usize);
+            let rel = (ff == b && fe == owner_face(a)) || (ff == a && fe == owner_face(b));
+            if !rel {
+                continue;
+            }
+            // the edge must belong to the other face of the pair
+            let other = if ff == b { a } else { b };
+            let e = self.edges[slot as usize].0;
+            if !self.st.explore(self.faces[other].f, Kind::Edge).iter().any(|x| x.idx() == e.idx()) {
+                continue;
+            }
+            let p = self.st.v[v as usize].p;
+            let (t, d) = eval::project_curve(g, br.c, br.t[0], br.t[1], p);
+            if d <= 10.0 * tol + self.st.v[v as usize].tol {
+                ps.push((t, v));
+            }
+        }
+        ps.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+        ps.dedup_by(|x, y| x.1 == y.1);
+        let per = if br.closed { br.t[1] - br.t[0] } else { 0.0 };
+        if br.closed && ps.len() > 1 {
+            // same vertex at both ends of the period
+            if ps[0].1 == ps[ps.len() - 1].1 {
+                ps.pop();
+            }
+        }
+        // pieces
+        let mut segs: Vec<(f64, f64, u32, u32)> = Vec::new();
+        if br.closed {
+            if ps.is_empty() {
+                let p = eval::curve(g, br.c, br.t[0]).p;
+                segs.push((br.t[0], br.t[1], NONE, NONE));
+                let _ = p;
+            } else {
+                for k in 0..ps.len() {
+                    let (ta, va) = ps[k];
+                    let (mut tb, vb) = ps[(k + 1) % ps.len()];
+                    if k + 1 == ps.len() {
+                        tb += per;
+                    }
+                    segs.push((ta, tb, va, vb));
+                }
+            }
+        } else {
+            for k in 0..ps.len().saturating_sub(1) {
+                segs.push((ps[k].0, ps[k + 1].0, ps[k].1, ps[k + 1].1));
+            }
+        }
+        for (ta, tb, va, vb) in segs {
+            if tb - ta <= 1e-12 * (1.0 + abs(ta)) {
+                continue;
+            }
+            let m = eval::curve(&self.st.g, br.c, 0.5 * (ta + tb)).p;
+            let ok = |x: usize, st: &Store, faces: &[FInfo]| -> bool {
+                let (u, v, _) = eval::invert(&st.g, faces[x].s, m, None, [-1e9, 1e9, -1e9, 1e9]);
+                in_face(st, &faces[x], [u, v], m, 10.0 * tol) != 0
+            };
+            if !ok(a, self.st, &self.faces) || !ok(b, self.st, &self.faces) {
+                continue;
+            }
+            let (va, vb) = if va == NONE {
+                let v = self.vtx(eval::curve(&self.st.g, br.c, ta).p)?;
+                (v, v)
+            } else {
+                (va, vb)
+            };
+            let pid = match self.piece_lookup([va, vb], m) {
+                Some((p, _)) => p,
+                None => {
+                    let etol = if matches!(self.st.g.curves[br.c as usize], crate::geom::Curve::Nurbs(_)) {
+                        isect::deviation(&self.st.g, br.c, [ta, tb], self.faces[a].s, self.faces[b].s) * 1.5
+                    } else {
+                        0.0
+                    };
+                    let x = self.st.edge(br.c, ta, tb, S::new(Kind::Vertex, va), S::new(Kind::Vertex, vb), etol)?;
+                    let (pid, _) = self.piece(x, [va, vb], m, NONE);
+                    let (ta_, tb_) = (self.st.f[self.faces[a].f.i()].tag, self.st.f[self.faces[b].f.i()].tag);
+                    let et = self.st.e[x.i()].tag;
+                    if self.op != NONE {
+                        self.st.op_rec(self.op, H::Generated, ta_, et)?;
+                        self.st.op_rec(self.op, H::Generated, tb_, et)?;
+                    }
+                    self.sections.push((pid, a as u32, b as u32));
+                    pid
+                }
+            };
+            for x in [a, b] {
+                if !self.inner[x].contains(&pid) {
+                    self.inner[x].push(pid);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Pieces of edges lying in another face's surface that fall inside that face.
+    fn imprints(&mut self) -> R<()> {
+        for k in 0..self.on.len() {
+            let (slot, fidx) = self.on[k];
+            for &(pid, _) in &self.epieces[slot as usize].clone() {
+                let pe = self.pieces[pid as usize].e;
+                let ed = self.st.e[pe.i()];
+                let m = eval::curve(&self.st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
+                let fi = &self.faces[fidx as usize];
+                let (u, v, _) = eval::invert(&self.st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
+                if in_face(self.st, fi, [u, v], m, 10.0 * self.tol) != 0 && !self.inner[fidx as usize].contains(&pid) {
+                    self.inner[fidx as usize].push(pid);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- 4. faces
+
+    /// pcurve of piece edge pe on surface s, computed and attached if missing. On
+    /// periodic surfaces it is lifted so that its point at parameter t lands on one of
+    /// the `anchors` (t, uv), preferring the lift whose midpoint lies inside the face.
+    fn pc_on(&mut self, pe: S, s: u32, anchors: &[(f64, V2)], fi: usize) -> R<u32> {
+        if let Some(pc) = self.st.pcurve(pe, s) {
+            return Ok(pc[0]);
+        }
+        let mut c2 = crate::pcurve::compute(self.st, pe, s)?;
+        let per = self.faces[fi].per;
+        if per[0] > 0.0 || per[1] > 0.0 {
+            let ed = self.st.e[pe.i()];
+            let g = &self.st.g;
+            let mid = eval::curve2(g, c2, 0.5 * (ed.t[0] + ed.t[1]))[0];
+            let lift = |q: V2, at: V2| -> V2 {
+                [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }]
+            };
+            let fi_ = &self.faces[fi];
+            let inside = |sh: V2| {
+                let m = [mid[0] + sh[0], mid[1] + sh[1]];
+                m[0] >= fi_.uvb[0] - 1e-9 && m[0] <= fi_.uvb[1] + 1e-9 && m[1] >= fi_.uvb[2] - 1e-9 && m[1] <= fi_.uvb[3] + 1e-9 && mass::inside_uv(&fi_.loops, m)
+            };
+            let mut cands: Vec<V2> = anchors.iter().map(|&(t, at)| lift(eval::curve2(g, c2, t)[0], at)).collect();
+            let b = fi_.uvb;
+            cands.push(lift(mid, [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])]));
+            let sh = cands.iter().copied().find(|&sh| inside(sh)).unwrap_or(cands[0]);
+            c2 = crate::pcurve::shifted(&mut self.st.g, c2, sh)?;
+        }
+        self.st.add_pcurve(pe, s, [c2, NONE])?;
+        Ok(c2)
+    }
+
+    fn half(&self, e: S, c2: u32, t: [f64; 2], va: u32, vb: u32) -> Half {
+        let a = eval::curve2(&self.st.g, c2, t[0])[0];
+        let b = eval::curve2(&self.st.g, c2, t[1])[0];
+        Half { e, c2, t, a, b, va, vb }
+    }
+
+    /// The rebuilt faces of face `fi` (or the face itself if nothing changed).
+    fn rebuild(&mut self, fi: usize) -> R<Vec<S>> {
+        let f = self.faces[fi].f;
+        let s = self.faces[fi].s;
+        let uses = mass::uses(self.st, f)?;
+        let mut hs: Vec<Half> = Vec::new();
+        let mut changed = false;
+        let mut bnd: Vec<u32> = Vec::new(); // piece edges on the boundary
+        for u in &uses {
+            let r = u.e.rev();
+            let slot = self.slot(u.e);
+            if slot == NONE {
+                return fail(Code::Internal, u.e.0, 0.0);
+            }
+            let mut ps = self.epieces[slot as usize].clone();
+            if ps.len() != 1 || self.pieces[ps[0].0 as usize].e.idx() != u.e.idx() {
+                changed = true;
+            }
+            if r {
+                ps.reverse();
+            }
+            for (pid, same) in ps {
+                let pc = self.pieces[pid as usize];
+                let ped = self.st.e[pc.e.i()];
+                // direction of travel along the piece edge
+                let fwd = same != r;
+                let (va, vb) = if fwd { (ped.v[0], ped.v[1]) } else { (ped.v[1], ped.v[0]) };
+                let tt = if fwd { ped.t } else { [ped.t[1], ped.t[0]] };
+                let c2 = if pc.src == u.e.idx() {
+                    // same parameter as the original: the original's 2D curve
+                    u.c2
+                } else {
+                    // a merged edge: its own pcurve, lifted onto the original's
+                    let oe = self.st.e[u.e.i()];
+                    let p0 = self.st.v[va as usize].p;
+                    let (ot, _) = eval::project_curve(&self.st.g, oe.c, oe.t[0], oe.t[1], p0);
+                    let at = eval::curve2(&self.st.g, u.c2, ot)[0];
+                    self.pc_on(pc.e, s, &[(tt[0], at)], fi)?
+                };
+                bnd.push(pc.e.idx());
+                hs.push(self.half(if fwd { pc.e } else { pc.e.flip() }, c2, tt, va, vb));
+            }
+        }
+        let inner: Vec<u32> = self.inner[fi].iter().copied().filter(|p| !bnd.contains(&self.pieces[*p as usize].e.idx())).collect();
+        if !changed && inner.is_empty() {
+            return Ok(alloc::vec![f]);
+        }
+        let nb = hs.len();
+        for pid in inner {
+            let pc = self.pieces[pid as usize];
+            let ed = self.st.e[pc.e.i()];
+            // anchor at a boundary node of the start vertex, if any
+            let anchors: Vec<(f64, V2)> = hs[..nb].iter().filter(|h| h.va == ed.v[0] || h.va == ed.v[1]).map(|h| (if h.va == ed.v[0] { ed.t[0] } else { ed.t[1] }, h.a)).collect();
+            let c2 = self.pc_on(pc.e, s, &anchors, fi)?;
+            hs.push(self.half(pc.e, c2, ed.t, ed.v[0], ed.v[1]));
+            hs.push(self.half(pc.e.flip(), c2, [ed.t[1], ed.t[0]], ed.v[1], ed.v[0]));
+        }
+        self.split_poles(&mut hs, nb, s)?;
+        self.loops(fi, hs)
+    }
+
+    /// Internal half-edges ending on a pole (inside a degenerate boundary edge's 2D
+    /// span) split that degenerate edge there.
+    fn split_poles(&mut self, hs: &mut Vec<Half>, nb: usize, s: u32) -> R<()> {
+        let ends: Vec<(u32, V2)> = hs[nb..].iter().flat_map(|h| [(h.va, h.a), (h.vb, h.b)]).collect();
+        for (v, p) in ends {
+            if hs[..nb].iter().any(|h| h.va == v && d2(h.a, p) < 1e-14) {
+                continue;
+            }
+            let Some(k) = (0..nb).find(|&k| {
+                let h = hs[k];
+                self.st.e[h.e.i()].c == NONE && h.va == v && {
+                    // p on the straight 2D segment a-b
+                    let (ab, ap) = ([h.b[0] - h.a[0], h.b[1] - h.a[1]], [p[0] - h.a[0], p[1] - h.a[1]]);
+                    let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+                    let x = (ab[0] * ap[0] + ab[1] * ap[1]) / l2.max(1e-300);
+                    x > 1e-9 && x < 1.0 - 1e-9 && abs(ab[0] * ap[1] - ab[1] * ap[0]) / sqrt(l2.max(1e-300)) < 1e-7
+                }
+            }) else { continue };
+            let h = hs[k];
+            // 2D parameter on the degenerate edge's pcurve at p
+            let x = {
+                let (ab, ap) = ([h.b[0] - h.a[0], h.b[1] - h.a[1]], [p[0] - h.a[0], p[1] - h.a[1]]);
+                (ab[0] * ap[0] + ab[1] * ap[1]) / (ab[0] * ab[0] + ab[1] * ab[1])
+            };
+            let tm = h.t[0] + (h.t[1] - h.t[0]) * x;
+            let vs = S::new(Kind::Vertex, v);
+            let (lo, hi) = (min(h.t[0], tm), max(h.t[0], tm));
+            let (lo2, hi2) = (min(tm, h.t[1]), max(tm, h.t[1]));
+            let e1 = self.st.edge(NONE, lo, hi, vs, vs, 0.0)?;
+            let e2 = self.st.edge(NONE, lo2, hi2, vs, vs, 0.0)?;
+            self.st.add_pcurve(e1, s, [h.c2, NONE])?;
+            self.st.add_pcurve(e2, s, [h.c2, NONE])?;
+            let r = h.t[0] > h.t[1];
+            hs[k] = self.half(e1.xor(r), h.c2, [h.t[0], tm], v, v);
+            hs.insert(k + 1, self.half(e2.xor(r), h.c2, [tm, h.t[1]], v, v));
+        }
+        Ok(())
+    }
+
+    /// Trace loops of the half-edge graph and assemble faces.
+    fn loops(&mut self, fi: usize, hs: Vec<Half>) -> R<Vec<S>> {
+        let f = self.faces[fi].f;
+        let s = self.faces[fi].s;
+        let n = hs.len();
+        let g = &self.st.g;
+        // departure and arrival directions (chords a short way along the 2D curve)
+        let dir = |h: &Half, at_end: bool, frac: f64| -> f64 {
+            let (t0, t1) = if at_end { (h.t[1], h.t[0]) } else { (h.t[0], h.t[1]) };
+            let p = eval::curve2(g, h.c2, t0)[0];
+            let q = eval::curve2(g, h.c2, t0 + (t1 - t0) * frac)[0];
+            atan2(q[1] - p[1], q[0] - p[0])
+        };
+        let dep: Vec<(f64, f64)> = hs.iter().map(|h| (dir(h, false, 1e-4), dir(h, false, 0.05))).collect();
+        let arr: Vec<f64> = hs.iter().map(|h| dir(h, true, 1e-4)).collect();
+        // nodes: same vertex and within the vertex's tolerance mapped to (u, v)
+        let b = self.faces[fi].uvb;
+        let cap = [1e-4 * (b[1] - b[0]).max(1e-9), 1e-4 * (b[3] - b[2]).max(1e-9)];
+        let tuv: Vec<V2> = hs.iter().map(|h| {
+            let e = eval::surf(g, s, h.a[0], h.a[1]);
+            let vt = self.st.v[h.va as usize].tol.max(self.tol);
+            let (lu, lv) = (len(e.su), len(e.sv));
+            [if lu > 1e-9 { min(vt / lu, cap[0]) } else { 1e-9 }, if lv > 1e-9 { min(vt / lv, cap[1]) } else { 1e-9 }]
+        }).collect();
+        let same_node = |a: V2, b: V2, k: usize| abs(a[0] - b[0]) <= tuv[k][0] * 2.0 + 1e-12 * (1.0 + abs(a[0])) && abs(a[1] - b[1]) <= tuv[k][1] * 2.0 + 1e-12 * (1.0 + abs(a[1]));
+        let mut used = alloc::vec![false; n];
+        let mut loops: Vec<Vec<usize>> = Vec::new();
+        for st in 0..n {
+            if used[st] {
+                continue;
+            }
+            let mut lp = alloc::vec![st];
+            used[st] = true;
+            let mut cur = st;
+            let mut ok = false;
+            for _ in 0..n {
+                let h = hs[cur];
+                // candidates leaving the end node
+                let back = arr[cur]; // direction pointing back along h at its end
+                let mut best: Option<(f64, f64, usize)> = None;
+                for c in 0..n {
+                    let x = hs[c];
+                    if x.va != h.vb || !same_node(x.a, h.b, c) {
+                        continue;
+                    }
+                    let twin = x.e.idx() == h.e.idx() && x.e.rev() != h.e.rev() && x.c2 == h.c2;
+                    if twin && n > 1 {
+                        continue;
+                    }
+                    let mut cw = rem(back - dep[c].0, TAU);
+                    if cw < 1e-12 {
+                        cw = TAU;
+                    }
+                    let cw2 = rem(back - dep[c].1, TAU);
+                    if best.map_or(true, |b| cw < b.0 - 1e-9 || (abs(cw - b.0) <= 1e-9 && cw2 < b.1)) {
+                        best = Some((cw, cw2, c));
+                    }
+                }
+                let Some((_, _, nx)) = best else { break };
+                if nx == st {
+                    ok = true;
+                    break;
+                }
+                if used[nx] {
+                    break;
+                }
+                used[nx] = true;
+                lp.push(nx);
+                cur = nx;
+            }
+            if ok {
+                loops.push(lp);
+            }
+        }
+        // signed areas (sampled) -> outer loops and holes
+        let poly = |lp: &Vec<usize>| -> Vec<V2> {
+            let mut out = Vec::new();
+            for &k in lp {
+                let h = hs[k];
+                for i in 0..8 {
+                    out.push(eval::curve2(g, h.c2, h.t[0] + (h.t[1] - h.t[0]) * i as f64 / 8.0)[0]);
+                }
+            }
+            out
+        };
+        let area = |p: &Vec<V2>| -> f64 {
+            let mut a = 0.0;
+            for i in 0..p.len() {
+                let (x, y) = (p[i], p[(i + 1) % p.len()]);
+                a += x[0] * y[1] - y[0] * x[1];
+            }
+            0.5 * a
+        };
+        let polys: Vec<Vec<V2>> = loops.iter().map(poly).collect();
+        let areas: Vec<f64> = polys.iter().map(area).collect();
+        let scale_ = (self.faces[fi].uvb[1] - self.faces[fi].uvb[0]) * (self.faces[fi].uvb[3] - self.faces[fi].uvb[2]);
+        let tiny = 1e-12 * scale_.max(1e-300);
+        let outer: Vec<usize> = (0..loops.len()).filter(|&i| areas[i] > tiny).collect();
+        let mut holes_of: Vec<Vec<usize>> = (0..loops.len()).map(|_| Vec::new()).collect();
+        for i in 0..loops.len() {
+            if areas[i] >= -tiny {
+                continue;
+            }
+            // a point just on the material side (left) of the hole's longest segment
+            let pl = &polys[i];
+            let k = (0..pl.len()).max_by(|&x, &y| d2(pl[x], pl[(x + 1) % pl.len()]).partial_cmp(&d2(pl[y], pl[(y + 1) % pl.len()])).unwrap_or(core::cmp::Ordering::Equal)).unwrap_or(0);
+            let (p0, p1) = (pl[k], pl[(k + 1) % pl.len()]);
+            let dd = [p1[0] - p0[0], p1[1] - p0[1]];
+            let probe = [0.5 * (p0[0] + p1[0]) - dd[1] * 1e-4, 0.5 * (p0[1] + p1[1]) + dd[0] * 1e-4];
+            let mut best: Option<usize> = None;
+            for &o in &outer {
+                if mass::inside_uv(&polys[o..o + 1], probe) && best.map_or(true, |b| areas[o] < areas[b]) {
+                    best = Some(o);
+                }
+            }
+            if let Some(o) = best {
+                holes_of[o].push(i);
+            }
+        }
+        let tol = self.st.f[f.i()].tol;
+        let mut out = Vec::new();
+        for &o in &outer {
+            let mut wires = Vec::new();
+            for &l in core::iter::once(&o).chain(holes_of[o].iter()) {
+                let es: Vec<S> = loops[l].iter().map(|&k| hs[k].e).collect();
+                wires.push(self.st.wire(&es)?);
+            }
+            let nf = self.st.face(s, &wires, tol)?;
+            out.push(nf.xor(f.rev()));
+        }
+        if out.is_empty() {
+            return fail(Code::Topology, f.0, (hs.len() * 1000 + loops.len()) as f64);
+        }
+        Ok(out)
+    }
+
+    // ---------------------------------------------------------- 5-6. select, sew
+
+    fn run(&mut self, op: Op) -> R<S> {
+        self.init()?;
+        self.edge_face()?;
+        self.cut_edges()?;
+        self.face_face()?;
+        self.imprints()?;
+        if op == Op::Section {
+            let mut es: Vec<S> = self.sections.iter().map(|x| self.pieces[x.0 as usize].e).collect();
+            es.dedup();
+            if es.is_empty() {
+                return self.st.compound(&[]).or_else(|_| fail(Code::NoIntersection, NONE, 0.0));
+            }
+            return self.st.compound(&es);
+        }
+        // rebuilt faces with their origin and state against every other argument
+        let mut rf: Vec<(S, usize)> = Vec::new();
+        for fi in 0..self.faces.len() {
+            for nf in self.rebuild(fi)? {
+                rf.push((nf, fi));
+            }
+        }
+        // classification: per rebuilt face, per argument: 0 out, 1 in, 2 on same, 3 on opposite
+        let nargs = self.args.len();
+        let mut state: Vec<Vec<u8>> = Vec::with_capacity(rf.len());
+        // faces are stored argument by argument: contiguous ranges
+        let mut rng: Vec<(usize, usize)> = alloc::vec![(usize::MAX, 0); nargs];
+        for (i, fi) in self.faces.iter().enumerate() {
+            let r = &mut rng[fi.owner as usize];
+            r.0 = r.0.min(i);
+            r.1 = i + 1;
+        }
+        for &(nf, fi) in &rf {
+            let info = finfo(self.st, nf, 0, self.tol)?;
+            let uv = interior_uv(&info).ok_or(Error::new(Code::Topology, nf.0, 0.0))?;
+            let e = eval::surf(&self.st.g, info.s, uv[0], uv[1]);
+            let nn = scale(unit(eval::normal(&e), 1e-300).unwrap_or([0.0; 3]), if nf.rev() { -1.0 } else { 1.0 });
+            let mut row = alloc::vec![0u8; nargs];
+            for k in 0..nargs {
+                if k == self.faces[fi].owner as usize {
+                    continue;
+                }
+                if rng[k].0 == usize::MAX {
+                    continue;
+                }
+                let owned = &self.faces[rng[k].0..rng[k].1];
+                let (c, idx) = classify_in(self.st, owned, e.p, self.tol * 10.0);
+                row[k] = if c == 2 {
+                    let of = &owned[idx];
+                    let (u, v, _) = eval::invert(&self.st.g, of.s, e.p, None, [-1e9, 1e9, -1e9, 1e9]);
+                    let oe = eval::surf(&self.st.g, of.s, u, v);
+                    let on = scale(unit(eval::normal(&oe), 1e-300).unwrap_or([0.0; 3]), if of.f.rev() { -1.0 } else { 1.0 });
+                    if dot(on, nn) > 0.0 { 2 } else { 3 }
+                } else {
+                    c
+                };
+            }
+            state.push(row);
+        }
+        let owners: Vec<usize> = rf.iter().map(|x| self.faces[x.1].owner as usize).collect();
+        let pick = |sel: &dyn Fn(usize, &[u8]) -> Option<bool>| -> Vec<S> {
+            let mut out = Vec::new();
+            for (i, &(nf, _)) in rf.iter().enumerate() {
+                let owner = owners[i];
+                if let Some(flip) = sel(owner, &state[i]) {
+                    out.push(nf.xor(flip));
+                }
+            }
+            out
+        };
+        // object = argument 0, tool(s) = the rest
+        let others = |row: &[u8], own: usize, f: &dyn Fn(u8) -> bool| (0..nargs).filter(|&k| k != own).all(|k| f(row[k]));
+        let fuse = |own: usize, row: &[u8]| -> Option<bool> {
+            if others(row, own, &|c| c == 0) || (others(row, own, &|c| c == 0 || c == 2) && own == 0) { Some(false) } else { None }
+        };
+        let common = |own: usize, row: &[u8]| -> Option<bool> {
+            if others(row, own, &|c| c == 1) || (others(row, own, &|c| c == 1 || c == 2) && own == 0) { Some(false) } else { None }
+        };
+        let cut = |own: usize, row: &[u8]| -> Option<bool> {
+            if own == 0 {
+                if others(row, own, &|c| c == 0 || c == 3) { Some(false) } else { None }
+            } else if row[0] == 1 {
+                Some(true)
+            } else {
+                None
+            }
+        };
+        let result = match op {
+            Op::Fuse => {
+                let fs = pick(&fuse);
+                self.sew(fs)?
+            }
+            Op::Common => {
+                let fs = pick(&common);
+                self.sew(fs)?
+            }
+            Op::Cut => {
+                let fs = pick(&cut);
+                self.sew(fs)?
+            }
+            Op::Split | Op::General => {
+                // object pieces inside and outside the tools (split); general fuse adds
+                // the tools' pieces outside the object
+                let inside = |own: usize, row: &[u8]| -> Option<bool> {
+                    if own == 0 {
+                        if others(row, own, &|c| c == 1 || c == 2) { Some(false) } else { None }
+                    } else if row[0] == 1 {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                };
+                let (f1, f2) = (pick(&inside), pick(&cut));
+                let mut parts = alloc::vec![self.sew(f1)?, self.sew(f2)?];
+                if op == Op::General {
+                    let rest = |own: usize, row: &[u8]| -> Option<bool> {
+                        if own != 0 {
+                            if row[0] == 0 || row[0] == 3 { Some(false) } else { None }
+                        } else if row.iter().enumerate().any(|(k, &c)| k != 0 && c == 1) {
+                            Some(true)
+                        } else {
+                            None
+                        }
+                    };
+                    let f3 = pick(&rest);
+                    parts.push(self.sew(f3)?);
+                }
+                let mut kids = Vec::new();
+                for p in parts {
+                    if p.kind() == Kind::Compound {
+                        kids.extend_from_slice(&self.st.kids(p).to_vec());
+                    } else {
+                        kids.push(p);
+                    }
+                }
+                self.st.compound(&kids)?
+            }
+            Op::Section => unreachable!(),
+        };
+        // history: faces
+        if self.op != NONE {
+            let out_faces = self.st.explore(result, Kind::Face);
+            let mut present = IdMap::new(64);
+            for f in &out_faces {
+                present.insert(f.idx(), 1);
+            }
+            for fi in 0..self.faces.len() {
+                let f = self.faces[fi].f;
+                let tag = self.st.f[f.i()].tag;
+                if present.get(f.idx()).is_some() {
+                    continue;
+                }
+                let imgs: Vec<u32> = rf.iter().filter(|x| x.1 == fi && present.get(x.0.idx()).is_some()).map(|x| self.st.f[x.0.i()].tag).collect();
+                if imgs.is_empty() {
+                    self.st.op_rec(self.op, H::Deleted, tag, 0)?;
+                } else {
+                    for t in imgs {
+                        self.st.op_rec(self.op, H::Modified, tag, t)?;
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Sew faces into shells (pairing faces radially at edges used more than twice) and
+    /// shells into solids. One solid, or a compound of solids.
+    fn sew(&mut self, faces: Vec<S>) -> R<S> {
+        if faces.is_empty() {
+            return self.st.compound(&[]).or_else(|_| fail(Code::NoIntersection, NONE, 0.0));
+        }
+        let n = faces.len();
+        // edge uses: (edge idx << 32 | face slot << 1 | direction)
+        let mut uses: Vec<u64> = Vec::new();
+        for (i, f) in faces.iter().enumerate() {
+            for w in self.st.kids(f.fwd()) {
+                for e in self.st.kids(*w) {
+                    if self.st.e[e.i()].c != NONE {
+                        uses.push(((e.idx() as u64) << 32) | ((i as u64) << 1) | (e.rev() ^ w.rev() ^ f.rev()) as u64);
+                    }
+                }
+            }
+        }
+        sort_u64(&mut uses);
+        let mut parent: Vec<u32> = (0..n as u32).collect();
+        fn root(p: &mut [u32], mut i: u32) -> u32 {
+            while p[i as usize] != i {
+                p[i as usize] = p[p[i as usize] as usize];
+                i = p[i as usize];
+            }
+            i
+        }
+        let mut i = 0;
+        while i < uses.len() {
+            let e = (uses[i] >> 32) as u32;
+            let mut j = i;
+            while j < uses.len() && (uses[j] >> 32) as u32 == e {
+                j += 1;
+            }
+            let grp: Vec<u64> = uses[i..j].to_vec();
+            let pairs = if grp.len() == 2 { alloc::vec![(0usize, 1usize)] } else { self.radial(e, &grp, &faces) };
+            for (a, b) in pairs {
+                let (fa, fb) = (((grp[a] as u32) >> 1), ((grp[b] as u32) >> 1));
+                let (ra, rb) = (root(&mut parent, fa), root(&mut parent, fb));
+                if ra != rb {
+                    parent[ra as usize] = rb;
+                }
+            }
+            i = j;
+        }
+        let mut comps: Vec<(u32, Vec<S>)> = Vec::new();
+        for k in 0..n {
+            let r = root(&mut parent, k as u32);
+            match comps.iter_mut().find(|c| c.0 == r) {
+                Some(c) => c.1.push(faces[k]),
+                None => comps.push((r, alloc::vec![faces[k]])),
+            }
+        }
+        let mut outers: Vec<(S, f64)> = Vec::new();
+        let mut voids: Vec<S> = Vec::new();
+        for (_, fs) in comps {
+            let sh = self.st.shell(&fs)?;
+            let v = mass::volume(self.st, sh)?;
+            if v >= 0.0 {
+                outers.push((sh, v));
+            } else {
+                voids.push(sh);
+            }
+        }
+        let mut solids: Vec<Vec<S>> = outers.iter().map(|o| alloc::vec![o.0]).collect();
+        for vd in voids {
+            let p = {
+                let f = self.st.kids(vd)[0];
+                let v = self.st.explore(f, Kind::Vertex)[0];
+                self.st.v[v.i()].p
+            };
+            // smallest outer shell containing the void
+            let mut best: Option<(usize, f64)> = None;
+            for (k, &(o, vol)) in outers.iter().enumerate() {
+                let so = self.st.solid(&[o])?;
+                if classify(self.st, so, p, self.tol)? != 0 && best.map_or(true, |b| vol < b.1) {
+                    best = Some((k, vol));
+                }
+            }
+            match best {
+                Some((k, _)) => solids[k].push(vd),
+                None => solids.push(alloc::vec![vd]),
+            }
+        }
+        let mut out = Vec::new();
+        for shs in solids {
+            out.push(self.st.solid(&shs)?);
+        }
+        if out.len() == 1 { Ok(out[0]) } else { self.st.compound(&out) }
+    }
+
+    /// Pair the faces around an edge used more than twice: sort them by angle about the
+    /// edge and join each face to its neighbour on its material side.
+    fn radial(&self, e: u32, grp: &[u64], faces: &[S]) -> Vec<(usize, usize)> {
+        let ed = self.st.e[e as usize];
+        let tm = 0.5 * (ed.t[0] + ed.t[1]);
+        let cd = eval::curve(&self.st.g, ed.c, tm);
+        let t = unit(cd.d1, 1e-300).unwrap_or([0.0, 0.0, 1.0]);
+        let x = perp(t);
+        let y = cross(t, x);
+        // (angle, material ahead (counter-clockwise about t), index). The direction
+        // into each face is taken to a point a short way inside it (not the tangent),
+        // so faces tangent along the edge are still ordered by their curvature.
+        let elen = dist(eval::curve(&self.st.g, ed.c, ed.t[0]).p, cd.p) + dist(eval::curve(&self.st.g, ed.c, ed.t[1]).p, cd.p);
+        let delta = 1e-3 * elen.max(1e-6);
+        let mut a: Vec<(f64, bool, usize)> = Vec::new();
+        for (k, &u) in grp.iter().enumerate() {
+            let f = faces[((u as u32) >> 1) as usize];
+            let s = self.st.f[f.i()].s;
+            let Some(pc) = self.st.pcurve(S::new(Kind::Edge, e), s) else { continue };
+            let dir_rev = u & 1 == 1;
+            let intrinsic_rev = dir_rev != f.rev();
+            let c2 = if intrinsic_rev && pc[1] != NONE { pc[1] } else { pc[0] };
+            let q = eval::curve2(&self.st.g, c2, tm);
+            let se = eval::surf(&self.st.g, s, q[0][0], q[0][1]);
+            let mut n = unit(eval::normal(&se), 1e-300).unwrap_or(x);
+            if f.rev() {
+                n = scale(n, -1.0);
+            }
+            // material side in (u, v): left of the intrinsic traversal direction
+            let d2_ = if intrinsic_rev { [-q[1][0], -q[1][1]] } else { q[1] };
+            let left = [-d2_[1], d2_[0]];
+            let l3 = len(add(scale(se.su, left[0]), scale(se.sv, left[1]))).max(1e-300);
+            let qq = [q[0][0] + left[0] * delta / l3, q[0][1] + left[1] * delta / l3];
+            let w = sub(eval::surf(&self.st.g, s, qq[0], qq[1]).p, cd.p);
+            let into = sub(w, scale(t, dot(w, t)));
+            let ang = atan2(dot(into, y), dot(into, x));
+            // material of the solid lies opposite to n; ahead if rotating from `into`
+            // toward -n is counter-clockwise about t
+            let ahead = dot(cross(into, scale(n, -1.0)), t) > 0.0;
+            a.push((ang, ahead, k));
+        }
+        a.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(core::cmp::Ordering::Equal));
+        let m = a.len();
+        let mut out = Vec::new();
+        for i in 0..m {
+            if a[i].1 {
+                out.push((a[i].2, a[(i + 1) % m].2));
+            }
+        }
+        out
+    }
+}
+
+fn pkey(v: [u32; 2]) -> u64 {
+    ((v[0].min(v[1]) as u64) << 32) | v[0].max(v[1]) as u64
+}
+
+fn d2(a: V2, b: V2) -> f64 {
+    (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])
+}
+
+fn rem(x: f64, p: f64) -> f64 {
+    eval::rem(x, p)
+}
+
+/// Run a Boolean-family operation on `args` (argument 0 = object, the rest = tools).
+/// `fuzzy` widens the tolerance for this operation only.
+pub fn boolean(st: &mut Store, op: Op, args: &[S], fuzzy: f64) -> R<S> {
+    if args.len() < 2 {
+        return fail(Code::InvalidArg, NONE, args.len() as f64);
+    }
+    for &a in args {
+        st.chk(a, None)?;
+    }
+    let tol = max(st.tol.lin, fuzzy).max(1e-7);
+    let kind = 20 + op as u16;
+    let mut params = Vec::new();
+    params.extend_from_slice(&fuzzy.to_le_bytes());
+    let opn = st.op_begin(kind, &params, args);
+    let mark = st.mark();
+    let mut b = B {
+        st,
+        tol,
+        args: args.to_vec(),
+        faces: Vec::new(),
+        pool: Vec::new(),
+        canon: IdMap::new(64),
+        eslot: IdMap::new(64),
+        edges: Vec::new(),
+        splits: Vec::new(),
+        epieces: Vec::new(),
+        pieces: Vec::new(),
+        pkeys: Vec::new(),
+        hits: Vec::new(),
+        on: Vec::new(),
+        inner: Vec::new(),
+        sections: Vec::new(),
+        op: opn,
+    };
+    match b.run(op) {
+        Ok(r) => {
+            st.op_end(opn, r);
+            Ok(r)
+        }
+        Err(e) => {
+            let _ = st.rollback(mark);
+            Err(e)
+        }
+    }
+}

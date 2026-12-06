@@ -35,9 +35,19 @@ for cap, occt, ev in [("Box", "BRepPrimAPI_MakeBox", "OCCT match"), ("Cylinder",
     R(1, "Primitive: " + cap, occt, "Done", f"Topology counts, volume, area, centre, inertia, bbox vs OCCT within 1e-9 (worst 1e-12): {T2} primitives_match_occt; {TJ}; {ev}", "build")
 R(1, "Primitive: prism / extrude", "BRepPrimAPI_MakePrism", "Done", f"24-edge star vs OCCT; slot with arcs + hole straight/oblique/downward (analytic volumes); lineage: {T2}", "build")
 R(1, "Primitive: revolve", "BRepPrimAPI_MakeRevol", "Done", f"Full/partial, Pappus volumes, poles shared by caps, void shells, NURBS profile: {T2} revolve_variants", "build")
+TB, TI, TJ4 = "tests/m4_bool.rs", "tests/m4_isect.rs", "tests/js/m4.test.mjs"
+OCC4 = "results exported to STEP and validated by OCCT (11/11 valid, volume within 1e-9: tools/occt_check_export.py target/step_out_m4)"
+BOOL = {
+    "Union": f"OCCT-built models with the same inputs match: coincident_boxes, partial_coincident (coplanar), tangent_cylinders, torus_cylinder_tangent (tangential) - valid, volume/area within 1e-13 ({TB}, {TJ4}); identical/disjoint/fuzzy-gap/traced cases vs analytic; {OCC4}",
+    "Subtract": f"box_hole and sphere_minus_box (through the poles) match OCCT topology exactly and volume within 3e-13; corner sphere, internal void, identical (empty), face-touching vs analytic ({TB}); {OCC4}",
+    "Intersect": f"sphere_lens matches OCCT (3/3/2, volume 6e-11); Steinmetz solid (traced, crossing branches) volume 5e-9 / area 4e-9 vs 16r^3/3, 16r^2; coaxial cone vs analytic exact ({TB}); {OCC4}",
+    "Section": f"box/sphere section: 7 edges, total length within 1e-9 of 6 * 2 pi sqrt(11) ({TB} fuzzy_section_split_general_history_determinism)",
+    "Split": f"box split by an overlapping box: two valid solids of exactly 500 sharing the cut face ({TB})",
+    "General fuse": f"two overlapping boxes: three valid solids 500 / 500 / 940 sharing faces ({TB})",
+}
 for cap, occt in [("Union", "BRepAlgoAPI_Fuse"), ("Subtract", "BRepAlgoAPI_Cut"), ("Intersect", "BRepAlgoAPI_Common"), ("Section", "BRepAlgoAPI_Section"),
                   ("Split", "BRepAlgoAPI_Splitter"), ("General fuse", "BOPAlgo_Builder")]:
-    R(1, "Boolean: " + cap, occt, "Planned M4", "-", "0")
+    R(1, "Boolean: " + cap, occt, "Done", BOOL[cap], "bool, isect")
 R(1, "Fillet, constant radius", "BRepFilletAPI_MakeFillet", "Planned M5", "-", "0")
 R(1, "Chamfer, two distances", "BRepFilletAPI_MakeChamfer", "Planned M5", "-", "0")
 R(1, "Chamfer, distance and angle", "BRepFilletAPI_MakeChamfer (AddDA)", "Planned M5", "-", "0")
@@ -59,12 +69,12 @@ R(1, "Tessellation (deflection and angle)", "BRepMesh_IncrementalMesh", "Done",
 for cap in ["Volume", "Area", "Center of mass", "Inertia"]:
     R(1, "Mass properties: " + cap, "BRepGProp / GProp_GProps", "Done", f"vs OCCT within 1e-12 on 6 models, analytic cones/spheres: {T2}; {TJ}", "query")
 R(1, "Bounding boxes", "BRepBndLib::AddOptimal", "Done", f"Exact extremes of edges and curved faces; vs OCCT (which pads by 1e-7): {T2}", "query")
-R(1, "Point-in-solid", "BRepClass3d_SolidClassifier", "Planned M7", "-", "0")
+R(1, "Point-in-solid", "BRepClass3d_SolidClassifier", "Done", f"Ray parity over exact line/surface hits, retried on grazing/edge hits; 11 cases incl. on-face, on-edge, torus hole and inner equator ({TB} point_in_solid; {TJ4}); drives every Boolean classification", "bool")
 R(1, "Shape validity checking", "BRepCheck_Analyzer", "Partial",
   f"Topology + vertex-on-curve + pcurve consistency + loop orientation done ({T2} geometric_validity); wire self-intersection and SameRange checks in M5", "topo, heal")
 R(1, "History: Generated", "BRepBuilderAPI_MakeShape::Generated", "Done", f"Extrude/revolve record Generated for every face/edge/vertex: {T2} sweep_lineage_and_sharing", "lineage, build")
 for cap in ["Modified", "Deleted"]:
-    R(1, "History: " + cap, "BRepBuilderAPI_MakeShape::" + cap, "Partial", f"Records and queries tested ({T1}); first operations that modify/delete are Booleans (M4)", "lineage")
+    R(1, "History: " + cap, "BRepBuilderAPI_MakeShape::" + cap, "Done", f"Booleans record split faces as Modified and faces without image as Deleted (section edges Generated from both faces): drilled plate's top face -> its image in the result, tool caps Deleted ({TB}, {TJ4}); record/query model ({T1})", "lineage, bool")
 R(1, "Structured error reporting", "Standard_Failure / BRepCheck_Status", "Done", f"{T1}; {TJ} (Degenerate etc. from sweeps and primitives)", "err, js")
 # Tier 2
 for cap, occt in [("Sweep with guide curves", "BRepOffsetAPI_MakePipeShell"), ("Sweep, Frenet orientation", "BRepOffsetAPI_MakePipeShell"), ("Sweep, fixed orientation", "BRepOffsetAPI_MakePipeShell"),
@@ -85,8 +95,9 @@ R(2, "STL export", "StlAPI_Writer", "Planned M7", "-", "0")
 R(2, "Surface of extrusion", "Geom_SurfaceOfLinearExtrusion", "Done", f"{GEO}; oblique extrusions of arcs ({T2})", "geom")
 R(2, "Surface of revolution", "Geom_SurfaceOfRevolution", "Done", f"{GEO}; revolved NURBS profiles, Pappus check ({T2}), tessellated ({TM})", "geom")
 # Tier 3
-for cap, occt in [("Surface/surface intersection API", "GeomAPI_IntSS"), ("Curve/surface intersection API", "GeomAPI_IntCS"), ("Curve/curve intersection API", "Geom2dAPI_InterCurveCurve")]:
-    R(3, cap, occt, "Planned M4", "-", "0")
+R(3, "Surface/surface intersection API", "GeomAPI_IntSS", "Done", f"Exact plane/plane, coaxial (circles), sphere/sphere, plane/cylinder (lines, ellipse), parallel and equal cylinders within 1e-13; traced cylinder/cylinder, torus/plane, Bezier/sphere within 1e-8 after refinement ({TI}); JS intersectSurfaces ({TJ4})", "isect")
+R(3, "Curve/surface intersection API", "GeomAPI_IntCS", "Done", f"line/sphere, tangent line/cylinder (double root), circle/plane, Bezier/cylinder, line/Bezier patch exact to 1e-12; curve-on-surface detected ({TI}); JS intersectCurveSurface ({TJ4})", "isect")
+R(3, "Curve/curve intersection API", "Geom2dAPI_InterCurveCurve", "Done", f"crossing lines, tangent circle/line, overlapping segments (exact end points) ({TI}); JS intersectCurves ({TJ4}); used for coplanar edge crossings in Booleans", "isect")
 for cap, occt in [("Curve interpolation", "GeomAPI_Interpolate"), ("Curve approximation", "GeomAPI_PointsToBSpline"), ("Surface interpolation", "GeomAPI_PointsToBSplineSurface"),
                   ("Surface approximation", "GeomAPI_PointsToBSplineSurface")]:
     R(3, cap, occt, "Planned M6", "-", "0")
@@ -98,7 +109,7 @@ for cap in ["names", "colors"]:
 R(3, "STEP assemblies", "STEPCAFControl / XCAF", "Partial",
   f"Import resolves NAUO/CDSR/MAPPED_ITEM placements into a placed compound (as1 AP203/AP214, box_sides vs OCCT: {TS}); assembly structure export and names in M8", "step")
 R(3, "Undo/redo of kernel state", "OCAF undo", "Partial", f"mark/rollback (undo) restores the exact state hash ({T1}); redo needs op replay (M7)", "topo")
-R(3, "Multiple tolerance levels beyond a global value", "per-entity tolerances + fuzzy", "Partial", "Global + per-entity + per-op fuzzy model with ordering check; used by operations from M4", "core_types")
+R(3, "Multiple tolerance levels beyond a global value", "per-entity tolerances + fuzzy", "Done", f"Global + per-entity (raised on import and vertex merging, honoured by every check) + per-operation fuzzy: a 1e-5 gap stays two solids by default and fuses into one valid solid with fuzzy 1e-4 ({TB}); STEP import tolerance-aware ({TS})", "core_types, bool")
 
 
 def main():

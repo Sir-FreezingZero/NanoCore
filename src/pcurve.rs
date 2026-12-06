@@ -1,0 +1,210 @@
+//! pcurves (2D curves of edges on surfaces), shared by STEP import and Booleans.
+//!
+//! `compute` finds the pcurve of an edge on a surface: exact for curves lying in a plane
+//! (including offset ones) and for iso-parametric curves, otherwise a cubic interpolation
+//! of inverted samples refined until within tolerance. Any irreducible gap raises the
+//! edge's (and its vertices') tolerance, never silently.
+
+use crate::err::R;
+use crate::eval;
+use crate::geom::{Curve, Curve2, Geo, Surf};
+use crate::math::*;
+use crate::topo::{Kind, Store, S};
+use alloc::vec::Vec;
+
+pub fn raise_vtol(st: &mut Store, v: S, d: f64) {
+    let lin = st.tol.lin;
+    let t = &mut st.v[v.i()].tol;
+    if d > *t && d > lin {
+        *t = d * 1.001;
+    }
+}
+
+/// The same 2D curve translated by `sh` (a whole number of periods on periodic surfaces).
+pub fn shifted(g: &mut Geo, c: u32, sh: V2) -> R<u32> {
+    if sh == [0.0, 0.0] {
+        return Ok(c);
+    }
+    match g.curves2[c as usize] {
+        Curve2::Line { o, d } => g.line2([o[0] + sh[0], o[1] + sh[1]], d),
+        Curve2::Conic { o, x, a, b, ccw } => g.conic2([o[0] + sh[0], o[1] + sh[1]], x, a, b, ccw),
+        Curve2::Nurbs(h) => {
+            let n = h.n[0] as usize;
+            let cp = h.cps();
+            let cps: Vec<V2> = (0..n).map(|i| [g.reals[cp + 2 * i] + sh[0], g.reals[cp + 2 * i + 1] + sh[1]]).collect();
+            let (ko, nk) = h.knots_u();
+            let kn = g.reals[ko..ko + nk].to_vec();
+            let w = if h.rational { Some(g.reals[h.weights()..h.weights() + n].to_vec()) } else { None };
+            g.nurbs_curve2(h.deg[0] as u32, &cps, w.as_deref(), &kn)
+        }
+    }
+}
+
+/// pcurve of edge `e` on surface `s` (in the edge's own parameter).
+pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
+        let ed = st.e[e.i()];
+        if let Surf::Plane { f } = st.g.surfs[s as usize] {
+            if let Ok(c) = crate::build::plane_c2(st, e.fwd(), s) {
+                return Ok(c);
+            }
+            // curve parallel to the plane but offset (loose files): exact projection,
+            // tolerance raised by the offset
+            let ed = st.e[e.i()];
+            let l2 = |p: V3| { let q = f.to_local(p); [q[0], q[1]] };
+            let y = f.y();
+            let c2 = match st.g.curves[ed.c as usize] {
+                Curve::Line { o, d } if abs(dot(d, f.z)) < 1e-9 => Some(st.g.line2(l2(o), [dot(d, f.x), dot(d, y)])?),
+                Curve::Conic { f: cf, a, b } if abs(abs(dot(cf.z, f.z)) - 1.0) < 1e-12 => Some(st.g.conic2(l2(cf.o), [dot(cf.x, f.x), dot(cf.x, y)], a, b, dot(cf.z, f.z) > 0.0)?),
+                Curve::Nurbs(h) => {
+                    let n = h.n[0] as usize;
+                    let cp = h.cps();
+                    let g = &st.g;
+                    let q: Vec<V2> = (0..n).map(|i| l2([g.reals[cp + 3 * i], g.reals[cp + 3 * i + 1], g.reals[cp + 3 * i + 2]])).collect();
+                    let (ko, nk) = h.knots_u();
+                    let k: Vec<f64> = g.reals[ko..ko + nk].to_vec();
+                    let w: Option<Vec<f64>> = if h.rational { Some(g.reals[h.weights()..h.weights() + n].to_vec()) } else { None };
+                    Some(st.g.nurbs_curve2(h.deg[0] as u32, &q, w.as_deref(), &k)?)
+                }
+                _ => None,
+            };
+            if let Some(c2) = c2 {
+                let g = &st.g;
+                let mut gap: f64 = 0.0;
+                for i in 0..=8 {
+                    let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0;
+                    let q = eval::curve2(g, c2, t)[0];
+                    gap = gap.max(dist(eval::surf(g, s, q[0], q[1]).p, eval::curve(g, ed.c, t).p));
+                }
+                if gap < 0.1 {
+                    if gap > st.tol.eff(ed.tol) {
+                        st.e[e.i()].tol = gap * 1.05;
+                        for k in 0..2 {
+                            raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), gap * 1.06);
+                        }
+                    }
+                    return Ok(c2);
+                }
+            }
+        }
+        let g = &st.g;
+        let per = eval::periods(g, s);
+        let [t0, t1] = ed.t;
+        // samples with continuous (unwrapped) parameters
+        let sample = |g: &crate::geom::Geo, n: usize, seed: Option<V2>| -> Vec<(f64, V2, V3)> {
+            let mut out: Vec<(f64, V2, V3)> = Vec::with_capacity(n + 1);
+            let mut prev: Option<V2> = None;
+            for i in 0..=n {
+                let t = t0 + (t1 - t0) * i as f64 / n as f64;
+                let q = eval::curve(g, ed.c, t).p;
+                let (mut u, mut v, _) = eval::invert(g, s, q, prev.or(seed), [-1e5, 1e5, -1e5, 1e5]);
+                if prev.is_none() && seed.is_none() {
+                    // first sample of a non-analytic surface: global search over its domain
+                    if let Surf::Nurbs(h) = &g.surfs[s as usize] {
+                        let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+                        let r = eval::project_surf(g, s, [du[0], du[1], dv[0], dv[1]], q);
+                        u = r.0;
+                        v = r.1;
+                    } else if !matches!(g.surfs[s as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Extrusion { .. } | Surf::Revolution { .. }) {
+                        let r = eval::project_surf(g, s, crate::step::read::surf_box(g, s), q);
+                        let r2 = eval::newton_uv(g, s, [r.0, r.1], q);
+                        u = r2.0;
+                        v = r2.1;
+                    }
+                }
+                if let Some(pp) = prev {
+                    for (k, x) in [&mut u, &mut v].into_iter().enumerate() {
+                        if per[k] > 0.0 {
+                            *x += per[k] * round((pp[k] - *x) / per[k]);
+                        }
+                    }
+                }
+                prev = Some([u, v]);
+                out.push((t, [u, v], q));
+            }
+            // singular points (poles): the parameter along the collapsed direction is
+            // undefined; take it from the neighbours
+            for i in 0..out.len() {
+                let e = eval::surf(g, s, out[i].1[0], out[i].1[1]);
+                for k in 0..2 {
+                    let d = if k == 0 { e.su } else { e.sv };
+                    if len(d) < 1e-9 * (1.0 + len(e.p)) {
+                        let nb = if i + 1 < out.len() { out[i + 1].1[k] } else if i > 0 { out[i - 1].1[k] } else { out[i].1[k] };
+                        out[i].1[k] = nb;
+                    }
+                }
+            }
+            out
+        };
+        // exact iso-parametric case: one parameter constant, the other linear in t
+        let smp = sample(g, 8, None);
+        let seed = Some(smp[0].1);
+        let tol = 1e-9 * (1.0 + smp.iter().map(|x| abs(x.1[0]) + abs(x.1[1])).fold(0.0, max));
+        for k in 0..2 {
+            let c0 = smp[0].1[k];
+            if smp.iter().all(|x| abs(x.1[k] - c0) <= tol) {
+                let o = 1 - k;
+                let (a, b) = (smp[0].1[o], smp[smp.len() - 1].1[o]);
+                let slope = (b - a) / (t1 - t0);
+                if abs(abs(slope) - 1.0) < 1e-9 && smp.iter().all(|x| abs(a + slope * (x.0 - t0) - x.1[o]) <= tol) {
+                    let mut org = [0.0; 2];
+                    org[k] = c0;
+                    org[o] = a - slope * t0;
+                    let mut d = [0.0; 2];
+                    d[o] = slope;
+                    // the 3D curve may sit off the surface: tolerance covers the gap
+                    let gap = smp.iter().map(|x| dist(eval::surf(g, s, x.1[0], x.1[1]).p, x.2)).fold(0.0, max);
+                    if gap > st.tol.eff(st.e[e.i()].tol) {
+                        st.e[e.i()].tol = gap * 1.05;
+                        for kk in 0..2 {
+                            raise_vtol(st, S::new(Kind::Vertex, ed.v[kk]), gap * 1.06);
+                        }
+                    }
+                    return st.g.line2(org, d);
+                }
+            }
+        }
+        // interpolation, refined until the midpoints are within tolerance
+        let etol = st.tol.eff(ed.tol).max(1e-7);
+        let mut n = match &g.curves[ed.c as usize] {
+            Curve::Nurbs(h) => (2 * (h.n[0] as usize) + 8).max(16),
+            Curve::Conic { .. } => 16 + (ceil((t1 - t0) / (PI / 8.0)) as usize) * 2,
+            Curve::Line { .. } => 16,
+        };
+        let mut best: Option<(u32, f64)> = None;
+        for _round in 0..6 {
+            let smp = sample(&st.g, n, seed);
+            // irreducible part: distance of the 3D curve from the surface at the samples
+            let sgap = smp.iter().map(|x| dist(eval::surf(&st.g, s, x.1[0], x.1[1]).p, x.2)).fold(0.0, max);
+            let ts: Vec<f64> = smp.iter().map(|x| x.0).collect();
+            let uv: Vec<f64> = smp.iter().flat_map(|x| x.1).collect();
+            let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 3)?;
+            let cps: Vec<V2> = cp.chunks(2).map(|q| [q[0], q[1]]).collect();
+            let c2 = st.g.nurbs_curve2(3.min(cps.len() as u32 - 1), &cps, None, &kn)?;
+            // error at midpoints
+            let g = &st.g;
+            let mut err: f64 = 0.0;
+            for i in 0..n {
+                let t = 0.5 * (ts[i] + ts[i + 1]);
+                let uv = eval::curve2(g, c2, t)[0];
+                err = err.max(dist(eval::surf(g, s, uv[0], uv[1]).p, eval::curve(g, ed.c, t).p));
+            }
+            let err = err.max(sgap);
+            if best.map_or(true, |b| err < b.1) {
+                best = Some((c2, err));
+            }
+            if err <= etol.max(1.5 * sgap) || n > 2048 {
+                break;
+            }
+            n *= 2;
+        }
+        let (c2, err) = best.unwrap();
+        if err > st.tol.eff(st.e[e.i()].tol) {
+            st.e[e.i()].tol = err * 1.05;
+            for k in 0..2 {
+                let v = S::new(Kind::Vertex, ed.v[k]);
+                raise_vtol(st, v, err * 1.06);
+            }
+        }
+        Ok(c2)
+    }
+

@@ -1,5 +1,43 @@
 # Nano Kernel: Notes
 
+## Status after milestone 4 (2026-12-05)
+
+**Milestone 4 complete**: one intersection engine (curve/surface, curve/curve, surface/surface), point-in-solid, and the Boolean family (fuse, common, cut, section, split, general fuse) with lineage, fuzzy tolerance and a public intersection API; Boolean scenes in the browser demo, checked by screenshots.
+
+| Measure | Value |
+|---|---|
+| Checklist Done | 55 / 91 (60.4%), 6 Partial (was 42) |
+| Package | 314,688 B (nano.wasm 306,028 + nano.js 8,660); limit headroom 685,312; target headroom 585,312; gzip 135,300. isect 29.8 KB (21% of budget), bool 53.0 KB (53%) |
+| vs OCCT (same inputs) | box_hole, coincident_boxes, partial_coincident, sphere_minus_box, sphere_lens: identical S/F/E/V, valid, volume/area within 6e-11. tangent_cylinders, torus_cylinder_tangent: same solids/faces, valid, volume within 2e-14; E/V differ (8/4 vs 9/6 and 9/5): we share the touching edge between the two solids, OCCT keeps two copies |
+| Independent check | all 11 Boolean results exported to STEP: OCCT reads them valid, volume within 1e-9, area within 3e-14 (reports/test-m4.txt) |
+| Analytic | Steinmetz solid (traced) volume rel 5e-9, area 4e-9; crossed cylinders 1e-9; corner sphere, internal void, coaxial cone, sphere on a face exact to 1e-12; section length 9e-10 |
+| Degenerate cases (one test each) | coincident faces (full and partial), tangent along a line and along a circle, identical shapes, disjoint, face-touching, internal void, fuzzy gap, branches crossing at singular points, cuts through sphere poles |
+| Memory / time | 100-feature model (plate drilled/bossed 99 times): peak heap 1.75 MB (target < 16 MB), 1.35 s total, slowest op 30.5 ms (host); 10-feature rebuild 10.5 ms median (host) |
+| Tests | native: 15 unit + 10 M1 + 8 M2 + 3 mesh + 2 export + 1 import + 5 M4 Boolean + 4 M4 isect; JS: M1-M4 all pass; OCCT checks of M3 and M4 exports pass |
+
+### Milestone 4 decisions and findings
+- **One idea for every intersection**: a surface becomes a signed distance F (closed form for the five analytic surfaces with |grad F| = 1, projection otherwise). Curve/surface = roots of F(C(t)); surface/surface = zero contour of F_Q(S_P(u, v)); tangential contacts = minima of |F| reaching zero. Traced branches are fitted by cubic interpolation and refined (midpoints pulled onto both surfaces) until within 1e-9 relative.
+- **Exact cases where they exist**: plane/plane, coaxial surfaces of revolution (incl. plane/sphere, sphere/sphere, plane perpendicular to an axis) by intersecting meridians in the half plane, plane/cylinder lines and ellipse, parallel cylinders, equal cylinders with crossing axes (two ellipses - the tracer cannot pass their singular crossing points).
+- **The cone's distance function covers both nappes and is continuous** (switches at the apex plane). A min-|F| choice flipped sign there and produced phantom ray hits: point-in-solid parity was inverted for a pointed cone.
+- **Booleans as one pipeline** (General-Fuse style): edge/face hits split edges; a piece registry keyed by end vertices + midpoint merges coincident edges of different arguments; face/face branches are cut at those vertices (and at branch crossings); faces with new edges are rebuilt from a uv half-edge graph (smallest clockwise turn), holes assigned by a probe on the material side; classification by point-in-solid of an interior point chosen farthest from the boundary; sewing pairs faces radially around edges used more than twice, ordering them by a point a short way into each face (tangent faces are then ordered by curvature).
+- **Graph nodes are (vertex, uv) within the vertex tolerance mapped through the surface metric**, so fuzzy merges and seam/pole copies both work.
+- **Shared `pcurve` module**: the STEP reader's pcurve computation now serves Booleans too (section edges on both faces), size-neutral.
+- **Display fixes found by screenshot**: a dark spot at every sphere pole (singular points took the normal of the wrong side; now from a point nudged toward the face) and seam edges drawn as black lines (the demo now hides edges used twice by one face).
+- Benchmark note: "tessellate 10 tori" (an extra case, not one of the six targets) measures 22.3-22.6 ms on an idle machine and 28.3 ms inside the full test run under load; threshold 25 ms.
+- Shrink pass at the start of M4: twiggy shows generic duplication of 531 bytes only, and an inlining threshold of 0 changes the wasm by 8 bytes: the size is intrinsic code. `step` is at 91% of its budget.
+
+### Known issues (open)
+- From M3: one face of pythonocc__11752 after export (reader seam placement); KR600 and RC_Buggy.
+- Topology of tangent-contact fuses differs from OCCT in edge/vertex counts (shared vs duplicated touching edge); both valid.
+- Mass properties of faces bounded by interpolated pcurves are slower (lens 37 ms, Steinmetz 40 ms in the browser): the pcurves have many spans. Exact pcurves for conic sections on spheres/cylinders would remove most of it.
+- Surface/surface tracing does not yet handle tangential contact of general (non-analytic) surfaces, or branches through singular points outside the exact cases.
+
+### Next steps (milestone 5: fillet, chamfer, transforms, validity checking, healing)
+1. Shape-level transforms (translate/rotate exist in xform.rs; add scale and mirror, which reverses orientation) with lineage; expose in the API.
+2. Constant-radius fillet and chamfer (two distances; distance and angle) as compositions: rolling-ball/offset-intersection spine from the intersection engine, blend surfaces (cylinder/torus/sphere fast paths, NURBS otherwise), face trimming by the Boolean face rebuild; compare with OCCT's fillet_box, chamfer_box, small_fillet references.
+3. Validity checking to OCCT's level (wire self-intersection, SameRange, face self-intersection sampling).
+4. Healing: sewing of loose faces, gap fixing (vertex/edge tolerances), orientation fixing (exists), small-edge removal.
+
 ## Status after milestone 3 (2026-12-05)
 
 **Milestone 3 complete**: STEP AP203/AP214 import and export (geometry, topology, units, assemblies flattened with placements), exposed in the wasm API and JS (`importStep`, `exportStep`).
@@ -27,7 +65,7 @@
 - **KR600** (60/61 solids, 4121/4123 faces, volume off 5%) and **RC_Buggy** (10504/10665 faces; OCCT also reports it invalid): very large dirty files, excluded from the pass count and tracked here.
 - **Size watch**: `step` uses 88% of its budget; `Reader::shell` alone is 21.7 KB after inlining. Planned shrink: outline the per-entity-type matching in `shell`, share the pcurve fitting with `fit.rs` (M6 approximation).
 
-### Next steps (milestone 4: intersection engine and Booleans)
+### Next steps planned at the end of milestone 3 (done in M4)
 1. One intersection engine: curve/curve (2D), curve/surface and surface/surface by subdivision + marching with analytic fast paths (plane/plane, plane/quadric, quadric/quadric where closed-form).
 2. Face splitting by intersection curves in uv (reuse the CDT/loop assembly code from import), classification of split faces (point-in-solid by ray parity with the mass-property face integrator as fallback).
 3. Section, split, fuse/cut/common with lineage (Modified/Deleted/Generated), fuzzy tolerance option.

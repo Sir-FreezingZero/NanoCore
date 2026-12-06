@@ -165,6 +165,49 @@ export class Kernel {
     return m;
   }
 
+  // ---- Booleans (non-destructive: inputs are untouched, a new shape is returned)
+  _bool(op, args, fuzzy = 0) { return this._h(this.x.nk_bool(op, this._u32(args), fuzzy)); }
+  /** Union of object and tool(s). */
+  fuse(a, b, { fuzzy = 0 } = {}) { return this._bool(0, [a, ...[b].flat()], fuzzy); }
+  /** Intersection (common volume). */
+  common(a, b, { fuzzy = 0 } = {}) { return this._bool(1, [a, ...[b].flat()], fuzzy); }
+  /** Subtract tool(s) from the object. */
+  cut(a, b, { fuzzy = 0 } = {}) { return this._bool(2, [a, ...[b].flat()], fuzzy); }
+  /** Section edges (compound) where the shapes' boundaries meet. */
+  section(a, b, { fuzzy = 0 } = {}) { return this._bool(3, [a, ...[b].flat()], fuzzy); }
+  /** Split the object by the tool(s): compound of the pieces (sharing their cut faces). */
+  split(a, b, { fuzzy = 0 } = {}) { return this._bool(4, [a, ...[b].flat()], fuzzy); }
+  /** General fuse: every piece of every argument, as a compound sharing faces. */
+  generalFuse(args, { fuzzy = 0 } = {}) { return this._bool(5, args, fuzzy); }
+  /** Point in solid: 'in', 'out' or 'on' (within tol of the boundary). */
+  classify(s, p, tol = 0) { return ['out', 'in', 'on'][this._h(this.x.nk_classify(s, p[0], p[1], p[2], tol))]; }
+  /** id of the latest operation (for history queries). */
+  get lastOperation() { return this.x.nk_hist(0, 3, 0) >>> 0; }
+
+  // ---- intersection engine
+  /** Curve/surface hits: [{t, point, uv}], or 'on' if the curve lies on the surface. */
+  intersectCurveSurface(c, [t0, t1], s) {
+    const n = this._h(this.x.nk_isect_cs(c, t0, t1, s));
+    if (n === NONE - 1) return 'on';
+    const o = this._out(6 * n, Float64Array);
+    return Array.from({ length: n }, (_, i) => ({ t: o[6 * i], point: o.slice(6 * i + 1, 6 * i + 4), uv: o.slice(6 * i + 4, 6 * i + 6) }));
+  }
+  /** Surface/surface branches within a box: [{curve, range, closed, tangent}] or 'coincident'. */
+  intersectSurfaces(s1, s2, { min, max }) {
+    this._f64([...min, ...max]);
+    const n = this._h(this.x.nk_isect_ss(s1, s2));
+    if (n === NONE - 1) return 'coincident';
+    const o = this._out(5 * n, Float64Array);
+    return Array.from({ length: n }, (_, i) => ({ curve: o[5 * i], range: [o[5 * i + 1], o[5 * i + 2]], closed: !!o[5 * i + 3], tangent: !!o[5 * i + 4] }));
+  }
+  /** Curve/curve closest meetings within tolerance: [{t1, t2, distance}]. */
+  intersectCurves(c1, [a0, a1], c2, [b0, b1]) {
+    const n = this.x.nk_isect_cc(c1, a0, a1, c2, b0, b1) >>> 0;
+    if (n === NONE) throw this._err();
+    const o = this._out(3 * n, Float64Array);
+    return Array.from({ length: n }, (_, i) => ({ t1: o[3 * i], t2: o[3 * i + 1], distance: o[3 * i + 2] }));
+  }
+
   // ---- STEP (AP203 / AP214)
   /** Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. */
   importStep(data) {

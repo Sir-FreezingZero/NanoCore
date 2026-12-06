@@ -622,8 +622,24 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
         let tris = cdt(&scaled, &segs)?;
         let base = (m.pos.len() / 3) as u32;
         let sgn = if f.rev() { -1.0 } else { 1.0 };
+        // centre of the face's uv points: singular points (poles, apexes) take their
+        // normal from a point nudged toward it (the side of the pole the face lies on)
+        let cen = {
+            let mut c = [0.0, 0.0];
+            for q in &uv {
+                c = [c[0] + q[0], c[1] + q[1]];
+            }
+            [c[0] / uv.len().max(1) as f64, c[1] / uv.len().max(1) as f64]
+        };
         for (k, q) in uv.iter().enumerate() {
-            let e = eval::surf(g, s, q[0], q[1]);
+            let mut e = eval::surf(g, s, q[0], q[1]);
+            let scl = len(e.su) + len(e.sv) + 1e-300;
+            if len(cross(e.su, e.sv)) <= 1e-9 * scl * scl {
+                let d = [cen[0] - q[0], cen[1] - q[1]];
+                let l = sqrt(d[0] * d[0] + d[1] * d[1]).max(1e-300);
+                let h = 1e-6 * (1.0 + abs(q[0]) + abs(q[1]));
+                e = eval::surf(g, s, q[0] + d[0] / l * h, q[1] + d[1] / l * h);
+            }
             let n = unit(scale(eval::normal(&e), sgn), 0.0).unwrap_or([0.0, 0.0, 0.0]);
             let p = p3[k];
             m.pos.extend_from_slice(&[p[0] as f32, p[1] as f32, p[2] as f32]);

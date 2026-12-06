@@ -6,14 +6,17 @@
 extern crate alloc;
 
 pub mod api;
+pub mod boolean;
 pub mod build;
 pub mod err;
 pub mod eval;
 pub mod fit;
 pub mod geom;
+pub mod isect;
 pub mod lineage;
 pub mod mass;
 pub mod mesh;
+pub mod pcurve;
 pub mod math;
 pub mod step;
 pub mod tol;

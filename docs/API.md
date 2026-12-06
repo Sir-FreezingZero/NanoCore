@@ -37,3 +37,14 @@ Frames are `{origin, axis, xDir}` (each optional; defaults: origin 0, axis +Z, x
 
 ## Queries
 `kind(s)`, `isReversed(s)`, `counts(s)`, `explore(s, kind)`, `children(s)`, `vertexPoint(v)`, `edgeInfo(e)`, `faceSurface(f)`, `surfaceEval(surface, u, v)` → `{point, du, dv, normal}`, `curveEval(curve, t)`, `check(s)` → `{valid, freeEdges, nonManifoldEdges, badOrientation, openWires, badTolerance, badRefs, badVertices, badPcurves, badLoops, first}`, `euler(s)` → `{vertices, edges, faces, loops, shells, genus}`, `tag(s)`, `modified(op, tag)`, `generated(op, tag)`, `isDeleted(op, tag)`.
+
+## Booleans (milestone 4)
+All are non-destructive: the inputs are untouched and a new shape is returned. `b` may be one tool or an array of tools. `fuzzy` widens the tolerance for this operation only (e.g. to close small gaps).
+`fuse(a, b, {fuzzy})`, `common(a, b, {fuzzy})`, `cut(a, b, {fuzzy})` → a solid, or a compound of solids (empty if nothing remains); `section(a, b)` → compound of the intersection edges; `split(a, b)` → compound of the pieces of `a` inside and outside `b` (sharing the cut faces); `generalFuse(shapes)` → compound of every piece of every argument, sharing faces. History of the operation (id: `lastOperation`): split faces are `modified` into their pieces, faces without image `isDeleted`, section edges are `generated` from both faces.
+`classify(solid, point, tol?)` → `'in' | 'out' | 'on'`.
+
+## Intersection engine
+`intersectCurveSurface(curve, [t0, t1], surface)` → `[{t, point, uv}]` or `'on'` (curve lies on the surface); `intersectSurfaces(s1, s2, {min, max})` → `[{curve, range, closed, tangent}]` within the box (exact lines/circles/ellipses where they exist, fitted B-splines otherwise) or `'coincident'`; `intersectCurves(c1, [a0, a1], c2, [b0, b1])` → `[{t1, t2, distance}]` (overlaps give their end points).
+
+## STEP (milestone 3)
+`importStep(text | ArrayBuffer | Uint8Array)` → root shape (solid, shell or compound of placed parts); `exportStep(shape, {schema: 'AP214' | 'AP203'})` → STEP text.

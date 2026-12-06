@@ -19,7 +19,7 @@ page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 page.on('pageerror', e => errors.push(String(e)));
 await page.goto('http://127.0.0.1:8765/demo/index.html');
 await page.waitForFunction(() => window.demoReady === true, null, { timeout: 20000 });
-for (const shape of ['sphere', 'vase', 'star']) {
+for (const shape of (process.argv.slice(2).length ? process.argv.slice(2) : ['sphere', 'vase', 'star', 'plate', 'boxsphere', 'octant', 'lens', 'steinmetz', 'coplanar', 'bracket'])) {
   await page.selectOption('#shape', shape);
   await page.waitForTimeout(300);
   await page.screenshot({ path: `${root}reports/demo-${shape}.png` });
