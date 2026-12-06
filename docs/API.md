@@ -48,3 +48,9 @@ All are non-destructive: the inputs are untouched and a new shape is returned. `
 
 ## STEP (milestone 3)
 `importStep(text | ArrayBuffer | Uint8Array)` → root shape (solid, shell or compound of placed parts); `exportStep(shape, {schema: 'AP214' | 'AP203'})` → STEP text.
+
+## Fillets, chamfers, transforms, healing (milestone 5)
+`fillet(solid, edges, radius)`; `chamfer(solid, edges, d1, d2 = d1, {face})` (d1 measured on `face`, default the edge's first face); `chamferAngle(solid, edges, d, angle, {face})`. Edges continuing a selected edge tangentially are included (as in OCCT). History: each new face is `generated` from its edge, the edge `isDeleted`, trimmed faces `modified`. Unsupported edge configurations raise `Unsupported` (see NOTES.md for the scope).
+`translate(shape, v)`, `rotate(shape, origin, axis, angle)`, `scale(shape, centre, factor)`, `mirror(shape, point, normal)`: new shapes, exact geometry; every sub-shape is `modified` into its image.
+`sew(shapes, {tolerance})` → a solid if the faces close, otherwise shell(s); `fixWire(edges, {tolerance, maxGap})` → a closed wire (edges reordered, gaps merged or bridged).
+`check(shape)` also reports `selfIntersections`, `smallEdges` and `insideOut`.

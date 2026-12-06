@@ -48,13 +48,12 @@ BOOL = {
 for cap, occt in [("Union", "BRepAlgoAPI_Fuse"), ("Subtract", "BRepAlgoAPI_Cut"), ("Intersect", "BRepAlgoAPI_Common"), ("Section", "BRepAlgoAPI_Section"),
                   ("Split", "BRepAlgoAPI_Splitter"), ("General fuse", "BOPAlgo_Builder")]:
     R(1, "Boolean: " + cap, occt, "Done", BOOL[cap], "bool, isect")
-R(1, "Fillet, constant radius", "BRepFilletAPI_MakeFillet", "Planned M5", "-", "0")
-R(1, "Chamfer, two distances", "BRepFilletAPI_MakeChamfer", "Planned M5", "-", "0")
-R(1, "Chamfer, distance and angle", "BRepFilletAPI_MakeChamfer (AddDA)", "Planned M5", "-", "0")
-for cap in ["Translate", "Rotate"]:
-    R(1, "Transform: " + cap, "BRepBuilderAPI_Transform / gp_Trsf", "Partial", "Rigid geometry transforms implemented and tested (src/xform.rs tests); shape-level operation in M5", "build")
-for cap in ["Scale", "Mirror"]:
-    R(1, "Transform: " + cap, "BRepBuilderAPI_Transform / gp_Trsf", "Planned M5", "-", "0")
+TB5, TJ5, OCC5 = "tests/m5_blend.rs", "tests/js/m5.test.mjs", "results exported to STEP validated by OCCT (6/6 valid, volume within 5e-14: tools/occt_check_export.py target/step_out_m5)"
+R(1, "Fillet, constant radius", "BRepFilletAPI_MakeFillet", "Done", f"OCCT fillet_box (r 3) and small_fillet (r 0.05): identical F/E/V 26/56/24, volume/area within 3e-14; all-edge sweep r 0.01..9 on a 20x30x40 box vs closed form (1e-9); single edge, two edges at a vertex (mitre), cylinder rim (torus), hole rim after a cut, concave L-block edge, tangent-chain propagation (plate outline) vs analytic ({TB5}, {TJ5}); {OCC5}. Faces: planes / cylinders parallel to straight edges, coaxial surfaces of revolution at circular edges", "blend")
+R(1, "Chamfer, two distances", "BRepFilletAPI_MakeChamfer", "Done", f"OCCT chamfer_box (d 2): identical F/E/V 26/48/24, volume within 1.4e-15; all-edge sweep d 0.01..9 vs closed form; unequal 2 x 3 on one edge, cylinder rim (cone), concave edge exact ({TB5}, {TJ5}); {OCC5}", "blend")
+R(1, "Chamfer, distance and angle", "BRepFilletAPI_MakeChamfer (AddDA)", "Done", f"distance 2 at 30 degrees to the reference face: volume exact (1e-12) ({TB5}, {TJ5})", "blend")
+for cap in ["Translate", "Rotate", "Scale", "Mirror"]:
+    R(1, "Transform: " + cap, "BRepBuilderAPI_Transform / gp_Trsf", "Done", f"Exact similarity transform of every curve/surface type with pcurve maps, history (each sub-shape Modified): 8 shapes incl. Boolean results and an imported B-spline model x translate/rotate/scale 2.5, 0.1/mirror x, oblique - valid, volume/area/centre exact to 1e-9 (tests/m5_xform.rs); lens via JS ({TJ5}); mirrored and scaled results validated by OCCT", "build")
 TS, TX, TJ3 = "tests/m3_step.rs", "tests/m3_export.rs", "tests/js/m3.test.mjs"
 IMP = (f"37/37 regular files of the test set (20 synthetic from OCCT, 17 external from FreeCAD/OCCT/CadQuery/pythonocc/trimesh, AP203 and AP214) "
        f"match OCCT face/solid counts and volume/area: 35 within 1e-6, 2 within the file's own tolerance band ({TS}, {TJ3}); "
@@ -70,8 +69,8 @@ for cap in ["Volume", "Area", "Center of mass", "Inertia"]:
     R(1, "Mass properties: " + cap, "BRepGProp / GProp_GProps", "Done", f"vs OCCT within 1e-12 on 6 models, analytic cones/spheres: {T2}; {TJ}", "query")
 R(1, "Bounding boxes", "BRepBndLib::AddOptimal", "Done", f"Exact extremes of edges and curved faces; vs OCCT (which pads by 1e-7): {T2}", "query")
 R(1, "Point-in-solid", "BRepClass3d_SolidClassifier", "Done", f"Ray parity over exact line/surface hits, retried on grazing/edge hits; 11 cases incl. on-face, on-edge, torus hole and inner equator ({TB} point_in_solid; {TJ4}); drives every Boolean classification", "bool")
-R(1, "Shape validity checking", "BRepCheck_Analyzer", "Partial",
-  f"Topology + vertex-on-curve + pcurve consistency + loop orientation done ({T2} geometric_validity); wire self-intersection and SameRange checks in M5", "topo, heal")
+R(1, "Shape validity checking", "BRepCheck_Analyzer", "Done",
+  f"Topology + vertex-on-curve + pcurve consistency (SameParameter) + loop orientation ({T2} geometric_validity) + self-intersecting / intersecting wires (tolerance aware) + small edges + inside-out solids: bow-tie, hole crossing its outer loop, reversed solid, tiny edge detected (tests/m5_heal.rs validity_detects_defects); agrees with OCCT on all 37 imported files and every exported result", "topo, heal")
 R(1, "History: Generated", "BRepBuilderAPI_MakeShape::Generated", "Done", f"Extrude/revolve record Generated for every face/edge/vertex: {T2} sweep_lineage_and_sharing", "lineage, build")
 for cap in ["Modified", "Deleted"]:
     R(1, "History: " + cap, "BRepBuilderAPI_MakeShape::" + cap, "Done", f"Booleans record split faces as Modified and faces without image as Deleted (section edges Generated from both faces): drilled plate's top face -> its image in the result, tool caps Deleted ({TB}, {TJ4}); record/query model ({T1})", "lineage, bool")
@@ -87,8 +86,8 @@ R(2, "Circular pattern", "gp_Trsf + fuse", "Planned M6", "-", "0")
 R(2, "Minimum distance", "BRepExtrema_DistShapeShape", "Planned M7", "-", "0")
 R(2, "Closest point", "BRepExtrema / GeomAPI_ProjectPointOnSurf", "Partial", "Point-to-curve and point-to-surface projection (robust multi-seed Newton): src/eval.rs tests; shape-level query in M7", "geom")
 R(2, "Ray casting", "IntCurvesFace_ShapeIntersector", "Planned M7", "-", "0")
-R(2, "Healing: sewing", "BRepBuilderAPI_Sewing", "Planned M5", "-", "0")
-R(2, "Healing: gap fixing", "ShapeFix_Wire", "Planned M5", "-", "0")
+R(2, "Healing: sewing", "BRepBuilderAPI_Sewing", "Done", "Box, cylinder, sphere, torus, a Boolean result and a 26-face filleted cube exploded into loose faces sew back into valid solids (exact, and with 1e-5 gaps at tolerance 1e-4); gaps beyond tolerance stay open; open box gives a shell (tests/m5_heal.rs sewing; tests/js/m5.test.mjs). T-junctions (partial edge overlaps) are not split", "heal")
+R(2, "Healing: gap fixing", "ShapeFix_Wire", "Done", "Shuffled, reversed segments with 1e-5 gaps merged into a closed wire (square area exact to 1e-4); 0.5 gaps bridged by new edges; gaps beyond max_gap reported NotClosed (tests/m5_heal.rs gap_fixing; tests/js/m5.test.mjs)", "heal")
 R(2, "Healing: orientation fixing", "ShapeFix_Shell", "Done", f"Propagation across shared edges + outward by volume sign: {T2} orientation_fixing (6 mis-oriented faces repaired)", "build")
 R(2, "Native serialization format", "BRepTools::Write / BinTools", "Planned M7", "-", "0")
 R(2, "STL export", "StlAPI_Writer", "Planned M7", "-", "0")

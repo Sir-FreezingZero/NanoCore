@@ -208,6 +208,27 @@ export class Kernel {
     return Array.from({ length: n }, (_, i) => ({ t1: o[3 * i], t2: o[3 * i + 1], distance: o[3 * i + 2] }));
   }
 
+  // ---- fillets, chamfers (new solid; edges are those of the solid)
+  /** Constant-radius fillet of `edges` (one edge or an array). */
+  fillet(solid, edges, radius) { return this._h(this.x.nk_fillet(solid, this._u32([edges].flat()), radius)); }
+  /** Chamfer with distance d1 (on `face`, default the edge's first face) and d2 (default d1). */
+  chamfer(solid, edges, d1, d2 = d1, { face = NONE } = {}) { return this._h(this.x.nk_chamfer(solid, this._u32([edges].flat()), d1, d2, 0, face)); }
+  /** Chamfer with distance d on `face` and angle (radians) to it. */
+  chamferAngle(solid, edges, d, angle, { face = NONE } = {}) { return this._h(this.x.nk_chamfer(solid, this._u32([edges].flat()), d, angle, 1, face)); }
+
+  // ---- transforms (new shape; history: every sub-shape Modified into its image)
+  _xf(s, kind, p) { this._f64(p); return this._h(this.x.nk_xform(s, kind)); }
+  translate(s, v) { return this._xf(s, 0, [...v, 0, 0, 0, 0]); }
+  rotate(s, origin, axis, angle) { return this._xf(s, 1, [...origin, ...axis, angle]); }
+  scale(s, center, factor) { return this._xf(s, 2, [...center, factor, 0, 0, 0]); }
+  mirror(s, point, normal) { return this._xf(s, 3, [...point, ...normal, 0]); }
+
+  // ---- healing
+  /** Sew the faces of `shapes` within `tolerance`: a solid if they close, else shell(s). */
+  sew(shapes, { tolerance = 1e-6 } = {}) { return this._h(this.x.nk_sew(this._u32([shapes].flat()), tolerance)); }
+  /** Chain loose edges into a closed wire, merging gaps <= tolerance, bridging gaps <= maxGap. */
+  fixWire(edges, { tolerance = 1e-6, maxGap = 0 } = {}) { return this._h(this.x.nk_fix_wire(this._u32(edges), tolerance, maxGap)); }
+
   // ---- STEP (AP203 / AP214)
   /** Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. */
   importStep(data) {

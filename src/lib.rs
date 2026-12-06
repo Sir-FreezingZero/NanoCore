@@ -13,6 +13,7 @@ pub mod err;
 pub mod eval;
 pub mod fit;
 pub mod geom;
+pub mod heal;
 pub mod isect;
 pub mod lineage;
 pub mod mass;

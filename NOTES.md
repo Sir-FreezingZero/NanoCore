@@ -1,20 +1,42 @@
 # Nano Kernel: Notes
 
-## Milestone 5 in progress (2026-12-05, work-in-progress commit)
+## Status after milestone 5 (2026-12-06)
 
-Done and tested (native tests; not yet exposed in the wasm/JS API, size report not yet rerun):
-- **Transforms** (src/xform.rs): translate, rotate, uniform scale, mirror as exact similarity transforms of every curve/surface type with diagonal parameter maps for pcurves; reflections reverse wires or flip faces so solids stay outward. tests/m5_xform.rs: 8 shapes (primitives, Boolean results, imported B-spline model) x 6 transforms, all valid, volume/area/centre exact to 1e-9; non-similarity refused.
-- **Fillet (constant radius) and chamfer (two distances; distance + angle)** (src/blend.rs): per-edge 2D section problem (lines/circles across straight edges or in the meridian of circular edges), exact tool solids (extruded or revolved), spherical / tetrahedral corner tools at fully treated convex trihedral corners, applied by one multi-tool Boolean. tests/m5_blend.rs: OCCT fillet_box (r 3), small_fillet (r 0.05), chamfer_box (d 2) match OCCT topology exactly (26/56/24, 26/48/24) and volume/area to 3e-14; single edge, chamfers 2x3 and 2@30deg, mitre of two edges, cylinder rim (torus / cone), concave L-block fillet and chamfer, hole rim after a cut: all exact vs analytic (<= 1e-11).
-- **Validity checking** (src/valid.rs): added wire self-intersection / intersecting wires in (u,v) (tolerance aware), small edges, inside-out solids; report and JS check() extended.
-- **Boolean fixes found by fillets**: n-ary selection rules (tool faces inside other tools), exact lift of merged pcurves (closed curves, seam pairs), degenerate edges on merged pole vertices, branches cut at every vertex on them, tangent roots polished (Newton on h'), tangent/edge-on-surface vertices merged within 10x tolerance.
-- **STEP reader**: the fitted seam of an unaligned periodic band is now the shortest one crossing neither loop. This fixes the known 11752 issue (our new self-intersection check flagged it, as OCCT did on export): the import test set is again 35 strict / 37 within tolerance, all valid.
-- A `debug` cargo feature keeps diagnostics of failed operations (tests only; not in the release build).
+**Milestone 5 complete**: fillets (constant radius), chamfers (two distances; distance and angle), shape transforms (translate, rotate, uniform scale, mirror), validity checking to OCCT's level, healing (sewing, wire gap fixing); all exposed in the wasm API and JS, with demo scenes checked by screenshots.
 
-Remaining for milestone 5:
-1. Healing: sewing of loose faces (vertex/edge merging within tolerance, pcurve recomputation, shells -> solid) and gap fixing of wires (merge or bridge gaps); tests.
-2. wasm API + JS: fillet, chamfer, chamferAngle, translate/rotate/scale/mirror, sew, fixWire; docs/API.md; JS test m5; demo scenes with screenshots.
-3. Run test_all m5, size report, OCCT validation of exported fillet/chamfer results, update matrix (Fillet, 2 chamfers, 4 transforms, validity, sewing, gap fixing -> expected 66/91), commit milestone 5.
-4. Limitations to record: fillets/chamfers need planar or cylindrical faces parallel to straight edges, or coaxial surfaces of revolution at circular edges; corners need three convex planar faces with all edges treated (else mitre or Unsupported error); concave edges cannot meet other treated edges.
+| Measure | Value |
+|---|---|
+| Checklist Done | 65 / 91 (71.4%), 3 Partial (was 55) |
+| Package | 370,482 B (nano.wasm 361,052 + nano.js 9,430); limit headroom 629,518; target headroom 529,518; gzip 159,846. blend 32.7 KB (47% of budget), heal 13.2 KB (29%), build 41.1 KB (69%), step 84.0 KB (93%: watch) |
+| vs OCCT (same inputs) | fillet_box, small_fillet: F/E/V 26/56/24 identical, volume/area within 3e-14; chamfer_box: 26/48/24 identical, volume 1.4e-15 (native and JS) |
+| Independent check | 6 results (all-edge fillet and chamfer, rim fillet, concave fillet, mirrored and scaled results) exported to STEP: OCCT valid, volume within 5e-14; M3 round trips now 48/48 (11752 fixed) |
+| Analytic | all-edge fillet and chamfer at 10 sizes each (0.01 .. 9) on a 20x30x40 box vs closed form: 20/20 within 1e-9; single edge, unequal and angled chamfers, mitre, rim (torus/cone), concave L-block, hole rim, plate outline (tangent chain): <= 1e-8 |
+| Transforms | 8 shapes x 6 transforms (incl. mirror, scale 0.1 and 2.5): valid, volume/area/centre exact to 1e-9 |
+| Healing | 6 shapes (box .. 26-face filleted cube) exploded into loose faces sew back into valid solids, exactly and with 1e-5 gaps; gap fixing merges and bridges |
+| Memory / time | 100-feature model peak heap 1.78 MB, 1.39 s; 10-feature rebuild 10.8 ms (host); fillet of all 12 cube edges 420 ms in wasm (one 21-argument Boolean) |
+| Tests | native 15 suites all pass (new: m5_xform, m5_blend x3, m5_heal x3); JS M1-M5 pass; OCCT checks M3 48/48, M4 11/11, M5 6/6 |
+
+### Milestone 5 decisions and findings
+- **Fillets and chamfers by composition**: a per-edge 2D section problem (faces become lines/circles across a straight edge or in the meridian of a circular one; offsets meet at the ball centre) gives an exact tool solid (extruded or revolved); spherical corner tools (corner polyhedron minus the ball) and tetrahedral chamfer corners where three convex planar faces have all edges treated; one multi-tool Boolean applies them. The result matches OCCT's topology exactly on its reference models.
+- **Tangent chains are propagated** (as OCCT does) and tools meeting at a smooth junction end exactly on the plane normal to the tangent: a fillet stopping inside a smooth outline left visible notches (found by screenshot).
+- **Robustness found by a size sweep**: fillets failed at 2.5, 3.5, 4, 5, 6 but not at 3: near-tangent contacts were only resolved to sqrt(eps). Fixes: grazing roots flagged tangent (|grad F . C'| < 1e-3 |C'|), tangent hits and edge-on-surface crossings merged within 100x tolerance, tangential curve/curve meetings snapped to end points, plane-sphere "circles" thinner than the tolerance treated as point contacts. Now 20/20 sizes.
+- **Booleans**: n-ary selection (a tool face inside another tool is internal), merged pcurves lifted from the original's own parameter at the traversal start (closed edges) and given seam pairs, degenerate edges moved onto merged pole vertices, branches cut at every vertex on them.
+- **Validity**: self-intersecting / intersecting wires (tolerance aware, half-open sign test so crossings at sample points count once), small edges, inside-out solids. The new check exposed the open 11752 import issue; the reader's fitted seam is now the shortest one crossing neither loop (any period copy), which fixed it.
+- **Transforms**: similarity maps keep exact types; a reflection reverses wires (when the uv map flips orientation) or flips the face (when it does not), so pcurves stay counter-clockwise and solids outward.
+- A `debug` cargo feature keeps diagnostics of failed operations for tests; not in the release build.
+
+### Known issues (open)
+- KR600 and RC_Buggy (from M3).
+- Fillet/chamfer scope: straight edges between planes or cylinders parallel to the edge, circular edges between coaxial surfaces of revolution; corner blends only at convex trihedral corners of planar faces with all edges treated (two treated edges give a mitre); concave edges may not meet other treated edges except along a tangent chain; others return Unsupported. Variable-radius fillets are not implemented (Tier 2 row).
+- Sewing does not split edges at T-junctions.
+- Torus faces bounded by partial arcs integrate to ~1e-9 relative (tests use 1e-8 there).
+- `step` is at 93% of its budget.
+
+### Next steps (milestone 6: sweeps, lofts, shell, thicken, offset, draft, patterns)
+1. Offset surfaces of analytic types exactly (plane/cylinder/sphere/cone/torus), NURBS approximately; offset of a solid's faces + intersection of neighbours (the Boolean face rebuild) -> shell (hollow) and thicken.
+2. Sweep along a path (pipe) with exact cylinders/tori for line/arc paths, NURBS otherwise; loft through sections (ruled and smooth).
+3. Draft angle on faces (rotate planes about the neutral line); linear and circular patterns as transforms + one general fuse.
+4. Compare with OCCT's sweep_pipe, loft, thin_wall references.
 
 ## Status after milestone 4 (2026-12-05)
 

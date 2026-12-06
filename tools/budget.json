@@ -89,6 +89,11 @@
   "nk_isect_ss": "isect",
   "nk_isect_cc": "isect",
   "nk_step_read": "step",
-  "nk_step_write": "step"
+  "nk_step_write": "step",
+  "nk_fillet": "blend",
+  "nk_chamfer": "blend",
+  "nk_xform": "build",
+  "nk_sew": "heal",
+  "nk_fix_wire": "heal"
  }
 }

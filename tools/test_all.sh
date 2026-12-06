@@ -10,9 +10,10 @@ mkdir -p reports
   RUSTC_BOOTSTRAP=1 cargo test -q --release -- --nocapture --test-threads=1 2>&1
   echo "exit: $?"
   echo
-  echo "== independent validation of exported STEP files by OCCT (M3 round trips, M4 Boolean results)"
+  echo "== independent validation of exported STEP files by OCCT (M3 round trips, M4 Boolean results, M5 fillets/chamfers/transforms)"
   python3 tools/occt_check_export.py target/step_out 2>/dev/null | tail -3
   python3 tools/occt_check_export.py target/step_out_m4 2>/dev/null
+  python3 tools/occt_check_export.py target/step_out_m5 2>/dev/null
   echo
   echo "== release build + JS end-to-end tests on the shipped package"
   ./tools/build.sh && for t in tests/js/*.test.mjs; do echo "-- $t"; node "$t"; echo "exit: $?"; done

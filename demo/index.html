@@ -45,6 +45,13 @@
       <option value="coplanar">Partly coplanar boxes (fuse)</option>
       <option value="bracket">10-feature bracket</option>
     </optgroup>
+    <optgroup label="Fillets, chamfers, transforms">
+      <option value="filletcube">Cube, all edges filleted (spherical corners)</option>
+      <option value="chamfercube">Cube, all edges chamfered</option>
+      <option value="knob">Knob: rim fillet on top, chamfer below</option>
+      <option value="roundedplate">Drilled plate, rounded corners and hole rims</option>
+      <option value="mirrored">Bracket and its mirror image</option>
+    </optgroup>
   </select>
   <label for="defl">Deflection <span id="dv"></span></label>
   <input id="defl" type="range" min="-3" max="0" step="0.25" value="-1.5">
@@ -97,6 +104,29 @@ function build(name) {
       p = k.fuse(p, k.box(10, 10, 5, at([85, 45, 19])));
       return p;
     }
+    case 'filletcube': { const c = k.box(20, 20, 20); return k.fillet(c, k.explore(c, 'edge'), 4); }
+    case 'chamfercube': { const c = k.box(20, 20, 20); return k.chamfer(c, k.explore(c, 'edge'), 3); }
+    case 'knob': {
+      let c = k.cylinder(10, 12);
+      const rimAt = (s, z) => k.explore(s, 'edge').filter((e) => { const b = k.boundingBox(e); return Math.abs(b.min[2] - z) < 1e-9 && Math.abs(b.max[2] - z) < 1e-9 && b.max[0] - b.min[0] > 1; });
+      c = k.fillet(c, rimAt(c, 12), 3);
+      return k.chamfer(c, rimAt(c, 0), 1.5);
+    }
+    case 'roundedplate': {
+      let p = k.box(60, 40, 8);
+      const vert = k.explore(p, 'edge').filter((e) => { const b = k.boundingBox(e); return b.max[2] - b.min[2] > 7; });
+      p = k.fillet(p, vert, 8);
+      for (const [x, y] of [[15, 20], [30, 20], [45, 20]]) p = k.cut(p, k.cylinder(4, 20, at([x, y, -5])));
+      const rims = k.explore(p, 'edge').filter((e) => { const b = k.boundingBox(e); return Math.abs(b.min[2] - 8) < 1e-9 && Math.abs(b.max[2] - 8) < 1e-9 && b.max[0] - b.min[0] < 8.5 && b.max[1] - b.min[1] > 7.5 && b.max[1] - b.min[1] < 8.5; });
+      return k.fillet(p, rims, 1);
+    }
+    case 'mirrored': {
+      let p = k.box(40, 20, 10);
+      p = k.fuse(p, k.box(10, 20, 30, at([30, 0, 0])));
+      p = k.cut(p, k.cylinder(4, 20, at([15, 10, -5])));
+      const m = k.mirror(p, [-2, 0, 0], [1, 0, 0]);
+      return k.compound([p, m]);
+    }
   }
 }
 function at(o) { return { origin: o, axis: [0, 0, 1], xDir: [1, 0, 0] }; }
@@ -118,7 +148,7 @@ in vec3 p; uniform mat4 m; void main(){ gl_Position = m * vec4(p, 1.0) * vec4(1,
 precision mediump float; uniform vec3 col; out vec4 o; void main(){ o = vec4(col, 1.0); }`);
 let geo = null, rx = -1.0, rz = 0.6, zoom = 1, center = [0, 0, 0], radius = 1, lastShape = null;
 // per-scene start views [tilt, turn]
-const VIEWS = { octant: [-0.95, 0.6 + Math.PI * 0.75], lens: [-1.15, 0.3], steinmetz: [-1.0, 0.75] };
+const VIEWS = { knob: [-0.75, 0.6], roundedplate: [-0.85, 0.5], octant: [-0.95, 0.6 + Math.PI * 0.75], lens: [-1.15, 0.3], steinmetz: [-1.0, 0.75] };
 function upload(mesh) {
   const buf = (d, t = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(t, b); gl.bufferData(t, d, gl.STATIC_DRAW); return b; };
   // edges as line segments

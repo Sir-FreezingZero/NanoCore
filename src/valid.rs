@@ -129,7 +129,8 @@ pub fn check(st: &Store, root: S) -> Report {
                     continue;
                 }
                 let (d1, d2, d3, d4) = (cr(c, d, a), cr(c, d, b), cr(a, b, c), cr(a, b, d));
-                if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+                // half-open sign test: a crossing exactly at a sample point counts once
+                if (d1 < 0.0) != (d2 < 0.0) && (d3 < 0.0) != (d4 < 0.0) && d1 != d2 {
                     let t = d1 / (d1 - d2);
                     let x = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
                     // within tolerance of a vertex of the face, a crossing is only the

@@ -141,6 +141,22 @@ fn fillets_and_chamfers() {
         let cen = (r1 * r1 * (rr + r1 / 2.0) - PI * r1 * r1 / 4.0 * (rr + r1 - 4.0 * r1 / (3.0 * PI))) / area;
         report(&st, "hole rim fillet (after a cut)", res, v0 - TAU * cen * area, None, None, 1e-8, ms, &mut out);
     }
+    // tangent-chain propagation: one top edge of a plate with rounded corners selects the
+    // whole outline (4 lines, 4 arcs); removed volume: straight runs + Pappus on the arcs
+    {
+        let mut st = Store::new();
+        let p = make_box(&mut st, at([0.0; 3]), 60.0, 40.0, 8.0).unwrap();
+        let vert = edges_where(&st, p, &|m| m[2] > 3.9 && m[2] < 4.1);
+        let p = blend(&mut st, p, &vert, Blend::Fillet(8.0), &[]).unwrap();
+        let v0 = mass::props(&st, p).unwrap().volume;
+        let one = edges_where(&st, p, &|m| (m[2] - 8.0).abs() < 1e-9 && (m[1]).abs() < 1e-9);
+        let (res, ms) = timed(|| blend(&mut st, p, &one, Blend::Fillet(1.0), &[]));
+        let (rr, r1) = (8.0, 1.0);
+        let area = r1 * r1 * (1.0 - PI / 4.0);
+        let cen = (r1 * r1 * (rr - r1 / 2.0) - PI * r1 * r1 / 4.0 * (rr - r1 + 4.0 * r1 / (3.0 * PI))) / area;
+        let straight = 2.0 * (60.0 - 16.0) + 2.0 * (40.0 - 16.0);
+        report(&st, "outline fillet (tangent chain)", res, v0 - area * straight - TAU * cen * area, None, Some(18), 1e-8, ms, &mut out);
+    }
     // errors: a radius larger than the faces allow, a seam edge
     {
         let mut st = Store::new();
@@ -193,7 +209,9 @@ fn debug_rim() {
 fn debug_mitre() {
     let mut st = Store::new();
     let cube: f64 = std::env::var("CUBE").ok().and_then(|x| x.parse().ok()).unwrap_or(0.0);
-    let bx = if cube > 0.0 { make_box(&mut st, at([0.0; 3]), cube, cube, cube).unwrap() } else { make_box(&mut st, at([0.0; 3]), 10.0, 20.0, 30.0).unwrap() };
+    let dims: Vec<f64> = std::env::var("BOX").unwrap_or("10,20,30".into()).split(',').map(|x| x.parse().unwrap()).collect();
+    let org: Vec<f64> = std::env::var("ORG").unwrap_or("0,0,0".into()).split(',').map(|x| x.parse().unwrap()).collect();
+    let bx = if cube > 0.0 { make_box(&mut st, at([0.0; 3]), cube, cube, cube).unwrap() } else { make_box(&mut st, at([org[0], org[1], org[2]]), dims[0], dims[1], dims[2]).unwrap() };
     let rr: f64 = std::env::var("R").ok().and_then(|x| x.parse().ok()).unwrap_or(2.0);
     let which = std::env::var("WHICH").unwrap_or("mitre".into());
     let e2 = if which == "mitre" {
@@ -206,7 +224,7 @@ fn debug_mitre() {
     println!("result {:?}", r);
     #[allow(static_mut_refs)]
     for (v, src) in unsafe { nano_kernel::boolean::VSRC.iter() } {
-        if *v == 98 { println!("  v98 source {src}"); }
+        if *v == 98 || *v == 160 { println!("  v{v} source {src}"); }
     }
     for v in [92usize, 93, 94, 95, 98] {
         if v < st.v.len() {
@@ -274,5 +292,93 @@ fn debug_11752() {
         let b = eval::curve2(&st.g, u.c2, u.t1)[0];
         let m = eval::curve2(&st.g, u.c2, 0.5 * (u.t0 + u.t1))[0];
         println!("  e{} wire {} c {:?} {:.4?} -> {:.4?} mid {:.4?} tol {:.1e}", u.e.idx(), u.wire, matches!(st.g.curves2[u.c2 as usize], nano_kernel::geom::Curve2::Line { .. }), a, b, m, ed.tol);
+    }
+}
+
+/// Fillet / chamfer / transform / sewing results as STEP for independent validation by
+/// OCCT (tools/occt_check_export.py target/step_out_m5).
+#[test]
+fn export_results_for_occt() {
+    let dir = format!("{}/target/step_out_m5", env!("CARGO_MANIFEST_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut st = Store::new();
+    let mut out: Vec<(&str, S)> = Vec::new();
+    let cube = make_box(&mut st, at([0.0; 3]), 20.0, 20.0, 20.0).unwrap();
+    let es = st.explore(cube, Kind::Edge);
+    out.push(("fillet_box", blend(&mut st, cube, &es, Blend::Fillet(3.0), &[]).unwrap()));
+    out.push(("chamfer_box", blend(&mut st, cube, &es, Blend::Chamfer(2.0, 2.0), &[]).unwrap()));
+    let cy = cylinder(&mut st, at([0.0; 3]), 5.0, 12.0).unwrap();
+    let rim = edges_where(&st, cy, &|p| (p[2] - 12.0).abs() < 1e-9);
+    out.push(("rim_fillet", blend(&mut st, cy, &rim, Blend::Fillet(2.0), &[]).unwrap()));
+    let a = make_box(&mut st, at([0.0; 3]), 20.0, 10.0, 10.0).unwrap();
+    let b = make_box(&mut st, at([0.0; 3]), 10.0, 10.0, 20.0).unwrap();
+    let l = boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap();
+    let e = edges_where(&st, l, &|p| (p[0] - 10.0).abs() < 1e-9 && (p[2] - 10.0).abs() < 1e-9);
+    out.push(("concave_fillet", blend(&mut st, l, &e, Blend::Fillet(2.0), &[]).unwrap()));
+    let fb = out[0].1;
+    out.push(("mirrored_fillet_box", nano_kernel::xform::shape(&mut st, fb, &nano_kernel::xform::Tr::mirror([1.0, 0.0, 0.0], [0.6, 0.8, 0.0])).unwrap()));
+    out.push(("scaled_rim_fillet", nano_kernel::xform::shape(&mut st, out[2].1, &nano_kernel::xform::Tr::scale([0.0; 3], 3.0)).unwrap()));
+    let mut vals = Vec::new();
+    for (name, s) in out {
+        let m = mass::props(&st, s).unwrap();
+        let bytes = nano_kernel::step::write::export(&st, s, nano_kernel::step::write::Schema::Ap214).unwrap();
+        std::fs::write(format!("{dir}/{name}_ap214.step"), &bytes).unwrap();
+        vals.push(format!("\"{}\": [{:.17e}, {:.17e}]", name, m.volume, m.area));
+    }
+    std::fs::write(format!("{dir}/values.json"), format!("{{{}}}", vals.join(",\n"))).unwrap();
+}
+
+/// All edges of a 20 x 30 x 40 box filleted / chamfered at many sizes, against the closed
+/// forms: V = abc - k s^2 sum(L - 2s) - 8 c s^3 with k = 1 - pi/4, c = 1 - pi/6 (fillet)
+/// or k = 1/2, c = 5/6 (chamfer).
+#[test]
+fn size_sweep() {
+    let (a, b, c) = (20.0, 30.0, 40.0);
+    let mut fails = Vec::new();
+    for (name, k, cc) in [("fillet", 1.0 - PI / 4.0, 1.0 - PI / 6.0), ("chamfer", 0.5, 5.0 / 6.0)] {
+        for s in [0.01, 0.3, 1.0, 1.7, 2.5, 3.3, 4.0, 5.5, 7.25, 9.0] {
+            let mut st = Store::new();
+            let bx = make_box(&mut st, at([1.0, -2.0, 3.0]), a, b, c).unwrap();
+            let es = st.explore(bx, Kind::Edge);
+            let bl = if name == "fillet" { Blend::Fillet(s) } else { Blend::Chamfer(s, s) };
+            let want = a * b * c - k * s * s * 4.0 * ((a - 2.0 * s) + (b - 2.0 * s) + (c - 2.0 * s)) - 8.0 * cc * s * s * s;
+            match blend(&mut st, bx, &es, bl, &[]) {
+                Ok(r) => {
+                    let v = mass::props(&st, r).unwrap().volume;
+                    let ok = nano_kernel::valid::check(&st, r).ok() && rel(v, want) < 1e-9 && st.counts(r)[Kind::Face as usize] == 26;
+                    if !ok {
+                        fails.push(format!("{name} {s}: vol rel {:.1e} valid {}", rel(v, want), nano_kernel::valid::check(&st, r).ok()));
+                    }
+                }
+                Err(e) => fails.push(format!("{name} {s}: {e:?}")),
+            }
+        }
+    }
+    println!("size sweep: {} of 20 failed {:?}", fails.len(), fails);
+    assert!(fails.is_empty());
+}
+
+#[cfg(feature = "debug")]
+#[test]
+#[ignore]
+fn debug_plate() {
+    let mut st = Store::new();
+    let p = make_box(&mut st, at([0.0; 3]), 60.0, 40.0, 8.0).unwrap();
+    let vert = st.explore(p, Kind::Edge).into_iter().filter(|e| { let a = st.v[st.e[e.i()].v[0] as usize].p; let b = st.v[st.e[e.i()].v[1] as usize].p; (a[2] - b[2]).abs() > 7.0 }).collect::<Vec<_>>();
+    let p = blend(&mut st, p, &vert, Blend::Fillet(8.0), &[]).unwrap();
+    let only_arcs = std::env::var("ARCS").is_ok();
+    let rims: Vec<S> = st.explore(p, Kind::Edge).into_iter().filter(|e| {
+        let ed = st.e[e.i()];
+        if ed.c == u32::MAX { return false; }
+        let m = mid(&st, *e);
+        (m[2] - 8.0).abs() < 1e-9 && (!only_arcs || matches!(st.g.curves[ed.c as usize], nano_kernel::geom::Curve::Conic { .. }))
+    }).take(1).collect();
+    println!("selected {} edge(s)", rims.len());
+    let r = blend(&mut st, p, &rims, Blend::Fillet(1.0), &[]);
+    println!("result {:?}", r);
+    #[allow(static_mut_refs)]
+    let last = S(unsafe { nano_kernel::blend::LAST });
+    if r.is_err() && last.0 != 0 {
+        println!("{:?}", nano_kernel::valid::check(&st, last));
     }
 }

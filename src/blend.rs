@@ -436,7 +436,43 @@ pub fn blend(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     r
 }
 
+/// The selection grown along tangent chains (as OCCT does): an edge that continues a
+/// selected edge with the same tangent at a shared vertex and borders one of its faces
+/// is filleted too, so a blend never stops abruptly inside a smooth outline.
+fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
+    let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| st.e[e.i()].c != NONE).collect();
+    let mut sel: Vec<S> = edges.iter().map(|e| e.fwd()).collect();
+    let mut k = 0;
+    while k < sel.len() {
+        let e = sel[k];
+        k += 1;
+        let ed = st.e[e.i()];
+        let fe: Vec<u32> = edge_faces(st, solid, e)?.iter().map(|u| u.f.idx()).collect();
+        for (end, t) in [(ed.v[0], ed.t[0]), (ed.v[1], ed.t[1])] {
+            let d = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300).unwrap_or([0.0; 3]);
+            for &o in &all {
+                let od = st.e[o.i()];
+                if sel.iter().any(|x| x.idx() == o.idx()) || !od.v.contains(&end) {
+                    continue;
+                }
+                let to = if od.v[0] == end { od.t[0] } else { od.t[1] };
+                let dd = unit(eval::curve(&st.g, od.c, to).d1, 1e-300).unwrap_or([0.0; 3]);
+                if abs(abs(dot(d, dd)) - 1.0) > 1e-9 {
+                    continue;
+                }
+                let fo = edge_faces(st, solid, o)?;
+                if fo.iter().any(|u| fe.contains(&u.f.idx())) {
+                    sel.push(o.fwd());
+                }
+            }
+        }
+    }
+    Ok(sel)
+}
+
 fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) -> R<S> {
+    let grown = tangent_chains(st, solid, edges)?;
+    let edges = &grown[..];
     // per edge: its faces (reference face first) and its section
     let mut info: Vec<(S, [EUse; 2], Sec)> = Vec::new();
     for (i, &e) in edges.iter().enumerate() {
@@ -479,16 +515,30 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
         // line for chamfers
         let lines = [matches!(sec.tr[0], T2::L(..)), !matches!(b, Blend::Fillet(_)), matches!(sec.tr[1], T2::L(..))];
         let free = |v: u32| vcount.iter().find(|x| x.0 == v).map_or(1, |x| x.1) < degree(st, v) || vcount.iter().find(|x| x.0 == v).map_or(1, |x| x.1) == 1;
+        // an end where another treated edge continues with the same tangent: the tools
+        // meet exactly there (no extension), on the plane normal to the tangent
+        let smooth = |st: &Store, v: u32, t: f64| -> bool {
+            let d = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300).unwrap_or([0.0; 3]);
+            info.iter().any(|(o, _, _)| {
+                let od = st.e[o.i()];
+                o.idx() != e.idx() && od.v.contains(&v) && {
+                    let to = if od.v[0] == v { od.t[0] } else { od.t[1] };
+                    let dd = unit(eval::curve(&st.g, od.c, to).d1, 1e-300).unwrap_or([0.0; 3]);
+                    abs(abs(dot(d, dd)) - 1.0) <= 1e-9
+                }
+            })
+        };
+        let (sm0, sm1) = (smooth(st, ed.v[0], ed.t[0]), smooth(st, ed.v[1], ed.t[1]));
         let tool = if !sec.revolved {
             let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
             let len_ = ed.t[1] - ed.t[0];
             // free ends are extended through the end face; ends at a corner blend too
             // (the union of the tools is cut); concave tools stop at the edge's ends
             let ext = if sec.convex { 2.0 * rad } else { 0.0 };
-            let (m0, m1) = (if sec.convex || free(ed.v[0]) { ext } else { 0.0 }, if sec.convex || free(ed.v[1]) { ext } else { 0.0 });
+            let (m0, m1) = (if sm0 { 0.0 } else if sec.convex || free(ed.v[0]) { ext } else { 0.0 }, if sm1 { 0.0 } else if sec.convex || free(ed.v[1]) { ext } else { 0.0 });
             if !sec.convex {
-                for v in ed.v {
-                    if vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1) > 1 {
+                for (v, sm) in [(ed.v[0], sm0), (ed.v[1], sm1)] {
+                    if !sm && vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1) > 1 {
                         return fail(Code::Unsupported, v, 1.0);
                     }
                 }
@@ -504,7 +554,8 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             let rho = sec.e[0].max(1e-9);
             let (m_ang, span) = if closed { (0.0, TAU) } else {
                 let m = if sec.convex { min(2.0 * rad / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0]))) } else { 0.0 };
-                (m, ed.t[1] - ed.t[0] + 2.0 * m)
+                let (ms, me) = (if sm0 { 0.0 } else { m }, if sm1 { 0.0 } else { m });
+                (ms, ed.t[1] - ed.t[0] + ms + me)
             };
             let tr = crate::xform::Tr::rotate(o3, f.z, -m_ang);
             let face = profile_face(st, &prof, lines, &|p: V2| tr.pt(add(add(o3, scale(a3, p[0])), scale(b3, p[1]))))?;

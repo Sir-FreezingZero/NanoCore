@@ -457,7 +457,7 @@ impl<'a> B<'a> {
                                 unsafe {
                                     SRC = 1;
                                 }
-                                let v = self.vtx_r(p, 10.0 * self.tol)?;
+                                let v = self.vtx_r(p, 100.0 * self.tol)?;
                                 self.add_split(slot as u32, ta, v);
                                 let s2 = self.slot(e2);
                                 if s2 != NONE {
@@ -486,7 +486,7 @@ impl<'a> B<'a> {
                             unsafe {
                                 SRC = 2;
                             }
-                            let v = if h.tangent { self.vtx_r(h.p, 10.0 * self.tol)? } else { self.vtx(h.p)? };
+                            let v = if h.tangent { self.vtx_r(h.p, 100.0 * self.tol)? } else { self.vtx(h.p)? };
                             self.add_split(slot as u32, h.t, v);
                             self.hits.push((slot as u32, fidx as u32, v));
                             if w == 2 {

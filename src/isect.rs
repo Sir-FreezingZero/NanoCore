@@ -217,7 +217,20 @@ pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option
     }
     let mut hint = None;
     let rs = roots(&mut |t| fval(g, s, eval::curve(g, c, t).p, &mut hint).0, t0, t1, n, tol);
-    Some(rs.into_iter().map(|(t, tangent)| hit_at(g, s, eval::curve(g, c, t).p, t, tangent)).collect())
+    Some(rs.into_iter().map(|(t, tangent)| {
+        let d = eval::curve(g, c, t);
+        let tg = tangent || grazing(g, s, d.p, d.d1);
+        hit_at(g, s, d.p, t, tg)
+    }).collect())
+}
+
+/// The curve (direction d) runs nearly tangent to the surface at p: a crossing found
+/// there is only as precise as a double root.
+fn grazing(g: &Geo, s: u32, p: V3, d: V3) -> bool {
+    let mut h = None;
+    let (_, n) = fval(g, s, p, &mut h);
+    let l = len(d);
+    l > 0.0 && abs(dot(n, d)) < 1e-3 * l
 }
 
 fn hit_at(g: &Geo, s: u32, p: V3, t: f64, tangent: bool) -> Hit {
@@ -358,9 +371,48 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
                     break;
                 }
             }
-            let ta = 0.5 * (x0 + x1);
-            let d = f(ta, &mut tb);
+            let mut ta = 0.5 * (x0 + x1);
+            let mut d = f(ta, &mut tb);
+            // tangential meetings are found only to about sqrt(tol): when one curve's end
+            // point lies on the other curve near the meeting, the meeting is that end point
             if d <= tol {
+                let pa = a(ta).0;
+                let la = dist(a(ra[0]).0, a(ra[1]).0).max(dist(a(ra[0]).0, a(0.5 * (ra[0] + ra[1])).0));
+                let near = 0.02 * la.max(1e-12);
+                for ea in ra {
+                    let q = a(ea).0;
+                    let mut tq = proj(q, seed_b(q));
+                    let dq = dist(b(tq).0, q);
+                    if dq <= tol && dist(q, pa) <= near {
+                        ta = ea;
+                        tb = tq;
+                        d = dq;
+                        tq = 0.0;
+                    }
+                    let _ = tq;
+                }
+                for eb in rb {
+                    let q = b(eb).0;
+                    if dist(q, pa) <= near {
+                        // foot of q on a near ta (golden section on the local bracket)
+                        let (mut x0, mut x1) = (lo, hi);
+                        for _ in 0..200 {
+                            let c = x1 - R * (x1 - x0);
+                            let e = x0 + R * (x1 - x0);
+                            if dist(a(c).0, q) < dist(a(e).0, q) { x1 = e } else { x0 = c }
+                            if x1 - x0 < 1e-16 * (1.0 + abs(x0)) {
+                                break;
+                            }
+                        }
+                        let tq = 0.5 * (x0 + x1);
+                        let dq = dist(a(tq).0, q);
+                        if dq <= tol {
+                            ta = tq;
+                            tb = eb;
+                            d = dq;
+                        }
+                    }
+                }
                 out.push((ta, tb, d));
             }
         }
@@ -647,7 +699,11 @@ fn exact(g: &mut Geo, s1: u32, s2: u32, b: &[f64; 6], tol: f64) -> R<Option<Ss>>
     // (a negative rho is the other nappe of a cone)
     for (t, tangent) in roots(&mut |t| { let (rho, h) = mp.at(t); mf.f(abs(rho), h) }, rg[0], rg[1], n, tol) {
         let (rho, h) = mp.at(t);
-        if abs(rho) > tol && (mp.kind < 4 || t < TAU - 1e-12) {
+        // a circle so small that the surfaces are within tolerance of touching
+        // (depth rho^2 / 2R) is a point contact, not a curve
+        let curv_r = if mp.kind >= 3 { mp.r } else { f64::INFINITY };
+        let depth_ok = !curv_r.is_finite() || rho * rho > 2.0 * curv_r * tol;
+        if abs(rho) > tol && depth_ok && (mp.kind < 4 || t < TAU - 1e-12) {
             circle_branch(g, madd(o, z, h), z, abs(rho), tangent, &mut out)?;
         }
     }

@@ -201,6 +201,41 @@ pub fn map_c2(g: &mut Geo, c: u32, m: V2, ts: f64) -> R<u32> {
     }
 }
 
+/// The transform as a recorded operation: every face, edge and vertex of `s` is
+/// Modified into its image (BRepBuilderAPI_Transform history).
+pub fn transform(st: &mut Store, s: S, tr: &Tr) -> R<S> {
+    st.chk(s, None)?;
+    if !tr.is_similarity() {
+        return fail(Code::InvalidArg, NONE, 0.0);
+    }
+    let mut maps: [IdMap; 8] = core::array::from_fn(|_| IdMap::new(64));
+    let r = copy(st, s, tr, &mut maps)?;
+    let mut params = alloc::vec::Vec::new();
+    for row in tr.m {
+        for x in row {
+            params.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    for x in tr.t {
+        params.extend_from_slice(&x.to_le_bytes());
+    }
+    let op = st.op_begin(40, &params, &[s]);
+    for k in [Kind::Vertex, Kind::Edge, Kind::Face] {
+        for x in st.explore(s, k) {
+            if let Some(n) = maps[k as usize].get(x.idx()) {
+                let (a, b) = match k {
+                    Kind::Vertex => (st.v[x.i()].tag, st.v[n as usize].tag),
+                    Kind::Edge => (st.e[x.i()].tag, st.e[n as usize].tag),
+                    _ => (st.f[x.i()].tag, st.f[n as usize].tag),
+                };
+                st.op_rec(op, crate::lineage::H::Modified, a, b)?;
+            }
+        }
+    }
+    st.op_end(op, r);
+    Ok(r)
+}
+
 /// Deep copy of a shape under a similarity transform. Shared sub-shapes stay shared in
 /// the copy; pcurves are mapped with their surfaces.
 pub fn shape(st: &mut Store, s: S, tr: &Tr) -> R<S> {

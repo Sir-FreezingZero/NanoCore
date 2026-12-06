@@ -7,7 +7,7 @@
 //! and glue small.
 
 use crate::err::{Code, Error, R, NONE};
-use crate::math::{Frame, V3};
+use crate::math::{unit, Frame, V3};
 use crate::topo::{Mark, Store, S};
 use alloc::vec::Vec;
 
@@ -787,4 +787,58 @@ pub extern "C" fn nk_isect_cc(c1: u32, a0: f64, a1: f64, c2: u32, b0: f64, b1: f
     let v: Vec<f64> = r.iter().flat_map(|x| [x.0, x.1, x.2]).collect();
     out_f64(&v);
     r.len() as u32
+}
+
+// ------------------------------------------------------------------ milestone 5
+
+/// Fillet n edges (in the buffer) of a solid with radius r.
+#[no_mangle]
+pub extern "C" fn nk_fillet(solid: u32, n: u32, r: f64) -> u32 {
+    let es = buf_refs(n as usize);
+    ret(guard().and_then(|_| crate::blend::blend(k(), S(solid), &es, crate::blend::Blend::Fillet(r), &[])))
+}
+/// Chamfer n edges (in the buffer): mode 0 distances a (on face `rf`, or the edge's
+/// first face if rf = NONE) and b; mode 1 distance a and angle b (radians).
+#[no_mangle]
+pub extern "C" fn nk_chamfer(solid: u32, n: u32, a: f64, b: f64, mode: u32, rf: u32) -> u32 {
+    use crate::blend::Blend;
+    let es = buf_refs(n as usize);
+    let bl = if mode == 1 { Blend::ChamferAngle(a, b) } else { Blend::Chamfer(a, b) };
+    let refs: alloc::vec::Vec<S> = if rf == NONE { alloc::vec::Vec::new() } else { es.iter().map(|_| S(rf)).collect() };
+    ret(guard().and_then(|_| crate::blend::blend(k(), S(solid), &es, bl, &refs)))
+}
+/// Transform a shape (new shape, history recorded): kind 0 translate (dx dy dz),
+/// 1 rotate (origin, axis, angle), 2 scale (centre, factor), 3 mirror (point, normal),
+/// parameters in the buffer.
+#[no_mangle]
+pub extern "C" fn nk_xform(s: u32, kind: u32) -> u32 {
+    use crate::xform::Tr;
+    let p = buf_f64(7);
+    let tr = match kind {
+        0 => Tr::translate([p[0], p[1], p[2]]),
+        1 => match unit([p[3], p[4], p[5]], 1e-300) {
+            Some(a) => Tr::rotate([p[0], p[1], p[2]], a, p[6]),
+            None => return ret(Err(Error::new(Code::InvalidArg, NONE, 1.0))),
+        },
+        2 => Tr::scale([p[0], p[1], p[2]], p[3]),
+        3 => match unit([p[3], p[4], p[5]], 1e-300) {
+            Some(n) => Tr::mirror([p[0], p[1], p[2]], n),
+            None => return ret(Err(Error::new(Code::InvalidArg, NONE, 3.0))),
+        },
+        _ => return ret(Err(Error::new(Code::InvalidArg, NONE, kind as f64))),
+    };
+    ret(guard().and_then(|_| crate::xform::transform(k(), S(s), &tr)))
+}
+/// Sew the faces of n shapes (in the buffer) within tol.
+#[no_mangle]
+pub extern "C" fn nk_sew(n: u32, tol: f64) -> u32 {
+    let ss = buf_refs(n as usize);
+    ret(guard().and_then(|_| crate::heal::sew(k(), &ss, tol)))
+}
+/// Chain n loose edges (in the buffer) into a closed wire, merging gaps up to tol and
+/// bridging gaps up to max_gap.
+#[no_mangle]
+pub extern "C" fn nk_fix_wire(n: u32, tol: f64, max_gap: f64) -> u32 {
+    let es = buf_refs(n as usize);
+    ret(guard().and_then(|_| crate::heal::fix_wire(k(), &es, tol, max_gap)))
 }
