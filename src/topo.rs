@@ -140,6 +140,32 @@ pub struct Store {
     pub hist: Vec<HRec>,
     pub ops: Vec<OpRec>,
     pub bytes: Vec<u8>,
+    /// states undone by `undo`, newest last (cleared by the next operation)
+    pub redo: Vec<Tail>,
+}
+
+/// Everything an `undo` removed, so `redo` can put it back exactly.
+#[derive(Clone, Debug, Default)]
+pub struct Tail {
+    at: [u32; 16],
+    v: Vec<Vertex>,
+    e: Vec<Edge>,
+    pc: Vec<Pc>,
+    w: Vec<Rng>,
+    f: Vec<Face>,
+    sh: Vec<Rng>,
+    so: Vec<Rng>,
+    co: Vec<Rng>,
+    refs: Vec<S>,
+    curves: Vec<crate::geom::Curve>,
+    curves2: Vec<crate::geom::Curve2>,
+    surfs: Vec<crate::geom::Surf>,
+    reals: Vec<f64>,
+    hist: Vec<HRec>,
+    ops: Vec<OpRec>,
+    bytes: Vec<u8>,
+    /// pcurve list heads of older edges before the undo
+    heads: Vec<(u32, u32)>,
 }
 
 impl Default for Tol {
@@ -670,6 +696,74 @@ impl Store {
         self.hist.truncate(t(13));
         self.ops.truncate(t(14));
         self.bytes.truncate(t(15));
+        Ok(())
+    }
+
+    /// Undo back to mark m, keeping what it removes so `redo` can restore it.
+    pub fn undo(&mut self, m: Mark) -> R<()> {
+        let now = self.mark();
+        if (0..16).any(|i| m.0[i] > now.0[i]) {
+            return fail(Code::InvalidArg, NONE, 0.0);
+        }
+        let heads: Vec<(u32, u32)> = self.e.iter().take(m.0[1] as usize).enumerate().filter(|(_, e)| e.pc != NONE && e.pc >= m.0[2]).map(|(i, e)| (i as u32, e.pc)).collect();
+        let t = |i: usize| m.0[i] as usize;
+        let tail = Tail {
+            at: m.0,
+            v: self.v.split_off(t(0)),
+            e: self.e.split_off(t(1)),
+            pc: self.pc.split_off(t(2)),
+            w: self.w.split_off(t(3)),
+            f: self.f.split_off(t(4)),
+            sh: self.sh.split_off(t(5)),
+            so: self.so.split_off(t(6)),
+            co: self.co.split_off(t(7)),
+            refs: self.refs.split_off(t(8)),
+            curves: self.g.curves.split_off(t(9)),
+            curves2: self.g.curves2.split_off(t(10)),
+            surfs: self.g.surfs.split_off(t(11)),
+            reals: self.g.reals.split_off(t(12)),
+            hist: self.hist.split_off(t(13)),
+            ops: self.ops.split_off(t(14)),
+            bytes: self.bytes.split_off(t(15)),
+            heads,
+        };
+        // unlink pcurves added to older edges after the mark
+        let n = m.0[2];
+        for e in self.e.iter_mut() {
+            while e.pc != NONE && e.pc >= n {
+                e.pc = tail.pc[(e.pc - n) as usize].next;
+            }
+        }
+        self.redo.push(tail);
+        Ok(())
+    }
+
+    /// Redo the most recent undo, if nothing has changed since.
+    pub fn redo(&mut self) -> R<()> {
+        let Some(t) = self.redo.pop() else { return fail(Code::InvalidArg, NONE, 0.0) };
+        if self.mark().0 != t.at {
+            self.redo.clear();
+            return fail(Code::InvalidArg, NONE, 1.0);
+        }
+        self.v.extend(t.v);
+        self.e.extend(t.e);
+        self.pc.extend(t.pc);
+        self.w.extend(t.w);
+        self.f.extend(t.f);
+        self.sh.extend(t.sh);
+        self.so.extend(t.so);
+        self.co.extend(t.co);
+        self.refs.extend(t.refs);
+        self.g.curves.extend(t.curves);
+        self.g.curves2.extend(t.curves2);
+        self.g.surfs.extend(t.surfs);
+        self.g.reals.extend(t.reals);
+        self.hist.extend(t.hist);
+        self.ops.extend(t.ops);
+        self.bytes.extend(t.bytes);
+        for (e, h) in t.heads {
+            self.e[e as usize].pc = h;
+        }
         Ok(())
     }
 

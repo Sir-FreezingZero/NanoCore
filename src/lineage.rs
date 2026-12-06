@@ -46,6 +46,7 @@ pub struct OpRec {
 impl Store {
     /// Open an operation record. Parameters are stored verbatim (deterministic replay).
     pub fn op_begin(&mut self, kind: u16, params: &[u8], inputs: &[S]) -> u32 {
+        self.redo.clear();
         let p = Rng { off: self.bytes.len() as u32, n: params.len() as u32 };
         self.bytes.extend_from_slice(params);
         let i = Rng { off: self.refs.len() as u32, n: inputs.len() as u32 };

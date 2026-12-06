@@ -19,6 +19,9 @@ mkdir -p reports
   echo "== M6 operations rebuilt in OCCT from the same inputs (tools/occt_m6.py)"
   python3 tools/occt_m6.py 2>/dev/null
   echo
+  echo "== M7: distances, rays and STL files checked by OCCT (tools/occt_m7.py)"
+  python3 tools/occt_m7.py 2>/dev/null
+  echo
   echo "== release build + JS end-to-end tests on the shipped package"
   ./tools/build.sh && for t in tests/js/*.test.mjs; do echo "-- $t"; node "$t"; echo "exit: $?"; done
   echo

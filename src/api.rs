@@ -386,14 +386,15 @@ pub extern "C" fn nk_mark() -> u32 {
         MARKS.len() as u32 - 1
     }
 }
-/// Roll back to a mark (entities created after it are discarded).
+/// Roll back to a mark (entities created after it are discarded; `nk_redo` restores
+/// them while nothing else has changed).
 #[no_mangle]
 #[allow(static_mut_refs)]
 pub extern "C" fn nk_rollback(m: u32) -> u32 {
     unsafe {
         match MARKS.get(m as usize).copied() {
             Some(mk) => {
-                let r = k().rollback(mk);
+                let r = k().undo(mk);
                 if r.is_ok() {
                     MARKS.truncate(m as usize + 1);
                 }
@@ -403,7 +404,9 @@ pub extern "C" fn nk_rollback(m: u32) -> u32 {
         }
     }
 }
-/// History query: kind 0 modified, 1 generated -> count, tags in buffer; 2 deleted -> 0/1.
+/// History query: kind 0 modified, 1 generated -> count, tags in buffer; 2 deleted -> 0/1;
+/// 4 descendants over all later operations, 5 direct parents -> count, tags in buffer;
+/// 3 the latest operation id.
 #[no_mangle]
 pub extern "C" fn nk_hist(op: u32, kind: u32, tag: u32) -> u32 {
     let st = k();
@@ -414,6 +417,11 @@ pub extern "C" fn nk_hist(op: u32, kind: u32, tag: u32) -> u32 {
             v.len() as u32
         }
         2 => st.deleted(op, tag) as u32,
+        4 | 5 => {
+            let v = if kind == 4 { st.descendants(tag) } else { st.parents(tag) };
+            out_u32(&v);
+            v.len() as u32
+        }
         // the id of the latest operation
         _ => (st.ops.len() as u32).wrapping_sub(1),
     }
@@ -912,4 +920,79 @@ pub extern "C" fn nk_pattern(s: u32, kind: u32, n: u32) -> u32 {
     let p = buf_f64(7);
     let st = k();
     ret(guard().and_then(|_| if kind == 0 { crate::xform::linear_pattern(st, S(s), [p[0], p[1], p[2]], n as usize) } else { crate::xform::circular_pattern(st, S(s), [p[0], p[1], p[2]], [p[3], p[4], p[5]], p[6], n as usize) }))
+}
+
+// ------------------------------------------------------------------ milestone 7
+
+/// Redo the latest rollback (fails if the kernel changed since).
+#[no_mangle]
+pub extern "C" fn nk_redo() -> u32 {
+    status(k().redo())
+}
+/// Queries. kind 0 distance(a, b); 1 closest point of a to the point in the buffer:
+/// both -> status, buffer [d, pa(3), pb(3), sub-shape a, sub-shape b]. kind 2 ray on a
+/// (buffer: origin, direction, tmax) -> hit count, buffer 8 numbers per hit [t, p(3),
+/// face, u, v, tangent]. kind 3 ancestors of b in a of the kind in the buffer -> count,
+/// references in the buffer.
+#[no_mangle]
+pub extern "C" fn nk_query(kind: u32, a: u32, b: u32) -> u32 {
+    use crate::query as q;
+    let st = k();
+    let near = |r: R<q::Near>| -> u32 {
+        status(r.map(|n| out_f64(&[n.d, n.pa[0], n.pa[1], n.pa[2], n.pb[0], n.pb[1], n.pb[2], n.sa.0 as f64, n.sb.0 as f64])))
+    };
+    match kind {
+        0 => near(q::distance(st, S(a), S(b))),
+        1 => {
+            let p = buf_f64(3);
+            near(q::closest(st, S(a), [p[0], p[1], p[2]]))
+        }
+        2 => {
+            let p = buf_f64(7);
+            match q::ray(st, S(a), [p[0], p[1], p[2]], [p[3], p[4], p[5]], p[6]) {
+                Ok(h) => {
+                    let v: Vec<f64> = h.iter().flat_map(|x| [x.t, x.p[0], x.p[1], x.p[2], x.f.0 as f64, x.uv[0], x.uv[1], x.tangent as u8 as f64]).collect();
+                    out_f64(&v);
+                    h.len() as u32
+                }
+                Err(e) => {
+                    set_err(e);
+                    NONE
+                }
+            }
+        }
+        _ => {
+            let kd = buf_u32(1)[0];
+            if kd > 6 {
+                return ret(Err(Error::new(Code::InvalidArg, NONE, kd as f64)));
+            }
+            match q::ancestors(st, S(a), S(b), crate::topo::KINDS[kd as usize]) {
+                Ok(v) => {
+                    let u: Vec<u32> = v.iter().map(|s| s.0).collect();
+                    out_u32(&u);
+                    u.len() as u32
+                }
+                Err(e) => ret(Err(e)),
+            }
+        }
+    }
+}
+/// Files in the blob. kind 0 native write of `root` -> length; 1 native read -> root;
+/// 2 binary STL of `root` (deflection a, angle b) -> length; 3 ASCII STL -> length.
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_io(kind: u32, root: u32, a: f64, b: f64) -> u32 {
+    let st = k();
+    if kind == 1 {
+        let data = unsafe { core::mem::take(&mut BLOB) };
+        return ret(guard().and_then(|_| crate::serial::read(st, &data)));
+    }
+    let r = guard().and_then(|_| if kind == 0 { crate::serial::write(st, S(root)) } else { crate::io::stl(st, S(root), a, b, kind == 3) });
+    match r {
+        Ok(v) => unsafe {
+            BLOB = v;
+            BLOB.len() as u32
+        },
+        Err(e) => ret(Err(e)),
+    }
 }

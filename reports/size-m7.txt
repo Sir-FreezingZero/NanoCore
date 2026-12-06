@@ -1,0 +1,53 @@
+Nano Kernel size report: m7  (2026-12-06T09:12:55)
+Command: tools/size.py m7   (runs tools/build.sh: cargo --profile wasm -Oz LTO panic=immediate-abort, wasm-opt -Oz, terser)
+
+Shipped files (uncompressed bytes):
+  dist/nano.wasm     494,726   gzip -9:  214,042
+  dist/nano.js        12,034   gzip -9:    3,984
+  TOTAL              506,760   gzip -9:  218,026
+  Hard limit 1,000,000: headroom 493,240 bytes (49.3%)
+  Target     900,000: headroom 393,240 bytes
+
+wasm sections: code 486,744, data 5,285, function 926, export 869, type 723, elem 145, global 11, table 7, memory 5, datacount 3
+
+Per-module budget (estimated shipped bytes; see tools/size.py docstring):
+  module            used    budget   use%
+  js_glue         12,034    25,000  48.1%
+  runtime         24,861    30,000  82.9%
+  math             2,688     8,000  33.6%
+  core_types         510     3,000  17.0%
+  topo            23,228    30,000  77.4%
+  lineage          5,989    20,000  29.9%
+  api              3,896    20,000  19.5%
+  geom            53,333    95,000  56.1%
+  build           42,282    60,000  70.5%
+  isect           32,732   100,000  32.7%
+  bool            53,256   100,000  53.3%
+  blend           32,643    70,000  46.6%
+  offset          59,552    75,000  79.4%
+  heal            19,709    45,000  43.8%
+  mesh            16,648    35,000  47.6%
+  query           26,871    45,000  59.7%
+  step            83,775   115,000  72.8%
+  io              12,753    20,000  63.8%
+  reserve              0     4,000   0.0%
+  sum            506,760   900,000
+
+twiggy top (shipped code with names, after inlining):
+ Shallow Bytes │ Shallow % │ Item
+───────────────┼───────────┼───────────────────────────────────────────────────────────
+         86380 ┊    14.85% ┊ "function names" subsection
+         28537 ┊     4.91% ┊ nano_kernel[c085c86c9732944d]::boolean::boolean
+         22266 ┊     3.83% ┊ <nano_kernel[c085c86c9732944d]::step::read::Reader>::shell
+         16910 ┊     2.91% ┊ nano_kernel[c085c86c9732944d]::blend::blend
+         14970 ┊     2.57% ┊ nano_kernel[c085c86c9732944d]::isect::surf_surf
+         13651 ┊     2.35% ┊ nano_kernel[c085c86c9732944d]::mesh::tessellate
+         12836 ┊     2.21% ┊ nk_io
+         12599 ┊     2.17% ┊ nano_kernel[c085c86c9732944d]::offset::resurface
+         10233 ┊     1.76% ┊ nano_kernel[c085c86c9732944d]::build::revolve
+          9519 ┊     1.64% ┊ nk_sweep
+          8487 ┊     1.46% ┊ nk_offset
+          7043 ┊     1.21% ┊ nk_loft
+        338167 ┊    58.14% ┊ ... and 1107 more.
+        581598 ┊   100.00% ┊ Σ [1119 Total Rows]
+

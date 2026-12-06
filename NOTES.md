@@ -1,5 +1,38 @@
 # Nano Kernel: Notes
 
+## Status after milestone 7 (2026-12-06)
+
+**Milestone 7 complete**: minimum distance between shapes, closest point, ray casting, adjacency and lineage queries, the native file format, redo, and STL export (binary and ASCII); exposed in the wasm API and JS; the demo gained distance and ray scenes, click-to-pick by ray casting, and STL / native downloads, checked by screenshots.
+
+| Measure | Value |
+|---|---|
+| Checklist Done | 85 / 91 (93.4%), 1 Partial (was 79) |
+| Package | 506,760 B (nano.wasm 494,726 + nano.js 12,034); limit headroom 493,240; target headroom 393,240; gzip 218,026. query 26.9 KB, io (STL + native read entry) 12.8 KB, lineage (incl. native write) 6.0 KB, topo (undo/redo) 23.2 KB |
+| vs OCCT | 12 distance pairs: BRepExtrema_DistShapeShape agrees within 7.6e-12 (the kernel matches the analytic values to 2e-15; OCCT's own error is the difference); 6 rays: identical hit lists from IntCurvesFace_ShapeIntersector; OCCT's STL reader reads our 4 files with identical triangle counts and volumes |
+| Native files | 10 shapes incl. 3 imported STEP models: bit-identical volume/area, tags, re-saved bytes; 0.7 KB (torus) to 26 KB (lens); write/read < 0.1 ms; damaged files rejected (checksum) with the store untouched |
+| Memory / time | 100-feature model peak heap 1.78 MB, 1.44 s; 10-feature rebuild 11.8 ms (host); distance queries 0.1-1.8 ms (host) |
+| Tests | native 20 suites pass (new: m7_query x3, m7_io x3); JS M1-M7 pass; OCCT checks M3 48/48, M4 11/11, M5 6/6, M6 17/17, M7 distances/rays/STL |
+
+### Milestone 7 decisions and findings
+- **Distance by element pairs**: vertices, edges and faces of both shapes; pairs visited in order of bounding-box gap and cut off by the best distance so far; each pair starts from its three closest sample pairs and is refined by damped Gauss-Newton on the parameters of both elements. A face result counts only strictly inside the face and an edge result only inside its range, so a closest point on a boundary is reported on the edge or vertex (as OCCT does). A shape inside a solid is at distance 0 (OCCT's inner solution).
+- **Rays** reuse line/surface roots and the in-face classifier of the Booleans; the demo's picking is one ray per click.
+- **Native format = the shape subgraph**, written in traversal order and read back through the ordinary constructors, so a file is validated like any input and lands in any store; exact f64 numbers and lineage tags (kept in a fresh store, shifted otherwise), deterministic bytes, FNV-1a checksum (a flipped bit in a coordinate was accepted before the checksum: found by the corruption test).
+- **Redo** keeps what an undo removes (arena tails plus pcurve links of older edges) and puts it back while the store is unchanged; every new operation clears it. Internal error recovery keeps using the non-saving rollback.
+- Budgets rebalanced: isect 140 -> 100 KB (the whole engine uses 33 KB), query +15 KB, step +25 KB for M8's names, colors and assemblies.
+
+### Known issues (open)
+- KR600 and RC_Buggy (from M3).
+- Distance pairs are all candidate element pairs (box-pruned): fine for models up to a few thousand elements; a hierarchy would be needed for very large models (Limit error beyond 4M pairs).
+- From M6: topology-preserving offsets/drafts; loft edge counts; many-span sweeps are slow to integrate/tessellate.
+- Fillet/chamfer scope, sewing T-junctions as before; variable-radius fillets not implemented (M8).
+- `step` at 73% of its rebalanced budget.
+
+### Next steps (milestone 8: remaining capabilities, robustness, final size optimization)
+1. Variable-radius fillets (linear law along a straight edge: a ruled/conical blend from the 2D section at both ends; general laws by sweeping the section).
+2. STEP names, colors and assembly structure (XCAF: PRODUCT names, STYLED_ITEM colours, NAUO tree) on import and export.
+3. glTF 2.0 (binary .glb) and OBJ export from the tessellation, with per-face colours.
+4. Robustness pass on the open issues (KR600, RC_Buggy), final size optimization (twiggy top contributors), and the final report against all targets.
+
 ## Status after milestone 6 (2026-12-06)
 
 **Milestone 6 complete**: lofts (ruled, smooth), sweeps (Frenet, fixed, guide curve), offsets (arc and intersection joins), hollow solids, thickening, draft, linear and circular patterns, curve and surface interpolation/approximation, and face unification; all exposed in the wasm API and JS, with nine new demo scenes checked by screenshots.

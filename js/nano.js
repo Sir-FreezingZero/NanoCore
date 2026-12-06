@@ -270,6 +270,40 @@ export class Kernel {
   /** n copies rotated by multiples of `angle` about the axis through `origin`, fused. */
   circularPattern(s, origin, axis, angle, n) { this._f64([...origin, ...axis, angle]); return this._h(this.x.nk_pattern(s, 1, n)); }
 
+  // ---- queries
+  _near(st) { this._st(st); const o = this._out(9, Float64Array); return { distance: o[0], pointA: o.slice(1, 4), pointB: o.slice(4, 7), shapeA: o[7] >>> 0, shapeB: o[8] >>> 0 }; }
+  /** Minimum distance between two shapes: {distance, pointA, pointB, shapeA, shapeB} (sub-shapes where the points lie). */
+  distance(a, b) { return this._near(this.x.nk_query(0, a, b)); }
+  /** Closest point of a shape to p: {distance, point, shape}. */
+  closestPoint(s, p) { this._f64(p); const n = this._near(this.x.nk_query(1, s, 0)); return { distance: n.distance, point: n.pointA, shape: n.shapeA }; }
+  /** Faces hit by the ray origin + t dir (0 <= t <= tmax), nearest first: [{t, point, face, uv, tangent}]. */
+  ray(s, origin, dir, { tmax = 1e12 } = {}) {
+    this._f64([...origin, ...dir, tmax]);
+    const n = this._h(this.x.nk_query(2, s, 0));
+    const o = this._out(8 * n, Float64Array);
+    return Array.from({ length: n }, (_, i) => ({ t: o[8 * i], point: o.slice(8 * i + 1, 8 * i + 4), face: o[8 * i + 4] >>> 0, uv: o.slice(8 * i + 5, 8 * i + 7), tangent: !!o[8 * i + 7] }));
+  }
+  /** Sub-shapes of `kind` of `root` containing `s` (faces of an edge, edges of a vertex, ...). */
+  ancestors(root, s, kind) { this._u32([KINDS.indexOf(kind)]); return this._out(this._h(this.x.nk_query(3, root, s))); }
+  /** Tags descending from `tag` through all later operations. */
+  descendants(tag) { return this._out(this.x.nk_hist(0, 4, tag)); }
+  /** Direct ancestor tags of `tag`. */
+  parents(tag) { return this._out(this.x.nk_hist(0, 5, tag)); }
+  /** Redo the latest rollback (only while nothing else has changed). */
+  redo() { this._st(this.x.nk_redo()); }
+
+  // ---- native files and STL
+  _blob(n) { const b = new Uint8Array(this.x.memory.buffer, this.x.nk_blob_ptr(), this._h(n)).slice(); this.x.nk_blob(0); return b; }
+  /** Native binary file of a shape (exact geometry, tolerances, lineage tags). */
+  save(s) { return this._blob(this.x.nk_io(0, s, 0, 0)); }
+  /** Read a native file; returns the root shape. */
+  load(data) { const b = new Uint8Array(data); new Uint8Array(this.x.memory.buffer, this.x.nk_blob(b.length), b.length).set(b); return this._h(this.x.nk_io(1, 0, 0, 0)); }
+  /** STL of a shape: binary (Uint8Array) or ASCII (string). */
+  exportStl(s, { deflection = 0.01, angle = 0.3, ascii = false } = {}) {
+    const b = this._blob(this.x.nk_io(ascii ? 3 : 2, s, deflection, angle));
+    return ascii ? new TextDecoder().decode(b) : b;
+  }
+
   // ---- STEP (AP203 / AP214)
   /** Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. */
   importStep(data) {

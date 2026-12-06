@@ -98,14 +98,15 @@ R(2, "Draft", "BRepOffsetAPI_DraftAngle", "Done",
 R(2, "Variable-radius fillet", "BRepFilletAPI_MakeFillet (law)", "Planned M5/M8", "-", "0")
 R(2, "Linear pattern", "gp_Trsf + fuse", "Done", f"5 overlapping cubes -> one 8x2x2 bar (merged to 6 faces), 4 separate cubes stay 4 solids, 5 bosses on a plate: exact volumes ({TPA}, {TJ6})", "build")
 R(2, "Circular pattern", "gp_Trsf + fuse", "Done", f"6-hole bolt circle cut from a disk, 4 bars at 45 deg (16-gon star, 8 (9 - sqrt 2)): exact volumes ({TPA}, {TJ6})", "build")
-R(2, "Minimum distance", "BRepExtrema_DistShapeShape", "Planned M7", "-", "0")
-R(2, "Closest point", "BRepExtrema / GeomAPI_ProjectPointOnSurf", "Partial", "Point-to-curve and point-to-surface projection (robust multi-seed Newton): src/eval.rs tests; shape-level query in M7", "geom")
-R(2, "Ray casting", "IntCurvesFace_ShapeIntersector", "Planned M7", "-", "0")
+TQ, TIO, TJ7 = "tests/m7_query.rs", "tests/m7_io.rs", "tests/js/m7.test.mjs"
+R(2, "Minimum distance", "BRepExtrema_DistShapeShape", "Done", f"12 shape pairs (box faces / corners / edges, sphere-sphere, box-sphere, skew cylinders, torus-sphere, cone-sphere, overlap, nested, vertex-box, line-sphere) vs analytic within 2e-15 and vs OCCT BRepExtrema within 7.6e-12 (OCCT's own error), closest points consistent, sub-shapes reported ({TQ}, {TJ7}; tools/occt_m7.py)", "query")
+R(2, "Closest point", "BRepExtrema / GeomAPI_ProjectPointOnSurf", "Done", f"Point to torus (analytic point and distance 1e-12, matches OCCT), to a box edge (edge reported), to the wall of a drilled hole ({TQ}, {TJ7})", "query")
+R(2, "Ray casting", "IntCurvesFace_ShapeIntersector", "Done", f"Sphere chord, tangent touch, box, box with tmax, torus (4 hits), drilled plate (down the hole, beside it, across it): parameters exact to 1e-10 and identical hit lists from OCCT ({TQ}, {TJ7}); picking in the demo", "query")
 R(2, "Healing: sewing", "BRepBuilderAPI_Sewing", "Done", "Box, cylinder, sphere, torus, a Boolean result and a 26-face filleted cube exploded into loose faces sew back into valid solids (exact, and with 1e-5 gaps at tolerance 1e-4); gaps beyond tolerance stay open; open box gives a shell (tests/m5_heal.rs sewing; tests/js/m5.test.mjs). T-junctions (partial edge overlaps) are not split", "heal")
 R(2, "Healing: gap fixing", "ShapeFix_Wire", "Done", "Shuffled, reversed segments with 1e-5 gaps merged into a closed wire (square area exact to 1e-4); 0.5 gaps bridged by new edges; gaps beyond max_gap reported NotClosed (tests/m5_heal.rs gap_fixing; tests/js/m5.test.mjs)", "heal")
 R(2, "Healing: orientation fixing", "ShapeFix_Shell", "Done", f"Propagation across shared edges + outward by volume sign: {T2} orientation_fixing (6 mis-oriented faces repaired)", "build")
-R(2, "Native serialization format", "BRepTools::Write / BinTools", "Planned M7", "-", "0")
-R(2, "STL export", "StlAPI_Writer", "Planned M7", "-", "0")
+R(2, "Native serialization format", "BRepTools::Write / BinTools", "Done", f"10 shapes (primitives, fillets, Booleans, offset, loft, 3 imported STEP models) written and read back: counts, volume and area bit-identical, valid, tags kept, re-written bytes identical, reads into a non-empty store; truncated, damaged and foreign files rejected with Parse and no change to the store ({TIO}, {TJ7})", "lineage")
+R(2, "STL export", "StlAPI_Writer", "Done", f"Binary and ASCII: triangle counts and enclosed volume checked by parsing back; OCCT's STL reader reads all 4 files with the same triangle counts and volumes (to 1e-6) ({TIO}, {TJ7}; tools/occt_m7.py)", "io")
 R(2, "Surface of extrusion", "Geom_SurfaceOfLinearExtrusion", "Done", f"{GEO}; oblique extrusions of arcs ({T2})", "geom")
 R(2, "Surface of revolution", "Geom_SurfaceOfRevolution", "Done", f"{GEO}; revolved NURBS profiles, Pappus check ({T2}), tessellated ({TM})", "geom")
 # Tier 3
@@ -124,7 +125,7 @@ for cap in ["names", "colors"]:
     R(3, "STEP " + cap, "STEPCAFControl / XCAF", "Planned M8", "-", "0")
 R(3, "STEP assemblies", "STEPCAFControl / XCAF", "Partial",
   f"Import resolves NAUO/CDSR/MAPPED_ITEM placements into a placed compound (as1 AP203/AP214, box_sides vs OCCT: {TS}); assembly structure export and names in M8", "step")
-R(3, "Undo/redo of kernel state", "OCAF undo", "Partial", f"mark/rollback (undo) restores the exact state hash ({T1}); redo needs op replay (M7)", "topo")
+R(3, "Undo/redo of kernel state", "OCAF undo", "Done", f"Undo to a mark and redo restore the exact state hashes through a Boolean and a fillet; two undos then two redos; a new operation after an undo refuses redo ({TIO} undo_redo, {T1}, {TJ7})", "topo")
 R(3, "Multiple tolerance levels beyond a global value", "per-entity tolerances + fuzzy", "Done", f"Global + per-entity (raised on import and vertex merging, honoured by every check) + per-operation fuzzy: a 1e-5 gap stays two solids by default and fuses into one valid solid with fuzzy 1e-4 ({TB}); STEP import tolerance-aware ({TS})", "core_types, bool")
 
 
