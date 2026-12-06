@@ -42,6 +42,19 @@ pub struct Reader<'a, 'b> {
     styles: Vec<(u32, [f32; 4], bool)>,
     /// representation id -> product name (span in the source)
     rep_name: Vec<(u32, &'a [u8])>,
+    /// edges split where they pass through a pole of a sphere they bound: edge index ->
+    /// slot in `pieces` (forward pieces, in order)
+    esplit: IdMap,
+    pieces: Vec<Vec<S>>,
+    /// the file's distance uncertainty (mm), 0 if none
+    uncert: f64,
+    /// edge splits a face's assembly asked for (edge, parameter), applied before it is
+    /// assembled again
+    want_split: Vec<(S, f64)>,
+    /// whether assembly may still ask for splits (bounded retries)
+    split_ok: bool,
+    /// edge index -> number of oriented uses in the current shell
+    euse: IdMap,
 }
 
 #[derive(Clone, Copy)]
@@ -53,13 +66,23 @@ struct Use {
     sh: V2,
 }
 
+/// Signed area of a closed (u, v) polyline.
+fn area_of(l: &[V2]) -> f64 {
+    let mut a = 0.0;
+    for i in 0..l.len() {
+        let (p, q) = (l[i], l[(i + 1) % l.len()]);
+        a += p[0] * q[1] - q[0] * p[1];
+    }
+    0.5 * a
+}
+
 fn perr(id: u32) -> Error {
     Error::new(Code::Parse, id, 0.0)
 }
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new() }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -134,6 +157,22 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         self.len = l;
         self.ang = a;
+        // GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(x), unit, ..)))
+        self.uncert = 0.0;
+        if let Some(e) = self.p.get(ctx) {
+            if let Some(g) = self.p.part(e, b"GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT") {
+                for u in self.list(&g[0]) {
+                    if let Some(ue) = self.p.get(self.p.rf(u)) {
+                        let ua = self.p.args(ue);
+                        let x = ua.first().map(|v| self.p.num(v)).unwrap_or(0.0);
+                        let f = ua.get(1).and_then(|v| self.unit(self.p.rf(v), 0)).map_or(l, |x| x.1);
+                        if x > 0.0 && x.is_finite() {
+                            self.uncert = self.uncert.max(x * f);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ geometry
@@ -678,6 +717,10 @@ impl<'a, 'b> Reader<'a, 'b> {
     // ------------------------------------------------------------ faces
 
     fn face(&mut self, id: u32) -> R<S> {
+        self.face_d(id, 0)
+    }
+
+    fn face_d(&mut self, id: u32, depth: u32) -> R<S> {
         let a = self.args(id)?;
         let p = self.p;
         let base = self.surface(p.rf(&a[2]))?;
@@ -703,8 +746,8 @@ impl<'a, 'b> Reader<'a, 'b> {
             let mut es = Vec::new();
             for oe in self.list(&la[1]) {
                 let oa = self.args(p.rf(oe))?;
-                let e = self.edge(p.rf(&oa[3]))?;
-                es.push(e.xor(!p.flag(&oa[4])));
+                let e = self.edge(p.rf(&oa[3]))?.xor(!p.flag(&oa[4]));
+                self.expand(e, &mut es);
             }
             if !ori {
                 es.reverse();
@@ -723,9 +766,40 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             loops.push(es);
         }
+        // a seam (an edge used both ways by this face) that other faces use as well: the
+        // face gets its own copy, so the shell stays manifold (dirty data)
+        {
+            let all: Vec<S> = loops.iter().flatten().copied().collect();
+            for x in all {
+                if x.rev() || !loops.iter().flatten().any(|y| *y == x.flip()) || self.euse.get(x.idx()).unwrap_or(0) <= 2 {
+                    continue;
+                }
+                let ed = self.st.e[x.i()];
+                let c = self.st.edge(ed.c, ed.t[0], ed.t[1], S::new(Kind::Vertex, ed.v[0]), S::new(Kind::Vertex, ed.v[1]), ed.tol)?;
+                for l in loops.iter_mut() {
+                    for y in l.iter_mut() {
+                        if y.idx() == x.idx() {
+                            *y = c.xor(y.rev());
+                        }
+                    }
+                }
+            }
+        }
         let mark = self.st.mark();
+        self.want_split.clear();
+        self.split_ok = depth < 2;
         let wires = match self.assemble(s, &mut loops.clone(), &poles, outer) {
             Ok(w) => w,
+            Err(_) if !self.want_split.is_empty() && depth < 3 => {
+                // the seam needs vertices the loops lack: split those edges (for every
+                // face of the shell) and assemble again
+                self.st.rollback(mark)?;
+                let req = core::mem::take(&mut self.want_split);
+                for (e, t) in req {
+                    self.split_edge(e, t)?;
+                }
+                return self.face_d(id, depth + 1);
+            }
             Err(x) => {
                 // a sliver face (negligible area, e.g. a zero-height band) is kept as
                 // given, like OCCT does; anything else is an error
@@ -737,7 +811,162 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         };
         let f = self.st.face(s, &wires, 0.0)?;
+        // wires crossing in (u, v) within the file's uncertainty of a vertex (dirty
+        // trims): the vertex tolerance grows to cover the crossing, as shape healing does
+        if self.uncert > 0.0 {
+            if let Ok(us) = crate::mass::uses(self.st, f) {
+                for (_, v, d, _) in crate::valid::crossings_n(self.st, f, &us, 2) {
+                    if v != NONE && d <= self.uncert {
+                        self.raise_vtol(S::new(Kind::Vertex, v), d * 1.01);
+                    }
+                }
+            }
+        }
         Ok(f.xor(!same))
+    }
+
+    /// Whether face `fid` uses an edge split at or after split number `n0`.
+    fn uses_split(&mut self, fid: u32, n0: usize) -> R<bool> {
+        fn after(rd: &Reader, e: S, n0: usize) -> bool {
+            match rd.esplit.get(e.idx()) {
+                Some(k) => k as usize >= n0 || rd.pieces[k as usize].iter().any(|x| after(rd, *x, n0)),
+                None => false,
+            }
+        }
+        let p = self.p;
+        let a = self.args(fid)?;
+        for b in self.list(&a[1]) {
+            let ba = self.args(p.rf(b))?;
+            let lid = p.rf(&ba[1]);
+            if self.nm(lid) != b"EDGE_LOOP" {
+                continue;
+            }
+            for oe in self.list(&self.args(lid)?[1]) {
+                let oa = self.args(p.rf(oe))?;
+                let e = self.edge(p.rf(&oa[3]))?;
+                if after(self, e, n0) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The edge, or the pieces it was split into (recursively), along its direction.
+    fn expand(&self, e: S, out: &mut Vec<S>) {
+        match self.esplit.get(e.idx()) {
+            Some(k) => {
+                let ps = self.pieces[k as usize].clone();
+                // the stored pieces run along the edge's forward direction
+                if e.rev() {
+                    for x in ps.iter().rev() {
+                        self.expand(x.flip(), out);
+                    }
+                } else {
+                    for x in ps {
+                        self.expand(x, out);
+                    }
+                }
+            }
+            None => out.push(e),
+        }
+    }
+
+    /// Split edge e (forward) at parameter t, for every face that uses it from now on.
+    fn split_edge(&mut self, e: S, t: f64) -> R<()> {
+        let e = e.fwd();
+        if self.esplit.get(e.idx()).is_some() {
+            return Ok(());
+        }
+        let ed = self.st.e[e.i()];
+        if ed.c == NONE || !(t > ed.t[0] && t < ed.t[1]) {
+            return Ok(());
+        }
+        let p = eval::curve(&self.st.g, ed.c, t).p;
+        // never a sliver next to an existing vertex
+        let near = 10.0 * self.st.tol.eff(ed.tol);
+        if ed.v.iter().any(|&v| dist(self.st.v[v as usize].p, p) <= near) {
+            return Ok(());
+        }
+        let vm = self.st.vertex(p, ed.tol)?;
+        let a = self.st.edge(ed.c, ed.t[0], t, S::new(Kind::Vertex, ed.v[0]), vm, ed.tol)?;
+        let b = self.st.edge(ed.c, t, ed.t[1], vm, S::new(Kind::Vertex, ed.v[1]), ed.tol)?;
+        self.esplit.insert(e.idx(), self.pieces.len() as u32);
+        self.pieces.push(alloc::vec![a, b]);
+        Ok(())
+    }
+
+    /// Edges that pass through a pole of a sphere they bound (a meridian circle) are split
+    /// there, for every face of the shell: a pcurve cannot cross a pole (its u jumps by
+    /// pi), and the face's loop needs a junction there to go round the right way.
+    fn split_at_poles(&mut self, fids: &[u32]) -> R<()> {
+        let p = self.p;
+        for &fid in fids {
+            if self.nm(fid) != b"ADVANCED_FACE" {
+                continue;
+            }
+            let a = self.args(fid)?;
+            let sid = p.rf(&a[2]);
+            if self.nm(sid) != b"SPHERICAL_SURFACE" {
+                continue;
+            }
+            let s = self.surface(sid)?;
+            let Surf::Sphere { f, r } = self.st.g.surfs[s as usize] else { continue };
+            let poles = [madd(f.o, f.z, r), madd(f.o, f.z, -r)];
+            // the face's edges and their vertices
+            let mut edges = Vec::new();
+            for b in self.list(&a[1]) {
+                let ba = self.args(p.rf(b))?;
+                let lid = p.rf(&ba[1]);
+                if self.nm(lid) != b"EDGE_LOOP" {
+                    continue;
+                }
+                for oe in self.list(&self.args(lid)?[1]) {
+                    let oa = self.args(p.rf(oe))?;
+                    edges.push(self.edge(p.rf(&oa[3]))?.fwd());
+                }
+            }
+            for &e in &edges {
+                if self.esplit.get(e.idx()).is_some() {
+                    continue;
+                }
+                let ed = self.st.e[e.i()];
+                if ed.c == NONE {
+                    continue;
+                }
+                let tol = 10.0 * self.st.tol.eff(ed.tol).max(1e-9 * (1.0 + r));
+                let g = &self.st.g;
+                let (q0, q1) = (eval::curve(g, ed.c, ed.t[0]).p, eval::curve(g, ed.c, ed.t[1]).p);
+                let mut cuts: Vec<(f64, V3)> = Vec::new();
+                for pp in poles {
+                    let (t, d) = eval::project_curve(g, ed.c, ed.t[0], ed.t[1], pp);
+                    if d <= tol && dist(q0, pp) > tol && dist(q1, pp) > tol {
+                        cuts.push((t, pp));
+                    }
+                }
+                if cuts.is_empty() {
+                    continue;
+                }
+                cuts.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+                let mut ps = Vec::new();
+                let (mut ta, mut va) = (ed.t[0], S::new(Kind::Vertex, ed.v[0]));
+                for (t, pp) in cuts {
+                    // a vertex of the face already at the pole, else a new one
+                    let found = edges.iter().flat_map(|x| self.st.e[x.i()].v).find(|v| dist(self.st.v[*v as usize].p, pp) <= tol);
+                    let vm = match found {
+                        Some(v) => S::new(Kind::Vertex, v),
+                        None => self.st.vertex(pp, ed.tol)?,
+                    };
+                    ps.push(self.st.edge(ed.c, ta, t, va, vm, ed.tol)?);
+                    ta = t;
+                    va = vm;
+                }
+                ps.push(self.st.edge(ed.c, ta, ed.t[1], va, S::new(Kind::Vertex, ed.v[1]), ed.tol)?);
+                self.esplit.insert(e.idx(), self.pieces.len() as u32);
+                self.pieces.push(ps);
+            }
+        }
+        Ok(())
     }
 
     /// Build wires in (u,v): pcurves with periodic shifts, degenerate edges at
@@ -893,6 +1122,56 @@ impl<'a, 'b> Reader<'a, 'b> {
         if !wrap.is_empty() {
             self.close_wraps(s, &mut uses, &wrap, poles)?;
         }
+        // a sphere face bounded only by holes (every loop clockwise, none wrapping): the
+        // sphere's natural boundary is its outer loop, with the seam placed in a gap
+        // between the holes and every hole shifted into one period beside it
+        let mut natural_u0 = None;
+        if matches!(self.st.g.surfs[s as usize], Surf::Sphere { .. }) && !uses.is_empty() && wrap.is_empty() {
+            let polys: Vec<Vec<V2>> = uses.iter().map(|out| self.loop_poly(out)).collect();
+            if polys.iter().all(|l| l.len() > 2 && area_of(l) < 0.0) && polys.iter().all(|l| l.iter().all(|q| abs(q[1]).max(0.0) < HALF_PI - 1e-9)) {
+                // u intervals of the holes, centred near the first one
+                let c0 = polys[0][0][0];
+                let mut iv: Vec<(f64, f64, f64)> = Vec::new(); // (lo, hi, shift)
+                for l in &polys {
+                    let mid = l.iter().map(|q| q[0]).sum::<f64>() / l.len() as f64;
+                    let sh = TAU * round((c0 - mid) / TAU);
+                    let lo = l.iter().map(|q| q[0]).fold(f64::INFINITY, min) + sh;
+                    let hi = l.iter().map(|q| q[0]).fold(-f64::INFINITY, max) + sh;
+                    iv.push((lo, hi, sh));
+                }
+                // the seam goes in the middle of the largest uncovered gap (mod 2 pi)
+                let mut ends: Vec<(f64, f64)> = iv.iter().map(|x| (x.0, x.1)).collect();
+                ends.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+                let mut merged: Vec<(f64, f64)> = Vec::new();
+                for (lo, hi) in ends {
+                    match merged.last_mut() {
+                        Some(m) if lo <= m.1 => m.1 = m.1.max(hi),
+                        _ => merged.push((lo, hi)),
+                    }
+                }
+                let mut best: Option<(f64, f64)> = None; // (gap, u0)
+                for i in 0..merged.len() {
+                    let (hi, next) = (merged[i].1, if i + 1 < merged.len() { merged[i + 1].0 } else { merged[0].0 + TAU });
+                    let gap = next - hi;
+                    if best.map_or(true, |b| gap > b.0) {
+                        best = Some((gap, 0.5 * (hi + next)));
+                    }
+                }
+                if let Some((gap, u0)) = best {
+                    if gap > 1e-9 {
+                        // every hole inside (u0, u0 + 2 pi)
+                        for (li, out) in uses.iter_mut().enumerate() {
+                            let (lo, _, sh) = iv[li];
+                            let k = TAU * floor((lo - u0) / TAU);
+                            for u in out.iter_mut() {
+                                u.sh[0] += sh - k;
+                            }
+                        }
+                        natural_u0 = Some(u0);
+                    }
+                }
+            }
+        }
         // attach pcurves (seam edges: one per orientation of use) and build wires
         let mut seen: Vec<(u32, bool, u32)> = Vec::new(); // (edge, rev, curve)
         for out in &uses {
@@ -942,7 +1221,96 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             wires.swap(0, best);
         }
+        if let Some(u0) = natural_u0 {
+            let mut w = self.natural_at(s, poles, u0)?;
+            w.extend(wires);
+            return Ok(w);
+        }
         Ok(wires)
+    }
+
+    /// A seam edge along the straight (u, v) segment from `from` to `to` (a fitted 3D
+    /// curve on the surface, parameter = uv arc length), from vertex va to vb.
+    fn uv_seam(&mut self, s: u32, from: V2, to: V2, va: S, vb: S) -> R<(S, f64, V2)> {
+        let d = [to[0] - from[0], to[1] - from[1]];
+        let l = sqrt(d[0] * d[0] + d[1] * d[1]);
+        let dir = [d[0] / l, d[1] / l];
+        let n = 32;
+        let ts: Vec<f64> = (0..=n).map(|i| l * i as f64 / n as f64).collect();
+        let mut pts = Vec::with_capacity(3 * (n + 1));
+        for &t in &ts {
+            pts.extend_from_slice(&eval::surf(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t).p);
+        }
+        let (kn, cp) = crate::fit::interpolate(&ts, &pts, 3, 3)?;
+        let cps: Vec<V3> = cp.chunks(3).map(|q| [q[0], q[1], q[2]]).collect();
+        let c3 = self.st.g.nurbs_curve(3, &cps, None, &kn)?;
+        let sm = self.st.edge(c3, 0.0, l, va, vb, 0.0)?;
+        let mut err: f64 = 0.0;
+        for i in 0..n {
+            let t = 0.5 * (ts[i] + ts[i + 1]);
+            err = err.max(dist(eval::curve(&self.st.g, c3, t).p, eval::surf(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t).p));
+        }
+        if err > self.st.tol.lin {
+            self.st.e[sm.i()].tol = err * 1.05;
+            self.raise_vtol(va, err * 1.06);
+            self.raise_vtol(vb, err * 1.06);
+        }
+        Ok((sm, l, dir))
+    }
+
+    /// An edge of the loop and its parameter where the loop passes parameter value `at`
+    /// (modulo the period) in direction k.
+    fn crossing_at(&self, l: &[Use], k: usize, at: f64, pk: f64) -> Option<(S, f64)> {
+        let g = &self.st.g;
+        let d = |u: &Use, t: f64| -> f64 { eval::rem(eval::curve2(g, u.c2, t)[0][k] + u.sh[k] - at + 0.5 * pk, pk) - 0.5 * pk };
+        for u in l {
+            let ed = &self.st.e[u.e.i()];
+            if ed.c == NONE {
+                continue;
+            }
+            let n = 64;
+            let mut prev = (ed.t[0], d(u, ed.t[0]));
+            for i in 1..=n {
+                let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
+                let x = d(u, t);
+                let span = ed.t[1] - ed.t[0];
+                if x == 0.0 && i < n {
+                    // exactly on a sample
+                    if t - ed.t[0] > 1e-9 * span {
+                        return Some((u.e.fwd(), t));
+                    }
+                }
+                if prev.1 * x < 0.0 && abs(prev.1 - x) < 0.25 * pk {
+                    let (mut a, mut b, mut fa) = (prev.0, t, prev.1);
+                    for _ in 0..60 {
+                        let m = 0.5 * (a + b);
+                        let fm = d(u, m);
+                        if fm * fa > 0.0 { a = m; fa = fm; } else { b = m; }
+                    }
+                    let tm = 0.5 * (a + b);
+                    if tm - ed.t[0] > 1e-9 * span && ed.t[1] - tm > 1e-9 * span {
+                        return Some((u.e.fwd(), tm));
+                    }
+                }
+                prev = (t, x);
+            }
+        }
+        None
+    }
+
+    /// Sampled (u, v) polyline of a placed loop.
+    fn loop_poly(&self, out: &[Use]) -> Vec<V2> {
+        let mut pts = Vec::new();
+        for u in out {
+            let ed = &self.st.e[u.e.i()];
+            for k in 0..64 {
+                let f = k as f64 / 64.0;
+                let t = if u.e.rev() { ed.t[1] + (ed.t[0] - ed.t[1]) * f } else { ed.t[0] + (ed.t[1] - ed.t[0]) * f };
+                let q = eval::curve2(&self.st.g, u.c2, t)[0];
+                pts.push([q[0] + u.sh[0], q[1] + u.sh[1]]);
+            }
+        }
+        pts
     }
 
     /// Wires for a face whose loops do not assemble but which encloses (almost) no area:
@@ -1113,16 +1481,33 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     /// Seam edge along the iso-curve at `at` (direction k) between parameters f0 < f1.
     fn seam(&mut self, s: u32, k: usize, at: f64, f0: f64, f1: f64, v0: S, v1: S) -> R<S> {
+        // a closed B-spline's iso curve is taken inside its domain
+        let mut at = at;
+        if let Surf::Nurbs(h) = &self.st.g.surfs[s as usize] {
+            let dm = self.st.g.domain(h, k);
+            if h.closed & (1 << k) != 0 {
+                at = dm[0] + eval::rem(at - dm[0], dm[1] - dm[0]);
+                if abs(at - dm[1]) < 1e-12 * (1.0 + abs(dm[1])) {
+                    at = dm[0];
+                }
+            }
+        }
         let c = self.iso(s, k, at)?;
         // the iso-curve parameter is the free surface parameter, up to a branch shift
         let q0 = self.st.v[v0.i()].p;
         let mut t0 = f0;
         let p0 = eval::curve(&self.st.g, c, t0).p;
         if dist(p0, q0) > 1e-6 * (1.0 + len(q0)) {
-            // conic iso-curves are periodic: shift into the curve's branch
+            // conic iso-curves are periodic: shift into the curve's branch (a whole
+            // number of periods; a vertex off the surface only widens its tolerance)
             let tt = self.param(c, q0);
-            t0 = tt;
+            let pc = self.period(c);
+            if pc > 0.0 {
+                t0 = f0 + pc * round((tt - f0) / pc);
+            }
         }
+        let d0 = dist(eval::curve(&self.st.g, c, t0).p, q0);
+        self.raise_vtol(v0, d0);
         let t1 = t0 + (f1 - f0);
         let e = self.st.edge(c, t0, t1, v0, v1, 0.0)?;
         let d = dist(eval::curve(&self.st.g, c, t1).p, self.st.v[v1.i()].p);
@@ -1141,12 +1526,55 @@ impl<'a, 'b> Reader<'a, 'b> {
             let o = 1 - k;
             let (la, na) = (wrap[0].0, wrap[0].2);
             let (lb, nb) = (wrap[1].0, wrap[1].2);
+            // parameter intervals of the other loops (holes): a seam through one would
+            // cross it
+            let holes: Vec<(f64, f64)> = (0..uses.len())
+                .filter(|&i| i != la && i != lb && !uses[i].is_empty())
+                .map(|i| {
+                    let poly = self.loop_poly(&uses[i]);
+                    (poly.iter().map(|q| q[k]).fold(f64::INFINITY, min), poly.iter().map(|q| q[k]).fold(-f64::INFINITY, max))
+                })
+                .collect();
+            let pk = per[k];
+            let _ = &holes;
+            // every loop's polyline: an iso seam must not cross any of them between its
+            // ends (loops need not be monotone in the periodic parameter)
+            let polys: Vec<(usize, Vec<V2>)> = (0..uses.len()).filter(|&i| !uses[i].is_empty()).map(|i| (i, self.loop_poly(&uses[i]))).collect();
+            // values of the other parameter where loop i crosses iso line `uc`
+            let cuts = |i: Option<usize>, uc: f64| -> Vec<f64> {
+                let mut out = Vec::new();
+                for (li, poly) in &polys {
+                    if i.map_or(false, |x| x != *li) {
+                        continue;
+                    }
+                    for j in -2..=2 {
+                        let u = uc + j as f64 * pk;
+                        for q in 0..poly.len() {
+                            let (a, b) = (poly[q], poly[(q + 1) % poly.len()]);
+                            if (a[k] - u) * (b[k] - u) < 0.0 || (a[k] == u && b[k] != u) {
+                                out.push(a[o] + (b[o] - a[o]) * (u - a[k]) / (b[k] - a[k]));
+                            }
+                        }
+                    }
+                }
+                out
+            };
+            // an iso seam at uc from o-value f0 to f1 crosses nothing in between
+            let clear = |uc: f64, f0: f64, f1: f64| -> bool {
+                let (lo, hi) = (f0.min(f1), f0.max(f1));
+                let e = 1e-6 * (hi - lo).max(1e-12);
+                !cuts(None, uc).iter().any(|&x| x > lo + e && x < hi - e)
+            };
             for ia in 0..uses[la].len() {
                 let pa = self.ends(&uses[la][ia])[0];
                 for ib in 0..uses[lb].len() {
                     let pb = self.ends(&uses[lb][ib])[0];
                     let m = round((pa[k] - pb[k]) / per[k]);
-                    if abs(pa[k] - pb[k] - m * per[k]) > 1e-7 {
+                    // (vertices of dirty data agree to their tolerance, not to 1e-7)
+                    if abs(pa[k] - pb[k] - m * per[k]) > 1e-5 * per[k] {
+                        continue;
+                    }
+                    if !clear(pa[k], pa[o], pb[o]) {
                         continue;
                     }
                     // rotate both loops to start at those vertices, keeping uv continuous
@@ -1165,11 +1593,30 @@ impl<'a, 'b> Reader<'a, 'b> {
                     let ua = pa[k];
                     let ua_end = ua + na * per[k];
                     // B starts where A ends
-                    let shb = ua_end - pb[k];
+                    // (a whole number of periods: the vertices agree only to tolerance)
+                    let shb = per[k] * round((ua_end - pb[k]) / per[k]);
                     for u in bl.iter_mut() {
                         u.sh[k] += shb;
                     }
-                    let (fa, fb) = (pa[o], pb[o]);
+                    // on a surface periodic both ways (a torus) B may lie either side of
+                    // A: the band is the one on A's left (material side)
+                    let mut fb = pb[o];
+                    if per[o] > 0.0 {
+                        let want = if k == 0 { na.signum() } else { -na.signum() };
+                        let mut sho = 0.0;
+                        while (fb - pa[o]) * want <= 0.0 && abs(sho) < 3.0 * per[o] {
+                            fb += want * per[o];
+                            sho += want * per[o];
+                        }
+                        while (fb - pa[o]) * want > per[o] && abs(sho) < 3.0 * per[o] {
+                            fb -= want * per[o];
+                            sho -= want * per[o];
+                        }
+                        for u in bl.iter_mut() {
+                            u.sh[o] += sho;
+                        }
+                    }
+                    let (fa, fb) = (pa[o], fb);
                     let (lo, hi, vlo, vhi) = if fa < fb { (fa, fb, va, vb) } else { (fb, fa, vb, va) };
                     let sm = self.seam(s, k, ua, lo, hi, vlo, vhi)?;
                     let t0e = self.st.e[sm.i()].t[0];
@@ -1193,6 +1640,49 @@ impl<'a, 'b> Reader<'a, 'b> {
                     return Ok(());
                 }
             }
+            // no usable vertex pair at one parameter: put vertices on both loops at a
+            // parameter clear of the holes (a vertex of A if possible), so that the seam
+            // is an iso line; the faces sharing the split edges are rebuilt with them
+            if self.split_ok {
+                // candidate parameters: A's vertices first, then a sweep of the period;
+                // the seam runs between the closest crossings of A and B there
+                let base = self.ends(&uses[la][0])[0][k];
+                let mut tries: Vec<f64> = uses[la].iter().map(|u| self.ends(u)[0][k]).collect();
+                tries.extend((0..96).map(|j| base + pk * (j as f64 + 0.5) / 96.0));
+                let mut pick = None;
+                for uc in tries {
+                    let (ca, cb) = (cuts(Some(la), uc), cuts(Some(lb), uc));
+                    let mut best: Option<(f64, f64, f64)> = None;
+                    for &x in &ca {
+                        for &y in &cb {
+                            if best.map_or(true, |b| abs(x - y) < b.0) {
+                                best = Some((abs(x - y), x, y));
+                            }
+                        }
+                    }
+                    if let Some((_, x, y)) = best {
+                        if clear(uc, x, y) {
+                            pick = Some(uc);
+                            break;
+                        }
+                    }
+                }
+                if let Some(us_) = pick {
+                    let mut req = Vec::new();
+                    for l in [la, lb] {
+                        let has = uses[l].iter().any(|u| abs(eval::rem(self.ends(u)[0][k] - us_ + 0.5 * pk, pk) - 0.5 * pk) <= 1e-5 * pk);
+                        if !has {
+                            if let Some(x) = self.crossing_at(&uses[l], k, us_, pk) {
+                                req.push(x);
+                            }
+                        }
+                    }
+                    if !req.is_empty() {
+                        self.want_split = req;
+                        return fail(Code::Topology, NONE, 40.0);
+                    }
+                }
+            }
             // no vertex pair at the same parameter: a seam straight in (u,v) between a
             // vertex of A and a vertex of B; its 3D curve is fitted to the surface and is
             // used by this face only, so neighbouring faces keep their edges. Of all
@@ -1211,7 +1701,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     'chk: for (lp, back) in [(&a, 0.0), (&bl, 0.0), (&a, -na * per[k]), (&a, na * per[k]), (&bl, -na * per[k]), (&bl, na * per[k])] {
                         for u in lp.iter() {
                             let ed = self.st.e[u.e.i()];
-                            let n = 16;
+                            let n = 64;
                             let mut prev: Option<V2> = None;
                             for i in 0..=n {
                                 let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
@@ -1296,12 +1786,171 @@ impl<'a, 'b> Reader<'a, 'b> {
             // cap: one loop wrapping in u; the face reaches a pole in v
             let (li, _, n) = wrap[0];
             let up = n > 0.0; // advancing +u: material above (towards v max)
+            // the seam runs from a vertex of the loop to the pole along an iso line: take
+            // the first vertex from which that line does not cross the loop again
+            let vp0 = self.pole_v(s, self.ends(&uses[li][0])[0][1], up);
+            let mut slant: Option<(usize, f64)> = None;
+            // the other loops (holes): the seam must not cross them either
+            let holes: Vec<Vec<V2>> = (0..uses.len()).filter(|&i| i != li && !uses[i].is_empty()).map(|i| self.loop_poly(&uses[i])).collect();
+            if let Some(vp) = vp0 {
+                let m = uses[li].len();
+                let mut pick = usize::MAX;
+                let iso_cross = |poly: &[V2], uc: f64, lo: f64, hi: f64| -> bool {
+                    let span = hi - lo;
+                    (0..poly.len()).any(|i| {
+                        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                        if (a[0] - uc) * (b[0] - uc) < 0.0 {
+                            let v = a[1] + (b[1] - a[1]) * (uc - a[0]) / (b[0] - a[0]);
+                            v > lo + 1e-6 * span && v < hi - 1e-6 * span
+                        } else {
+                            false
+                        }
+                    })
+                };
+                let hole_cross = |uc: f64, lo: f64, hi: f64| -> bool {
+                    holes.iter().any(|h| (-2..=2).any(|j| iso_cross(h, uc + j as f64 * per[0], lo, hi)))
+                };
+                for ic in 0..m {
+                    let mut l: Vec<Use> = uses[li].clone();
+                    for u in l.iter_mut().take(ic) {
+                        u.sh[0] += n * per[0];
+                    }
+                    l.rotate_left(ic);
+                    let poly = self.loop_poly(&l);
+                    let p0 = self.ends(&l[0])[0];
+                    let (lo, hi) = (p0[1].min(vp), p0[1].max(vp));
+                    let span = hi - lo;
+                    let _ = span;
+                    let crosses = [p0[0], p0[0] + n * per[0]].iter().any(|&uc| iso_cross(&poly, uc, lo, hi)) || hole_cross(p0[0], lo, hi);
+                    if !crosses {
+                        pick = ic;
+                        break;
+                    }
+                }
+                if pick == usize::MAX && !holes.is_empty() && self.split_ok {
+                    // put a vertex on the loop where an iso line to the pole is clear
+                    let poly = self.loop_poly(&uses[li]);
+                    let (u_lo, u_hi) = (poly.iter().map(|q| q[0]).fold(f64::INFINITY, min), poly.iter().map(|q| q[0]).fold(-f64::INFINITY, max));
+                    for j in 0..64 {
+                        let uc = u_lo + (u_hi - u_lo) * (j as f64 + 0.5) / 64.0;
+                        // the loop's v there (first crossing) bounds the iso line
+                        let mut vl = None;
+                        for i in 0..poly.len() {
+                            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                            if (a[0] - uc) * (b[0] - uc) < 0.0 {
+                                vl = Some(a[1] + (b[1] - a[1]) * (uc - a[0]) / (b[0] - a[0]));
+                                break;
+                            }
+                        }
+                        let Some(v0) = vl else { continue };
+                        let (lo, hi) = (v0.min(vp), v0.max(vp));
+                        if iso_cross(&poly, uc, lo, hi) || hole_cross(uc, lo, hi) {
+                            continue;
+                        }
+                        if let Some(x) = self.crossing_at(&uses[li], 0, uc, per[0]) {
+                            self.want_split = alloc::vec![x];
+                            return fail(Code::Topology, NONE, 41.0);
+                        }
+                    }
+                }
+                if pick == usize::MAX {
+                    // every iso line crosses the loop: a slanted seam to the pole (its u
+                    // there is free), the shortest that crosses nothing
+                    let cr = |a: V2, b: V2, c: V2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                    let mut best: Option<(f64, usize, f64)> = None;
+                    for ic in 0..m {
+                        let mut l: Vec<Use> = uses[li].clone();
+                        for u in l.iter_mut().take(ic) {
+                            u.sh[0] += n * per[0];
+                        }
+                        l.rotate_left(ic);
+                        let poly = self.loop_poly(&l);
+                        let p0 = self.ends(&l[0])[0];
+                        for j in 0..=48 {
+                            let u1 = p0[0] + per[0] * (j as f64 / 48.0 - 0.5);
+                            let q = [u1, vp];
+                            let len2 = (q[0] - p0[0]) * (q[0] - p0[0]) + (q[1] - p0[1]) * (q[1] - p0[1]);
+                            if best.map_or(false, |b| len2 >= b.0) {
+                                continue;
+                            }
+                            let mut crosses = false;
+                            'c: for sh in [0.0, n * per[0], -n * per[0]] {
+                                let (a0, b0) = ([p0[0] + sh, p0[1]], [q[0] + sh, q[1]]);
+                                let e = 1e-12 * (1.0 + len2);
+                                for i in 1..poly.len() - 1 {
+                                    let (c, d) = (poly[i], poly[i + 1]);
+                                    if cr(a0, b0, c) * cr(a0, b0, d) < -e && cr(c, d, a0) * cr(c, d, b0) < -e {
+                                        crosses = true;
+                                        break 'c;
+                                    }
+                                }
+                                for h in &holes {
+                                    for jj in -2..=2 {
+                                        let o = jj as f64 * per[0];
+                                        for i in 0..h.len() {
+                                            let (c, d) = ([h[i][0] + o, h[i][1]], [h[(i + 1) % h.len()][0] + o, h[(i + 1) % h.len()][1]]);
+                                            if cr(a0, b0, c) * cr(a0, b0, d) < -e && cr(c, d, a0) * cr(c, d, b0) < -e {
+                                                crosses = true;
+                                                break 'c;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !crosses {
+                                best = Some((len2, ic, u1));
+                            }
+                        }
+                    }
+                    if let Some((_, ic, u1)) = best {
+                        pick = ic;
+                        slant = Some((ic, u1));
+                    } else {
+                        pick = 0;
+                    }
+                }
+                if pick > 0 {
+                    for u in uses[li].iter_mut().take(pick) {
+                        u.sh[0] += n * per[0];
+                    }
+                    uses[li].rotate_left(pick);
+                }
+            }
+            if let (Some((_, u1)), Some(vp)) = (slant, vp0) {
+                let u0 = uses[li][0];
+                let p0 = self.ends(&u0)[0];
+                let pp = eval::surf(&self.st.g, s, u1, vp).p;
+                let pv = match poles.iter().find(|v| dist(self.st.v[v.i()].p, pp) < 1e-6 * (1.0 + len(pp))) {
+                    Some(v) => {
+                        let d = dist(self.st.v[v.i()].p, pp);
+                        self.raise_vtol(*v, d);
+                        *v
+                    }
+                    None => self.st.vertex(pp, 0.0)?,
+                };
+                let va = S::new(Kind::Vertex, self.st.ends(u0.e)[0]);
+                let (sm, _, dir) = self.uv_seam(s, p0, [u1, vp], va, pv)?;
+                let c_start = self.st.g.line2(p0, dir)?;
+                let c_end = self.st.g.line2([p0[0] + n * per[0], p0[1]], dir)?;
+                let (ua, ub) = (u1 + n * per[0], u1);
+                let de = self.st.edge(NONE, 0.0, abs(ua - ub), pv, pv, 0.0)?;
+                let dc = self.st.g.line2([ua, vp], [if ub > ua { 1.0 } else { -1.0 }, 0.0])?;
+                let l = &mut uses[li];
+                l.push(Use { e: sm, c2: c_end, sh: [0.0, 0.0] });
+                l.push(Use { e: de, c2: dc, sh: [0.0, 0.0] });
+                l.push(Use { e: sm.flip(), c2: c_start, sh: [0.0, 0.0] });
+                return Ok(());
+            }
             let u0 = uses[li][0];
             let p0 = self.ends(&u0)[0];
             let vpole = self.pole_v(s, p0[1], up).ok_or(Error::new(Code::Unsupported, NONE, 21.0))?;
             let pp = eval::surf(&self.st.g, s, p0[0], vpole).p;
             let pv = match poles.iter().find(|v| dist(self.st.v[v.i()].p, pp) < 1e-6 * (1.0 + len(pp))) {
-                Some(v) => *v,
+                Some(v) => {
+                    let d = dist(self.st.v[v.i()].p, pp);
+                    self.raise_vtol(*v, d);
+                    *v
+                }
                 None => self.st.vertex(pp, 0.0)?,
             };
             let va = S::new(Kind::Vertex, self.st.ends(u0.e)[0]);
@@ -1373,6 +2022,11 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     /// Face without edge loops (full sphere or torus given by its surface).
     fn natural(&mut self, s: u32, poles: &[S]) -> R<Vec<S>> {
+        self.natural_at(s, poles, 0.0)
+    }
+
+    /// The natural boundary of a sphere with its seam at u = u0.
+    fn natural_at(&mut self, s: u32, poles: &[S], u0: f64) -> R<Vec<S>> {
         let g = &self.st.g;
         match g.surfs[s as usize] {
             Surf::Sphere { .. } => {
@@ -1385,14 +2039,14 @@ impl<'a, 'b> Reader<'a, 'b> {
                     }
                 };
                 let (vn, vs) = (find(self, pn)?, find(self, ps)?);
-                let sm = self.seam(s, 0, 0.0, -HALF_PI, HALF_PI, vs, vn)?;
+                let sm = self.seam(s, 0, u0, -HALF_PI, HALF_PI, vs, vn)?;
                 let t0 = self.st.e[sm.i()].t[0];
                 let (dn, ds) = (self.st.edge(NONE, 0.0, TAU, vn, vn, 0.0)?, self.st.edge(NONE, 0.0, TAU, vs, vs, 0.0)?);
-                let c0 = self.st.g.line2([0.0, -HALF_PI - t0], [0.0, 1.0])?;
-                let c1 = self.st.g.line2([TAU, -HALF_PI - t0], [0.0, 1.0])?;
+                let c0 = self.st.g.line2([u0, -HALF_PI - t0], [0.0, 1.0])?;
+                let c1 = self.st.g.line2([u0 + TAU, -HALF_PI - t0], [0.0, 1.0])?;
                 self.st.add_pcurve(sm, s, [c1, c0])?;
-                let a = self.st.g.line2([0.0, -HALF_PI], [1.0, 0.0])?;
-                let b = self.st.g.line2([TAU, HALF_PI], [-1.0, 0.0])?;
+                let a = self.st.g.line2([u0, -HALF_PI], [1.0, 0.0])?;
+                let b = self.st.g.line2([u0 + TAU, HALF_PI], [-1.0, 0.0])?;
                 self.st.add_pcurve(ds, s, [a, NONE])?;
                 self.st.add_pcurve(dn, s, [b, NONE])?;
                 Ok(alloc::vec![self.st.wire(&[ds, sm, dn, sm.flip()])?])
@@ -1418,13 +2072,55 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.st.shell(&fs)?
             }
         } else {
+            let fids: Vec<u32> = self.list(&a[1]).iter().map(|f| p.rf(f)).collect();
+            self.split_at_poles(&fids)?;
+            // oriented uses per edge (a seam that other faces also use gets a copy)
+            self.euse = IdMap::new(64);
+            for &fid in &fids {
+                if self.nm(fid) != b"ADVANCED_FACE" {
+                    continue;
+                }
+                let fa = self.args(fid)?;
+                for b in self.list(&fa[1]) {
+                    let ba = self.args(p.rf(b))?;
+                    let lid = p.rf(&ba[1]);
+                    if self.nm(lid) != b"EDGE_LOOP" {
+                        continue;
+                    }
+                    for oe in self.list(&self.args(lid)?[1]) {
+                        let oa = self.args(p.rf(oe))?;
+                        let e = self.edge(p.rf(&oa[3]))?;
+                        let n = self.euse.get(e.idx()).unwrap_or(0);
+                        self.euse.set(e.idx(), n + 1);
+                    }
+                }
+            }
             let mut fs = Vec::new();
-            for f in self.list(&a[1]) {
-                let fid = p.rf(f);
+            let mut built = Vec::new();
+            for &fid in &fids {
+                built.push(self.pieces.len());
                 let x = self.face(fid)?;
                 // faces are cached only for styled-item lookups (colours)
                 self.cache.insert(fid, x.0);
                 fs.push(x);
+            }
+            // faces built before an edge of theirs was split (for a later face's seam)
+            // are built again with the pieces, so the shell shares them
+            for _ in 0..3 {
+                let n = self.pieces.len();
+                let mut again = false;
+                for (i, &fid) in fids.iter().enumerate() {
+                    if built[i] < n && self.uses_split(fid, built[i])? {
+                        built[i] = self.pieces.len();
+                        let x = self.face(fid)?;
+                        self.cache.insert(fid, x.0);
+                        fs[i] = x;
+                        again = true;
+                    }
+                }
+                if !again {
+                    break;
+                }
             }
             self.st.shell(&fs)?
         };

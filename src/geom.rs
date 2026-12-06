@@ -12,7 +12,7 @@
 //! Bezier curves/surfaces are stored as NURBS with clamped [0,1] knots.
 
 use crate::err::{fail, Code, R, NONE};
-use crate::math::{abs, Frame, V2, V3, HALF_PI};
+use crate::math::{abs, dist, len, Frame, V2, V3, HALF_PI};
 use alloc::vec::Vec;
 
 pub const MAX_DEG: u32 = 25;
@@ -202,11 +202,35 @@ impl Geo {
                 self.curves2.len()
             }
             _ => {
-                self.surfs.push(Surf::Nurbs(h));
+                self.surfs.push(Surf::Nurbs(self.closure(h)));
                 self.surfs.len()
             }
         } as u32
             - 1)
+    }
+
+    /// Closed directions of a surface whose end rows differ (unclamped, periodic-form
+    /// knots): the iso curves at both ends of the domain coincide.
+    fn closure(&self, mut h: Nurbs) -> Nurbs {
+        let (du, dv) = (self.domain(&h, 0), self.domain(&h, 1));
+        for d in 0..2 {
+            if h.closed & (1 << d) != 0 {
+                continue;
+            }
+            let (a, b) = if d == 0 { (du, dv) } else { (dv, du) };
+            let mut size: f64 = 0.0;
+            let mut gap: f64 = 0.0;
+            for k in 0..=8 {
+                let t = b[0] + (b[1] - b[0]) * k as f64 / 8.0;
+                let (p, q) = if d == 0 { (crate::eval::nurbs_surf(self, &h, a[0], t).p, crate::eval::nurbs_surf(self, &h, a[1], t).p) } else { (crate::eval::nurbs_surf(self, &h, t, a[0]).p, crate::eval::nurbs_surf(self, &h, t, a[1]).p) };
+                gap = gap.max(dist(p, q));
+                size = size.max(len(p));
+            }
+            if gap <= 1e-9 * (1.0 + size) {
+                h.closed |= 1 << d;
+            }
+        }
+        h
     }
 
     // ------------------------------------------------------------ 3D curves

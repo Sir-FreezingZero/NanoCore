@@ -268,5 +268,35 @@
    "io": 19845,
    "reserve": 0
   }
+ },
+ {
+  "label": "m8b",
+  "files": {
+   "dist/nano.wasm": 557236,
+   "dist/nano.js": 12757
+  },
+  "total": 569993,
+  "gzip": 244527,
+  "modules": {
+   "js_glue": 12757,
+   "runtime": 28875,
+   "math": 3023,
+   "core_types": 509,
+   "topo": 25384,
+   "lineage": 6254,
+   "api": 3917,
+   "geom": 54909,
+   "build": 42544,
+   "isect": 33458,
+   "bool": 53431,
+   "blend": 40993,
+   "offset": 59543,
+   "heal": 22717,
+   "mesh": 16645,
+   "query": 26764,
+   "step": 118407,
+   "io": 19863,
+   "reserve": 0
+  }
  }
 ]

@@ -84,7 +84,11 @@ pub fn check(st: &Store, root: S) -> Report {
         };
         for u in &us {
             let ed = &st.e[u.e.i()];
-            let tol = st.tol.eff(ed.tol) + st.tol.eff(st.f[f.i()].tol);
+            let mut tol = st.tol.eff(ed.tol) + st.tol.eff(st.f[f.i()].tol);
+            if ed.c == NONE {
+                // a degenerate edge is its vertex: within the vertex's tolerance
+                tol += st.tol.eff(st.v[ed.v[0] as usize].tol);
+            }
             for k in 0..=4 {
                 let t = u.t0 + (u.t1 - u.t0) * k as f64 / 4.0;
                 let uv = eval::curve2(g, u.c2, t)[0];
@@ -98,57 +102,14 @@ pub fn check(st: &Store, root: S) -> Report {
                 }
             }
         }
-        // wires crossing in (u, v): segments of different uses (or far apart in one use)
-        // that cross away from the uses' end points
-        let mut segs: Vec<(usize, V2, V2)> = Vec::new();
-        let mut ends: Vec<V2> = Vec::new();
-        let stp = mass::steps(g, fs);
-        for (k, u) in us.iter().enumerate() {
-            let n = mass::nseg(g, u, stp) * 4;
-            let mut prev = eval::curve2(g, u.c2, u.t0)[0];
-            ends.push(prev);
-            for i in 1..=n {
-                let q = eval::curve2(g, u.c2, u.t0 + (u.t1 - u.t0) * i as f64 / n as f64)[0];
-                segs.push((k, prev, q));
-                prev = q;
-            }
-            ends.push(prev);
-        }
-        let span = segs.iter().fold(0.0f64, |m, s| m.max(abs(s.1[0]) + abs(s.1[1])));
-        let near_end = |p: V2| ends.iter().any(|e| (e[0] - p[0]).abs() + (e[1] - p[1]).abs() <= 1e-7 * (1.0 + span));
-        let cr = |a: V2, b: V2, c: V2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         let mut crossings = 0u32;
-        'outer: for i in 0..segs.len() {
-            let (ki, a, b) = segs[i];
-            for j in i + 1..segs.len() {
-                let (kj, c, d) = segs[j];
-                if ki == kj && j == i + 1 {
-                    continue;
-                }
-                if a[0].max(b[0]) < c[0].min(d[0]) || c[0].max(d[0]) < a[0].min(b[0]) || a[1].max(b[1]) < c[1].min(d[1]) || c[1].max(d[1]) < a[1].min(b[1]) {
-                    continue;
-                }
-                let (d1, d2, d3, d4) = (cr(c, d, a), cr(c, d, b), cr(a, b, c), cr(a, b, d));
-                // half-open sign test: a crossing exactly at a sample point counts once
-                if (d1 < 0.0) != (d2 < 0.0) && (d3 < 0.0) != (d4 < 0.0) && d1 != d2 {
-                    let t = d1 / (d1 - d2);
-                    let x = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-                    // within tolerance of a vertex of the face, a crossing is only the
-                    // approximation of the curves near their common end
-                    let px = eval::surf(g, fs, x[0], x[1]).p;
-                    let tol_v = |k: usize| {
-                        let e = &st.e[us[k].e.i()];
-                        st.tol.eff(e.tol) + e.v.iter().map(|v| st.tol.eff(st.v[*v as usize].tol)).fold(0.0, max)
-                    };
-                    let tv = 4.0 * max(tol_v(ki), tol_v(kj));
-                    let near_vertex = us.iter().any(|u| st.e[u.e.i()].v.iter().any(|v| dist(st.v[*v as usize].p, px) <= tv));
-                    if !near_end(x) && !near_vertex {
-                        crossings += 1;
-                        r.note(Code::SelfIntersect, f.fwd().0, x[0]);
-                        if crossings > 8 {
-                            break 'outer;
-                        }
-                    }
+        for (_, v, d, et) in face_crossings(st, f, &us) {
+            let tv = 4.0 * (st.tol.eff(st.v[v as usize].tol) + et);
+            if d > tv {
+                crossings += 1;
+                r.note(Code::SelfIntersect, f.fwd().0, d);
+                if crossings > 8 {
+                    break;
                 }
             }
         }
@@ -164,4 +125,157 @@ pub fn check(st: &Store, root: S) -> Report {
         }
     }
     r
+}
+
+/// Points where a face's wires cross in (u, v) away from the uses' end points, each with
+/// the nearest vertex of the face, its 3D distance to it and the larger tolerance of the
+/// two crossing edges (at most 16 crossings).
+pub fn face_crossings(st: &Store, f: S, us: &[mass::Use]) -> Vec<(V3, u32, f64, f64)> {
+    crossings_n(st, f, us, 4)
+}
+
+/// As `face_crossings`, with `dens` samples per integration segment of each use.
+pub fn crossings_n(st: &Store, f: S, us: &[mass::Use], dens: usize) -> Vec<(V3, u32, f64, f64)> {
+    let g = &st.g;
+    let fs = st.f[f.i()].s;
+    let mut segs: Vec<(usize, V2, V2)> = Vec::new();
+    let mut spar: Vec<(f64, f64)> = Vec::new();
+    let mut ends: Vec<V2> = Vec::new();
+    let stp = mass::steps(g, fs);
+    for (k, u) in us.iter().enumerate() {
+        let n = mass::nseg(g, u, stp) * dens;
+        let mut prev = eval::curve2(g, u.c2, u.t0)[0];
+        ends.push(prev);
+        for i in 1..=n {
+            let q = eval::curve2(g, u.c2, u.t0 + (u.t1 - u.t0) * i as f64 / n as f64)[0];
+            segs.push((k, prev, q));
+            spar.push((u.t0 + (u.t1 - u.t0) * (i - 1) as f64 / n as f64, u.t0 + (u.t1 - u.t0) * i as f64 / n as f64));
+            prev = q;
+        }
+        ends.push(prev);
+    }
+    let span = segs.iter().fold(0.0f64, |m, s| m.max(abs(s.1[0]) + abs(s.1[1])));
+    let near_end = |p: V2| ends.iter().any(|e| (e[0] - p[0]).abs() + (e[1] - p[1]).abs() <= 1e-7 * (1.0 + span));
+    let cr = |a: V2, b: V2, c: V2| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let mut out = Vec::new();
+    // uniform grid over the segments' box: pairs are tested per cell, and a crossing is
+    // kept by the cell that contains it (each crossing once)
+    let n = segs.len();
+    let mut bb = [f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+    for sg in &segs {
+        for p in [sg.1, sg.2] {
+            bb = [bb[0].min(p[0]), bb[1].min(p[1]), bb[2].max(p[0]), bb[3].max(p[1])];
+        }
+    }
+    let m = ((sqrt(n as f64) * 0.5) as usize).clamp(1, 64);
+    let (w, h) = ((bb[2] - bb[0]).max(1e-300), (bb[3] - bb[1]).max(1e-300));
+    let cell = |x: f64, lo: f64, sz: f64| -> usize { (((x - lo) / sz * m as f64) as usize).min(m - 1) };
+    let span_of = |sg: &(usize, V2, V2)| (cell(sg.1[0].min(sg.2[0]), bb[0], w), cell(sg.1[0].max(sg.2[0]), bb[0], w), cell(sg.1[1].min(sg.2[1]), bb[1], h), cell(sg.1[1].max(sg.2[1]), bb[1], h));
+    // cell lists in one array (counts, offsets, fill)
+    let mut start = alloc::vec![0u32; m * m + 1];
+    for sg in &segs {
+        let (x0, x1, y0, y1) = span_of(sg);
+        for cx in x0..=x1 {
+            for cy in y0..=y1 {
+                start[cx * m + cy + 1] += 1;
+            }
+        }
+    }
+    for i in 0..m * m {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut idx = alloc::vec![0u32; start[m * m] as usize];
+    for (i, sg) in segs.iter().enumerate() {
+        let (x0, x1, y0, y1) = span_of(sg);
+        for cx in x0..=x1 {
+            for cy in y0..=y1 {
+                let c = cx * m + cy;
+                idx[fill[c] as usize] = i as u32;
+                fill[c] += 1;
+            }
+        }
+    }
+    let cells = (0..m * m).map(|c| &idx[start[c] as usize..start[c + 1] as usize]);
+    'outer: for (ci, list) in cells.enumerate() {
+        for (pi, &i) in list.iter().enumerate() {
+            let (ki, a, b) = segs[i as usize];
+            for &j in &list[pi + 1..] {
+                let (kj, c, d) = segs[j as usize];
+                let (oi, oj) = (i as usize, j as usize);
+                let (i, j) = (i.min(j) as usize, i.max(j) as usize);
+                if ki == kj && j == i + 1 {
+                    continue;
+                }
+                if a[0].max(b[0]) < c[0].min(d[0]) || c[0].max(d[0]) < a[0].min(b[0]) || a[1].max(b[1]) < c[1].min(d[1]) || c[1].max(d[1]) < a[1].min(b[1]) {
+                    continue;
+                }
+                let (d1, d2, d3, d4) = (cr(c, d, a), cr(c, d, b), cr(a, b, c), cr(a, b, d));
+                // half-open sign test: a crossing exactly at a sample point counts once
+                if (d1 < 0.0) != (d2 < 0.0) && (d3 < 0.0) != (d4 < 0.0) && d1 != d2 {
+                    let t = d1 / (d1 - d2);
+                    let x = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    if cell(x[0], bb[0], w) * m + cell(x[1], bb[1], h) != ci || near_end(x) {
+                        continue;
+                    }
+                    // within a vertex's tolerance a crossing is only the approximation of
+                    // the curves near their common end: report the nearest vertex
+                    let px = eval::surf(g, fs, x[0], x[1]).p;
+                    let mut best = (NONE, f64::INFINITY);
+                    for u in us {
+                        for v in st.e[u.e.i()].v {
+                            let dv = dist(st.v[v as usize].p, px);
+                            if dv < best.1 {
+                                best = (v, dv);
+                            }
+                        }
+                    }
+                    let et = max(st.tol.eff(st.e[us[ki].e.i()].tol), st.tol.eff(st.e[us[kj].e.i()].tol));
+                    // two edges leaving a common vertex (a cusp) that stay within their
+                    // tolerances of each other up to the crossing coincide there: a
+                    // zero-width spike, reported as at the vertex
+                    let s2 = d3 / (d3 - d4);
+                    let ti = spar[oi].0 + (spar[oi].1 - spar[oi].0) * t;
+                    let tj = spar[oj].0 + (spar[oj].1 - spar[oj].0) * s2;
+                    let dd = if coincide(st, &us[ki], ti, &us[kj], tj) { 0.0 } else { best.1 };
+                    out.push((px, best.0, dd, et));
+                    if out.len() >= 16 {
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether uses a and b share an end vertex and, from it up to parameters ta and tb, their
+/// 3D curves stay within tolerance of each other.
+fn coincide(st: &Store, a: &mass::Use, ta: f64, b: &mass::Use, tb: f64) -> bool {
+    let (ea, eb) = (st.e[a.e.i()], st.e[b.e.i()]);
+    if ea.c == NONE || eb.c == NONE {
+        return false;
+    }
+    // the shared vertex and the parameter of each edge there
+    let mut at = None;
+    for (ka, va) in ea.v.iter().enumerate() {
+        for (kb, vb) in eb.v.iter().enumerate() {
+            if va == vb {
+                at = Some((*va, ea.t[ka], eb.t[kb]));
+            }
+        }
+    }
+    let Some((v, a0, b0)) = at else { return false };
+    let tol = 4.0 * (st.tol.eff(ea.tol) + st.tol.eff(eb.tol) + st.tol.eff(st.v[v as usize].tol));
+    let g = &st.g;
+    let (blo, bhi) = (b0.min(tb), b0.max(tb));
+    for k in 1..=8 {
+        let t = a0 + (ta - a0) * k as f64 / 8.0;
+        let p = eval::curve(g, ea.c, t).p;
+        let (_, d) = eval::project_curve(g, eb.c, blo, bhi, p);
+        if d > tol {
+            return false;
+        }
+    }
+    true
 }

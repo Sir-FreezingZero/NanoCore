@@ -23,6 +23,9 @@ mkdir -p reports
   echo "== M7: distances, rays and STL files checked by OCCT (tools/occt_m7.py)"
   python3 tools/occt_m7.py 2>/dev/null
   echo
+  echo "== large models (KR600 robot, RC buggy suspension) against OCCT (tests/m3_step.rs import_large_models)"
+  RUSTC_BOOTSTRAP=1 cargo test -q --release --test m3_step import_large_models -- --ignored --nocapture 2>&1 | grep -E "PASS|FAIL|TOL|test result"
+  echo
   echo "== M8: glTF / OBJ files, STEP names, colours and assemblies, variable fillets checked by OCCT (tools/occt_m8.py)"
   python3 tools/occt_m8.py 2>/dev/null
   echo

@@ -207,7 +207,7 @@ pub fn curve2(g: &Geo, c: u32, t: f64) -> [V2; 3] {
     }
 }
 
-fn nurbs_surf(g: &Geo, h: &Nurbs, u: f64, v: f64) -> SD {
+pub(crate) fn nurbs_surf(g: &Geo, h: &Nurbs, u: f64, v: f64) -> SD {
     let (pu, pv) = (h.deg[0] as usize, h.deg[1] as usize);
     let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
     let (ko, nk) = h.knots_u();
@@ -628,7 +628,11 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
 /// Closest (u, v) on surface s within the box `r` = [u0, u1, v0, v1] to q: (u, v, dist).
 /// Grid seeds, then damped Newton from the best few (robust at poles and seams).
 pub fn project_surf(g: &Geo, s: u32, r: [f64; 4], q: V3) -> (f64, f64, f64) {
-    const N: usize = 12;
+    project_surf_n(g, s, r, q, 12)
+}
+
+/// As `project_surf`, with at most `cap` seed samples per direction on a B-spline.
+pub fn project_surf_n(g: &Geo, s: u32, r: [f64; 4], q: V3, cap: usize) -> (f64, f64, f64) {
     // a NURBS is sampled over its own domain at most (extrapolation is meaningless)
     let r = match &g.surfs[s as usize] {
         Surf::Nurbs(h) => {
@@ -639,11 +643,17 @@ pub fn project_surf(g: &Geo, s: u32, r: [f64; 4], q: V3) -> (f64, f64, f64) {
         }
         _ => r,
     };
+    // samples: 12 per direction, or two per knot span of a long B-spline (a seed must
+    // land on the right turn of a helical sweep)
+    let (nu, nv) = match &g.surfs[s as usize] {
+        Surf::Nurbs(h) => ((2 * (h.n[0] as usize - h.deg[0] as usize) + 2).clamp(12, cap.max(12)), (2 * (h.n[1] as usize - h.deg[1] as usize) + 2).clamp(12, cap.max(12))),
+        _ => (12, 12),
+    };
     let mut seeds: [(f64, f64, f64); 4] = [(0.0, 0.0, f64::MAX); 4];
-    for i in 0..=N {
-        for j in 0..=N {
-            let u = r[0] + (r[1] - r[0]) * i as f64 / N as f64;
-            let v = r[2] + (r[3] - r[2]) * j as f64 / N as f64;
+    for i in 0..=nu {
+        for j in 0..=nv {
+            let u = r[0] + (r[1] - r[0]) * i as f64 / nu as f64;
+            let v = r[2] + (r[3] - r[2]) * j as f64 / nv as f64;
             let d = dist(surf(g, s, u, v).p, q);
             if d < seeds[3].2 {
                 // insertion into the 4 best seeds
@@ -657,7 +667,7 @@ pub fn project_surf(g: &Geo, s: u32, r: [f64; 4], q: V3) -> (f64, f64, f64) {
         }
     }
     let per = periods(g, s);
-    let (hu, hv) = ((r[1] - r[0]) / N as f64, (r[3] - r[2]) / N as f64);
+    let (hu, hv) = ((r[1] - r[0]) / nu as f64, (r[3] - r[2]) / nv as f64);
     let mut best = seeds[0];
     for sd in seeds {
         if sd.2 == f64::MAX {

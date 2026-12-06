@@ -93,6 +93,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
         let sample = |g: &crate::geom::Geo, n: usize, seed: Option<V2>| -> Vec<(f64, V2, V3)> {
             let mut out: Vec<(f64, V2, V3)> = Vec::with_capacity(n + 1);
             let mut prev: Option<V2> = None;
+            let mut prev_d = 0.0;
             for i in 0..=n {
                 let t = t0 + (t1 - t0) * i as f64 / n as f64;
                 let q = eval::curve(g, ed.c, t).p;
@@ -101,7 +102,14 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     // first sample of a non-analytic surface: global search over its domain
                     if let Surf::Nurbs(h) = &g.surfs[s as usize] {
                         let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
-                        let r = eval::project_surf(g, s, [du[0], du[1], dv[0], dv[1]], q);
+                        let mut r = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 12);
+                        // far from the curve: a long B-spline needs a denser seed grid
+                        if r.2 > 1e-3 * (1.0 + len(q)) {
+                            let r2 = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 128);
+                            if r2.2 < r.2 {
+                                r = r2;
+                            }
+                        }
                         u = r.0;
                         v = r.1;
                     } else if !matches!(g.surfs[s as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Extrusion { .. } | Surf::Revolution { .. }) {
@@ -110,6 +118,24 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                         u = r2.0;
                         v = r2.1;
                     }
+                }
+                // a seeded projection that landed off the curve (the next turn of a
+                // helical B-spline, say): search the whole domain densely instead
+                if let Surf::Nurbs(h) = &g.surfs[s as usize] {
+                    // (a curve lying off the surface within its tolerance is no reason:
+                    // only a jump of the distance from the previous sample is)
+                    let mut d = dist(eval::surf(g, s, u, v).p, q);
+                    let jump = match out.last() { Some(x) => d > 10.0 * prev_d && d > 0.25 * dist(q, x.2), None => true };
+                    if d > 1e-6 * (1.0 + len(q)) && jump {
+                        let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+                        let r = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 1024);
+                        if r.2 < d {
+                            u = r.0;
+                            v = r.1;
+                            d = r.2;
+                        }
+                    }
+                    prev_d = d;
                 }
                 if let Some(pp) = prev {
                     for (k, x) in [&mut u, &mut v].into_iter().enumerate() {

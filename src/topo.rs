@@ -909,6 +909,13 @@ impl IdMap {
         let i = self.slot(k);
         if self.keys[i] == k { Some(self.vals[i]) } else { None }
     }
+    /// Insert, or overwrite the value of k.
+    pub fn set(&mut self, k: u32, v: u32) {
+        if !self.insert(k, v) {
+            let i = self.slot(k);
+            self.vals[i] = v;
+        }
+    }
     /// Insert if absent; returns true if newly inserted.
     pub fn insert(&mut self, k: u32, v: u32) -> bool {
         if 2 * (self.n + 1) > self.keys.len() {
