@@ -633,7 +633,22 @@ impl<'a> B<'a> {
                     }
                     r
                 };
-                let (sa, sb, ba, bb) = (fa.s, fb.s, grow(fa.uvb, fa.per), grow(fb.uvb, fb.per));
+                // a NURBS is not extrapolated past its domain (the extension is not the
+                // surface, and its distance function clamps there)
+                let clampd = |st: &Store, s: u32, mut r: [f64; 4]| -> [f64; 4] {
+                    if let crate::geom::Surf::Nurbs(h) = &st.g.surfs[s as usize] {
+                        for d in 0..2 {
+                            if h.closed & (1 << d) == 0 {
+                                let dm = st.g.domain(h, d);
+                                r[2 * d] = r[2 * d].max(dm[0]);
+                                r[2 * d + 1] = r[2 * d + 1].min(dm[1]);
+                            }
+                        }
+                    }
+                    r
+                };
+                let (ba, bb) = (clampd(self.st, fa.s, grow(fa.uvb, fa.per)), clampd(self.st, fb.s, grow(fb.uvb, fb.per)));
+                let (sa, sb) = (fa.s, fb.s);
                 let res = isect::surf_surf(&mut self.st.g, sa, ba, sb, bb, &bx, tol)?;
                 let Ss::Curves(brs) = res else { continue };
                 // branches crossing each other (e.g. the two ellipses of equal cylinders)
@@ -1354,7 +1369,7 @@ impl<'a> B<'a> {
         let mut voids: Vec<S> = Vec::new();
         for (_, fs) in comps {
             let sh = self.st.shell(&fs)?;
-            let v = mass::volume(self.st, sh)?;
+            let v = mass::volume_sign(self.st, sh)?;
             if v >= 0.0 {
                 outers.push((sh, v));
             } else {

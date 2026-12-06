@@ -10,17 +10,21 @@ mkdir -p reports
   RUSTC_BOOTSTRAP=1 cargo test -q --release -- --nocapture --test-threads=1 2>&1
   echo "exit: $?"
   echo
-  echo "== independent validation of exported STEP files by OCCT (M3 round trips, M4 Boolean results, M5 fillets/chamfers/transforms, M6 lofts/sweeps/offsets/shells/drafts)"
+  echo "== independent validation of exported STEP files by OCCT (M3 round trips, M4 Boolean results, M5 fillets/chamfers/transforms, M6 lofts/sweeps/offsets/shells/drafts, M8 assemblies)"
   python3 tools/occt_check_export.py target/step_out 2>/dev/null | tail -3
   python3 tools/occt_check_export.py target/step_out_m4 2>/dev/null
   python3 tools/occt_check_export.py target/step_out_m5 2>/dev/null
   python3 tools/occt_check_export.py target/step_out_m6 2>/dev/null
+  python3 tools/occt_check_export.py target/step_out_m8 2>/dev/null
   echo
   echo "== M6 operations rebuilt in OCCT from the same inputs (tools/occt_m6.py)"
   python3 tools/occt_m6.py 2>/dev/null
   echo
   echo "== M7: distances, rays and STL files checked by OCCT (tools/occt_m7.py)"
   python3 tools/occt_m7.py 2>/dev/null
+  echo
+  echo "== M8: glTF / OBJ files, STEP names, colours and assemblies, variable fillets checked by OCCT (tools/occt_m8.py)"
+  python3 tools/occt_m8.py 2>/dev/null
   echo
   echo "== release build + JS end-to-end tests on the shipped package"
   ./tools/build.sh && for t in tests/js/*.test.mjs; do echo "-- $t"; node "$t"; echo "exit: $?"; done

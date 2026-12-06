@@ -11,14 +11,14 @@
   "geom": 95000,
   "build": 60000,
   "isect": 100000,
-  "bool": 100000,
+  "bool": 95000,
   "blend": 70000,
   "offset": 75000,
   "heal": 45000,
   "mesh": 35000,
   "query": 45000,
   "step": 115000,
-  "io": 20000,
+  "io": 25000,
   "reserve": 4000
  },
  "module_map": {
@@ -101,6 +101,8 @@
   "nk_pattern": "build",
   "nk_query": "query",
   "nk_io": "io",
-  "nk_redo": "topo"
+  "nk_redo": "topo",
+  "nk_attr": "topo",
+  "nk_fillet_var": "blend"
  }
 }

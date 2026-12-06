@@ -74,7 +74,15 @@ pub fn fval(g: &Geo, s: u32, p: V3, hint: &mut Option<V2>) -> (f64, V3) {
     *hint = Some([u, v]);
     let e = eval::surf(g, s, u, v);
     let n = unit(eval::normal(&e), 1e-300).unwrap_or([0.0, 0.0, 1.0]);
-    (dot(sub(p, e.p), n), n)
+    let w = sub(p, e.p);
+    let d = dot(w, n);
+    // a foot clamped to the domain boundary leaves a tangential residual: the point is
+    // beyond the (bounded) surface, at its full distance, not on its tangent plane
+    let tg = len(madd(w, n, -d));
+    if tg > 1e-6 * abs(d) + 1e-12 * (1.0 + len(p)) {
+        return (if d < 0.0 { -len(w) } else { len(w) }, n);
+    }
+    (d, n)
 }
 
 // ------------------------------------------------------------------ 1D roots
@@ -157,7 +165,8 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
                     break;
                 }
                 let step = d1 / d2;
-                if !(abs(step) < 2.0 * dl.max(abs(b - a))) {
+                // only while it helps (one side may be a kink, e.g. a bounded surface's edge)
+                if !(abs(step) < 2.0 * dl.max(abs(b - a))) || abs(h(m - step)) > abs(h0).max(1e-6 * tol) {
                     break;
                 }
                 m -= step;
@@ -220,6 +229,11 @@ pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option
     let rs = roots(&mut h, t0, t1, n, tol);
     let mut out: Vec<Hit> = Vec::new();
     for (t, tangent) in rs {
+        // a sign change of a bounded surface's distance away from the surface itself
+        // (beyond its domain, across the extension of its tangent plane) is no hit
+        if abs(h(t)) > 10.0 * tol {
+            continue;
+        }
         let d = eval::curve(g, c, t);
         let tg = tangent || grazing(g, s, d.p, d.d1);
         // two grazing crossings closer than the tolerance band are one tangential contact
@@ -799,7 +813,10 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
                         }
                     }
                     let m = 0.5 * (a + c);
-                    seeds.push([bp[0] + hu * (i as f64 + di as f64 * m), bp[2] + hv * (j as f64 + dj as f64 * m)]);
+                    let x = [bp[0] + hu * (i as f64 + di as f64 * m), bp[2] + hv * (j as f64 + dj as f64 * m)];
+                    if abs(gv(x[0], x[1], &mut hint).0) <= 1e3 * tol {
+                        seeds.push(x);
+                    }
                 }
             }
         }
@@ -889,6 +906,29 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
                         if inbox(m) { a = m } else { c = m }
                     }
                     y = a;
+                    // onto the box side that was crossed, exactly on the curve there
+                    let side = if c[0] < bp[0] && per[0] == 0.0 { Some((0, bp[0])) } else if c[0] > bp[1] && per[0] == 0.0 { Some((0, bp[1])) } else if c[1] < bp[2] && per[1] == 0.0 { Some((1, bp[2])) } else if c[1] > bp[3] && per[1] == 0.0 { Some((1, bp[3])) } else { None };
+                    if let Some((k, fix)) = side {
+                        let mut z = y;
+                        z[k] = fix;
+                        let mut good = false;
+                        for _ in 0..30 {
+                            let (f, g2, _) = gv(z[0], z[1], &mut hint);
+                            let dd = g2[1 - k];
+                            if abs(dd) < 1e-300 {
+                                break;
+                            }
+                            let step = f / dd;
+                            z[1 - k] -= step;
+                            if abs(step) <= 1e-15 * (1.0 + abs(z[1 - k])) {
+                                good = true;
+                                break;
+                            }
+                        }
+                        if good && inbox(z) && near(z, y) < 0.5 {
+                            y = z;
+                        }
+                    }
                     pts.push(y);
                     break;
                 }

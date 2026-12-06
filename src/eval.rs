@@ -629,6 +629,16 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
 /// Grid seeds, then damped Newton from the best few (robust at poles and seams).
 pub fn project_surf(g: &Geo, s: u32, r: [f64; 4], q: V3) -> (f64, f64, f64) {
     const N: usize = 12;
+    // a NURBS is sampled over its own domain at most (extrapolation is meaningless)
+    let r = match &g.surfs[s as usize] {
+        Surf::Nurbs(h) => {
+            let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+            let c = |a: f64, b: [f64; 2]| a.clamp(b[0], b[1]);
+            let r2 = [c(r[0], du), c(r[1], du), c(r[2], dv), c(r[3], dv)];
+            if r2[1] > r2[0] && r2[3] > r2[2] { r2 } else { [du[0], du[1], dv[0], dv[1]] }
+        }
+        _ => r,
+    };
     let mut seeds: [(f64, f64, f64); 4] = [(0.0, 0.0, f64::MAX); 4];
     for i in 0..=N {
         for j in 0..=N {

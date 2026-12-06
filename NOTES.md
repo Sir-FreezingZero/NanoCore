@@ -1,5 +1,49 @@
 # Nano Kernel: Notes
 
+## Status after milestone 8 (2026-12-06): final report
+
+**Milestone 8 complete**: names and colours as kernel attributes; STEP names, colours and assembly trees on import and export (XCAF level, checked both ways with OCCT); glTF 2.0 binary and OBJ/MTL export with per-face colours; variable-radius fillets (linear law and OCCT's law) with an exact blend surface; intersection-engine fixes for bounded NURBS found on the way; the demo gained coloured assemblies, an assembly tree, variable fillets, glTF/STEP downloads and opening a STEP file, checked by screenshots.
+
+### Against the targets
+| Target | Result |
+|---|---|
+| >= 95% of the capability checklist, verified by tests | **91 / 91 rows Done (100%)**, 0 Partial (CAPABILITIES.md; evidence per row) |
+| Package < 1,000,000 bytes (aim <= 900,000) | **536,745 B** (nano.wasm 523,988 + nano.js 12,757); headroom 463,255 to the limit, 363,255 to the aim; gzip 230,652 (reports/size-m8.txt) |
+| >= 30 real-world models matching OCCT | **37 / 39** files import with OCCT's solid/face counts and volume/area (35 within 1e-6, 2 within the file's tolerance band), all valid; plus 4 assembly files whose XCAF trees (names, solid and face colours) OCCT reads identically from our re-exports |
+| Evidence as raw test output | reports/test-m8.txt (native tests, OCCT checks M3-M8, JS tests on the shipped package, benchmarks), reports/size-m8.txt |
+
+| Measure | Value |
+|---|---|
+| vs OCCT (M8, tools/occt_m8.py) | RWGltf_CafReader reads our GLB: 5620 triangles (= kernel), the 4 colours exactly; OBJ checked by an independent parser (this OCP build has no OBJ reader); XCAF trees of as1 (28 nodes), two_color_cube, red_cube_blue_cylinder, box_sides identical after our re-export; a 'Stand' assembly built in code read back with all names and colours; 3 variable fillets vs BRepFilletAPI_MakeFillet.Add(r1, r2, E) on the same edge: volume within 3.2e-9, area within 1.9e-9, same 7 faces (OCCT's own blend is an approximation: it differs from the exact section integral by 1.6e-9) |
+| Analytic | variable fillets: removed volume = (1 - pi/4) * integral of r(s)^2 (circle sections), 5 single cases 2.1e-10 .. 1.5e-9 and two fillets on one box 1.5e-9 (the section curves where the end faces cut the blend are fitted to 1e-9) |
+| Memory / time | 100-feature model peak heap 1.78 MB (< 16 MB), 852 ms host; 10-feature rebuild 7.5 ms host median; benchmark thresholds all met; variable fillet 25-60 ms host, two on one box ~400 ms in the browser (mass properties of the fitted trims dominate) |
+| Tests | native 22 suites pass (new: m8_io, m8_step x2, m8_fillet x2); JS M1-M8 pass on the shipped package; OCCT checks M3 48/48, M4 11/11, M5 6/6, M6 17/17, M7, M8 5/5 + XCAF 4/4 + fillets 3/3 |
+
+### Milestone 8 decisions and findings
+- **Attributes** (name, RGBA colour) live in the store as an append-only table keyed by shape, part of every mark, so undo/redo, transforms (copied through the image map), native files (format v2, an attribute section) and STEP all carry them. A face's own colour overrides its solid's.
+- **STEP XCAF**: names from PRODUCT via PRODUCT_DEFINITION(_FORMATION); colours by walking STYLED_ITEM / OVER_RIDING_STYLED_ITEM down to COLOUR_RGB or a pre-defined colour (curve styles skipped); assemblies as nested named compounds. Export writes one product per assembly node (NAUO, CDSR, placed SHAPE_REPRESENTATION_RELATIONSHIP) and, in AP214, the presentation chain down to MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION. Compounds were numbered post-order in native files (a nested compound read failed before).
+- **glTF / OBJ** reuse the tessellator: one primitive / group per colour, colours converted sRGB -> linear for glTF's baseColorFactor (OCCT reads them back exactly), JSON numbers written finite-safe.
+- **Variable fillet = exact rational Bezier patch**: OCCT's evolving fillet puts a circle of radius r(s) in every plane normal to the spine. With r of degree <= 3 the surface E(s) + r(s) U(theta) is a quadratic x cubic rational Bezier patch (U the unit arc about the ball-centre offset), so the blend is exact. OCCT's `Add(r1, r2, E)` is not linear: measured from its results the law is r0 + (r1 - r0)(3t + 12t^2 - 8t^3)/7 (cubic, end slopes 3/7 of the linear one; fitted residual 8e-8); `law: 'occt'` reproduces it, 'linear' is the default. The tool (patch, two planar strips, two end caps sharing edges) is removed by one Boolean cut.
+- **Intersection engine fixes for bounded NURBS** (found by the fillet; full suites re-run, no regression):
+  - point projection sampled a NURBS over +-1e9 when asked for an unbounded search (extrapolation): now clamped to the domain;
+  - the signed distance of a point whose foot clamps to the patch boundary was the normal component only, so every point on the tangent-plane extension counted as ON: it is now the full distance there;
+  - sign changes of that distance away from the surface (across the extension) are rejected as hits, and trace seeds must lie on both surfaces;
+  - Boolean face/face boxes no longer extend NURBS faces past their domain, and a traced branch that leaves the box ends exactly on the box side (Newton along the side) instead of at a bisected uv midpoint;
+  - the Newton polish of tangential roots only keeps steps that do not increase |h| (a one-sided kink had moved a contact by 2.5e-4 and split the touched edge);
+  - shells are oriented in the Boolean with the coarse volume sign (was full mass properties: 2x faster on NURBS-heavy results).
+- **Demo**: per-face colours from the attributes (a face's own, else the nearest coloured ancestor's), an assembly tree with colour swatches, glTF / STEP / native downloads, opening a local STEP file. Screenshots (as1, stand, varfillet) checked: a first version mapped triangle ranges as index ranges and scrambled the colours; the variable-fillet scene showed 13/19/8 in wasm vs 12/18/8 native, which led to the tangential-root fix above.
+
+### Robustness pass on the two large files (diagnosis; still open)
+- **KR600** (60/61 solids, 4121/4123 faces): (1) MANIFOLD_SOLID_BREP #21654 is one connected, manifold 351-face shell that OCCT's healing turns into two solids (341 + 12 faces): ours keeps one, whose volume is OCCT's two combined with the small one inverted; (2) 3 sphere faces bounded by a great circle through both poles plus a small circle: the pole closure takes the wrong half-period, the outer loop comes out clockwise and two solids lose half their volume; (3) 3 B-spline faces with inverted inner loops; (4) the validity checker flags uv self-intersections on 4 solids OCCT accepts.
+- **RC_Buggy** (OCCT also reports it invalid): 120 sphere faces whose uv loops collapse to zero area (two-arc great-circle boundaries) and 3 torus faces; same family as (2).
+- Next step for both: choose pole/seam closures by the material side in 3D, and split or heal shells by orientation consistency the way ShapeFix_Shell does.
+
+### Known issues (open)
+- KR600 and RC_Buggy as above; one face of pythonocc__11752 after export (from M3).
+- Variable fillets: one straight convex edge between two planar faces per call (curved edges or faces: Unsupported); the end faces must lie within the tool's overshoot (a quarter of the edge length).
+- Distance queries are box-pruned element pairs (Limit beyond 4M pairs); topology-preserving offsets/drafts; loft edge counts; fillet/chamfer scope and sewing T-junctions as before.
+- runtime 95% and io 79% of their budgets (io raised to 25 KB from bool).
+
 ## Status after milestone 7 (2026-12-06)
 
 **Milestone 7 complete**: minimum distance between shapes, closest point, ray casting, adjacency and lineage queries, the native file format, redo, and STL export (binary and ASCII); exposed in the wasm API and JS; the demo gained distance and ray scenes, click-to-pick by ray casting, and STL / native downloads, checked by screenshots.

@@ -987,7 +987,12 @@ pub extern "C" fn nk_io(kind: u32, root: u32, a: f64, b: f64) -> u32 {
         let data = unsafe { core::mem::take(&mut BLOB) };
         return ret(guard().and_then(|_| crate::serial::read(st, &data)));
     }
-    let r = guard().and_then(|_| if kind == 0 { crate::serial::write(st, S(root)) } else { crate::io::stl(st, S(root), a, b, kind == 3) });
+    let r = guard().and_then(|_| match kind {
+        0 => crate::serial::write(st, S(root)),
+        4 => crate::io::glb(st, S(root), a, b),
+        5 | 6 => crate::io::obj(st, S(root), a, b, kind == 6),
+        _ => crate::io::stl(st, S(root), a, b, kind == 3),
+    });
     match r {
         Ok(v) => unsafe {
             BLOB = v;
@@ -995,4 +1000,47 @@ pub extern "C" fn nk_io(kind: u32, root: u32, a: f64, b: f64) -> u32 {
         },
         Err(e) => ret(Err(e)),
     }
+}
+
+// ------------------------------------------------------------------ milestone 8
+
+/// Attributes: op 0 sets the name of s from the blob, 1 puts its name in the blob
+/// (returns its length, NONE if unnamed), 2 sets its colour from the buffer (r g b a in
+/// 0..1), 3 puts its colour in the buffer (returns 0, NONE if none).
+#[no_mangle]
+#[allow(static_mut_refs)]
+pub extern "C" fn nk_attr(op: u32, s: u32) -> u32 {
+    let st = k();
+    match op {
+        0 => {
+            let data = unsafe { core::mem::take(&mut BLOB) };
+            status(guard().and_then(|_| st.set_name(S(s), &data)))
+        }
+        1 => match st.name(S(s)) {
+            Some(n) => unsafe {
+                BLOB = n.to_vec();
+                BLOB.len() as u32
+            },
+            None => NONE,
+        },
+        2 => {
+            let c = buf_f64(4);
+            status(guard().and_then(|_| st.set_color(S(s), [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])))
+        }
+        _ => match st.color(S(s)) {
+            Some(c) => {
+                out_f64(&[c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+                0
+            }
+            None => NONE,
+        },
+    }
+}
+
+/// Variable-radius fillet of one straight edge between planar faces: radius r0 at the
+/// edge's start, r1 at its end; law 0 linear, 1 OCCT's evolution for Add(r1, r2, E).
+#[no_mangle]
+pub extern "C" fn nk_fillet_var(solid: u32, e: u32, r0: f64, r1: f64, law: u32) -> u32 {
+    use crate::blend::{fillet_var, Law};
+    ret(guard().and_then(|_| fillet_var(k(), S(solid), S(e), r0, r1, if law == 1 { Law::Occt } else { Law::Linear })))
 }

@@ -16,6 +16,8 @@
   label { display: block; font-size: 12px; color: var(--mut); margin: 12px 0 4px; }
   select, input[type=range] { width: 100%; }
   select { padding: 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; border: 1px solid var(--line); }
+  #tree td:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
   table { width: 100%; border-collapse: collapse; margin-top: 16px; font-variant-numeric: tabular-nums; font-size: 12px; }
   td { padding: 3px 0; border-bottom: 1px solid var(--line); }
   td:last-child { text-align: right; }
@@ -70,18 +72,28 @@
       <option value="drafted">Drafted block with a drafted hole</option>
       <option value="boltcircle">Flange: circular pattern of holes</option>
     </optgroup>
+    <optgroup label="Assemblies, colours, variable fillets">
+      <option value="as1">FreeCAD as1 assembly (STEP names, colours)</option>
+      <option value="stand">Named, coloured assembly built in code</option>
+      <option value="varfillet">Variable-radius fillets (linear, OCCT law)</option>
+      <option value="file" disabled>Opened STEP file</option>
+    </optgroup>
   </select>
   <label for="defl">Deflection <span id="dv"></span></label>
   <input id="defl" type="range" min="-3" max="0" step="0.25" value="-1.5">
-  <div class="btns"><button id="stl">Download STL</button><button id="nkb">Save native file</button></div>
+  <div class="btns"><button id="stl">STL</button><button id="glb">glTF</button><button id="stp">STEP</button><button id="nkb">Native</button></div>
+  <div class="btns"><button id="open">Open STEP file…</button><input id="fin" type="file" accept=".step,.stp,.STEP,.STP" hidden></div>
   <table id="info"></table>
   <table id="pick"></table>
+  <table id="tree"></table>
 </aside>
 <canvas id="c"></canvas>
 <script type="module">
 import { init } from '../dist/nano.js';
 const k = await init(fetch('../dist/nano.wasm'));
 const $ = id => document.getElementById(id);
+let fileBytes = null, fileName = 'model';
+const AS1 = await fetch('../tests/models/external/freecad__as1-ac-214.stp').then((r) => r.arrayBuffer()).catch(() => null);
 
 function build(name) {
   switch (name) {
@@ -207,6 +219,30 @@ function build(name) {
       const walls = k.explore(b, 'face').filter((f) => { const bb = k.boundingBox(f); return bb.max[2] - bb.min[2] > 19.9; });
       return k.draft(b, walls, 8 * Math.PI / 180);
     }
+    case 'as1': return k.importStep(AS1);
+    case 'file': return k.importStep(fileBytes);
+    case 'stand': {
+      const part = (s, name, col) => { k.setName(s, name); k.setColor(s, col); return s; };
+      const base = part(k.box(60, 40, 6, at([-30, -20, 0])), 'Base plate', [0.62, 0.64, 0.68]);
+      k.setColor(k.explore(base, 'face').find((f) => k.boundingBox(f).min[2] > 5.99), [0.78, 0.8, 0.84]);
+      const post = part(k.cylinder(4, 40, at([0, 0, 6])), 'Post', [0.85, 0.45, 0.12]);
+      const knob = part(k.sphere(7, at([0, 0, 50])), 'Knob', [0.12, 0.42, 0.85]);
+      const sub = k.compound([post, knob]); k.setName(sub, 'Post assembly');
+      const feet = [[-24, -14], [24, -14], [-24, 14], [24, 14]].map(([x, y], i) => part(k.cylinder(3, 2, at([x, y, -2])), `Foot ${i + 1}`, [0.15, 0.15, 0.16]));
+      const root = k.compound([base, sub, ...feet]); k.setName(root, 'Stand');
+      return root;
+    }
+    case 'varfillet': {
+      let b = k.box(60, 30, 24);
+      const edgeAt = (s, y, z) => k.explore(s, 'edge').find((e) => { const bb = k.boundingBox(e); return bb.max[0] - bb.min[0] > 59 && Math.abs(bb.min[1] - y) < 1e-6 && Math.abs(bb.min[2] - z) < 1e-6; });
+      b = k.filletVariable(b, edgeAt(b, 0, 24), 2, 10);
+      b = k.filletVariable(b, edgeAt(b, 30, 24), 10, 2, { law: 'occt' });
+      k.setColor(b, [0.55, 0.68, 0.9]);
+      // the two blend faces are the only ones not lying in an axis plane
+      for (const f of k.explore(b, 'face')) { const bb = k.boundingBox(f); if ([0, 1, 2].every((i) => bb.max[i] - bb.min[i] > 1e-6)) k.setColor(f, [0.92, 0.62, 0.22]); }
+      extra.push(['Fillet 1 (linear)', 'r 2 → 10'], ['Fillet 2 (OCCT law)', 'r 10 → 2']);
+      return b;
+    }
     case 'boltcircle': {
       const hub = k.fuse(k.cylinder(25, 6), k.cylinder(12, 16));
       const holes = k.circularPattern(k.cylinder(3, 30, at([19, 0, -5])), [0, 0, 0], [0, 0, 1], Math.PI / 4, 8);
@@ -228,12 +264,12 @@ const cv = $('c'), gl = cv.getContext('webgl2', { antialias: true });
 const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; };
 const prog = (vs, fs) => { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; };
 const P = prog(`#version 300 es
-in vec3 p; in vec3 n; uniform mat4 m; out vec3 vn;
-void main(){ vn = mat3(m) * n; gl_Position = m * vec4(p, 1.0) * vec4(1,1,-0.02,1) + vec4(0,0,0,0); }`,
+in vec3 p; in vec3 n; in vec3 c; uniform mat4 m; out vec3 vn; out vec3 vc;
+void main(){ vn = mat3(m) * n; vc = c; gl_Position = m * vec4(p, 1.0) * vec4(1,1,-0.02,1) + vec4(0,0,0,0); }`,
 `#version 300 es
-precision mediump float; in vec3 vn; uniform vec3 col; out vec4 o;
+precision mediump float; in vec3 vn; in vec3 vc; out vec4 o;
 void main(){ vec3 N = normalize(vn); float d = max(dot(N, normalize(vec3(0.4,0.5,1.0))), 0.0); float b = abs(N.z);
-o = vec4(col * (0.25 + 0.6 * d) + 0.15 * pow(b, 24.0), 1.0); }`);
+o = vec4(vc * (0.25 + 0.6 * d) + 0.15 * pow(b, 24.0), 1.0); }`);
 const L = prog(`#version 300 es
 in vec3 p; uniform mat4 m; void main(){ gl_Position = m * vec4(p, 1.0) * vec4(1,1,-0.02,1) + vec4(0,0,-0.0005,0); }`,
 `#version 300 es
@@ -247,7 +283,7 @@ function upload(mesh) {
   // edges as line segments
   const seg = [];
   for (const e of mesh.edges) for (let i = 0; i < e.count - 1; i++) { const a = 3 * (e.start + i); seg.push(...mesh.edgePoints.slice(a, a + 6)); }
-  geo = { p: buf(mesh.positions), n: buf(mesh.normals), i: buf(mesh.indices, gl.ELEMENT_ARRAY_BUFFER), count: mesh.indices.length, l: buf(new Float32Array(seg)), lc: seg.length / 3 };
+  geo = { p: buf(mesh.positions), n: buf(mesh.normals), c: buf(mesh.colors), i: buf(mesh.indices, gl.ELEMENT_ARRAY_BUFFER), count: mesh.indices.length, l: buf(new Float32Array(seg)), lc: seg.length / 3 };
   setOverlay();
 }
 function setOverlay() {
@@ -279,12 +315,11 @@ function draw() {
   const m = mat();
   gl.useProgram(P);
   gl.uniformMatrix4fv(gl.getUniformLocation(P, 'm'), false, m);
-  gl.uniform3f(gl.getUniformLocation(P, 'col'), 0.55, 0.68, 0.9);
   const at = (pr, name, b) => { const l = gl.getAttribLocation(pr, name); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 0, 0); return l; };
-  const lp = at(P, 'p', geo.p), ln = at(P, 'n', geo.n);
+  const lp = at(P, 'p', geo.p), ln = at(P, 'n', geo.n), lc = at(P, 'c', geo.c);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, geo.i);
   gl.drawElements(gl.TRIANGLES, geo.count, gl.UNSIGNED_INT, 0);
-  gl.disableVertexAttribArray(ln);
+  gl.disableVertexAttribArray(ln); gl.disableVertexAttribArray(lc);
   gl.useProgram(L);
   gl.uniformMatrix4fv(gl.getUniformLocation(L, 'm'), false, m);
   gl.uniform3f(gl.getUniformLocation(L, 'col'), ...(dark ? [0.9, 0.9, 0.9] : [0.1, 0.1, 0.12]));
@@ -319,6 +354,26 @@ function refresh() {
     for (const [i, n] of seen) if (n > 1) seams.add(i);
   }
   mesh.edges = mesh.edges.filter((e) => !seams.has(e.edge & 0x0fffffff));
+  // colours from the attributes: a face's own, else the nearest coloured ancestor's
+  const fcol = new Map(), tree = [];
+  const DEF = [0.55, 0.68, 0.9];
+  const walk = (x, inh, depth) => {
+    const c = k.color(x), col = c ? c.slice(0, 3) : inh, nm = k.name(x), kind = k.kind(x);
+    if (nm !== null || (kind === 'compound' && depth === 0)) tree.push([depth, nm ?? '(unnamed)', c ? col : null, kind]);
+    if (kind === 'face') { fcol.set(x & 0x0fffffff, col); return; }
+    if (kind === 'vertex' || kind === 'edge') return;
+    for (const y of k.children(x)) walk(y, col, depth + (nm !== null ? 1 : 0));
+  };
+  walk(s, DEF, 0);
+  const cols = new Float32Array(mesh.positions.length);
+  for (const fr of mesh.faces) {
+    const col = fcol.get(fr.face & 0x0fffffff) || DEF;
+    for (let i = 3 * fr.start; i < 3 * (fr.start + fr.count); i++) cols.set(col, 3 * mesh.indices[i]);
+  }
+  mesh.colors = cols;
+  const sw = (c) => c ? `<span class=sw style="background:rgb(${c.map((v) => Math.round(255 * v)).join(',')})"></span>` : '<span class=sw style="visibility:hidden"></span>';
+  const named = tree.filter((t) => t[1] !== '(unnamed)');
+  $('tree').innerHTML = named.length ? `<tr><td colspan=2><b>Assembly tree</b> (${named.length} named nodes)</td></tr>` + named.slice(0, 40).map(([d, nm, c, kind]) => `<tr><td style="padding-left:${d * 12}px">${sw(c)}${nm.replace(/</g, '&lt;')}</td><td>${kind}</td></tr>`).join('') + (named.length > 40 ? `<tr><td colspan=2>… ${named.length - 40} more</td></tr>` : '') : '';
   const view = VIEWS[$('shape').value] || [-1.0, 0.6];
   if (lastShape !== $('shape').value) { [rx, rz] = view; zoom = 1; lastShape = $('shape').value; }
   upload(mesh); draw();
@@ -370,6 +425,15 @@ cv.onpointerup = (e) => {
 const download = (data, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data])); a.download = name; a.click(); };
 $('stl').onclick = () => download(k.exportStl(current, { deflection: Math.pow(10, +$('defl').value) }), $('shape').value + '.stl');
 $('nkb').onclick = () => download(k.save(current), $('shape').value + '.nkb');
+$('glb').onclick = () => download(k.exportGltf(current, { deflection: Math.pow(10, +$('defl').value) }), $('shape').value + '.glb');
+$('stp').onclick = () => download(k.exportStep(current), $('shape').value + '.step');
+$('open').onclick = () => $('fin').click();
+$('fin').onchange = async () => {
+  const f = $('fin').files[0]; if (!f) return;
+  fileBytes = await f.arrayBuffer(); fileName = f.name;
+  const o = $('shape').querySelector('option[value=file]'); o.disabled = false; o.textContent = `Opened: ${f.name}`;
+  $('shape').value = 'file'; refresh();
+};
 cv.onwheel = e => { zoom *= Math.exp(e.deltaY * 0.001); draw(); e.preventDefault(); };
 addEventListener('resize', draw);
 refresh();

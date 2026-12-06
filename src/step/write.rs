@@ -33,6 +33,8 @@ struct W<'a> {
     faces: IdMap,
     /// 2D parameter-space context (created on first pcurve)
     ctx2: u32,
+    /// (representation, its origin placement) of written assembly nodes
+    origins: Vec<(u32, u32)>,
 }
 
 /// A small builder for one entity's text.
@@ -54,6 +56,27 @@ impl E {
         self.sep();
         self.0.push(b'\'');
         self.0.extend_from_slice(t.as_bytes());
+        self.0.push(b'\'');
+        self
+    }
+    /// Quoted text from bytes: ' doubled, non-printable / non-ASCII bytes as \X\hh.
+    fn t(mut self, t: &[u8]) -> E {
+        self.sep();
+        self.0.push(b'\'');
+        for &c in t {
+            if c == b'\'' {
+                self.0.extend_from_slice(b"''");
+            } else if c == b'\\' {
+                self.0.extend_from_slice(b"\\\\");
+            } else if (32..127).contains(&c) {
+                self.0.push(c);
+            } else {
+                const H: &[u8; 16] = b"0123456789ABCDEF";
+                self.0.extend_from_slice(b"\\X\\");
+                self.0.push(H[(c >> 4) as usize]);
+                self.0.push(H[(c & 15) as usize]);
+            }
+        }
         self.0.push(b'\'');
         self
     }
@@ -496,60 +519,91 @@ impl<'a> W<'a> {
     }
 }
 
-/// Serialise `root` (solid, shell, face or compound of those) as a STEP file.
-pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
-    st.chk(root, None)?;
-    let mut w = W { st, out: Vec::new(), n: 0, curves: IdMap::new(64), surfs: IdMap::new(64), verts: IdMap::new(64), edges: IdMap::new(64), faces: IdMap::new(64), ctx2: 0 };
-    // surfaces first, so every edge's pcurves can refer to them
-    for f in st.explore(root, Kind::Face) {
-        w.surf(st.f[f.i()].s)?;
-    }
-    let (sch, apd, app, pdc_kind) = match schema {
-        Schema::Ap214 => ("AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }", "automotive_design", "core data for automotive mechanical design processes", "design"),
-        Schema::Ap203 => ("CONFIG_CONTROL_DESIGN", "config_control_design", "configuration controlled 3d designs of mechanical parts and assemblies", "detailed design"),
-    };
-    let mut head = Vec::new();
-    head.extend_from_slice(b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Nano Kernel model'),'2;1');\nFILE_NAME('model','1970-01-01T00:00:00',(''),(''),'Nano Kernel 0.1','Nano Kernel','');\nFILE_SCHEMA(('");
-    head.extend_from_slice(sch.as_bytes());
-    head.extend_from_slice(b"'));\nENDSEC;\nDATA;\n");
-    // product structure
-    let ac = w.emit(E::new("APPLICATION_CONTEXT").s(app).done());
-    let year = if schema == Schema::Ap214 { 2000 } else { 1994 };
-    w.emit(E::new("APPLICATION_PROTOCOL_DEFINITION").s("international standard").s(apd).i(year).r(ac).done());
-    let pc = if schema == Schema::Ap203 { w.emit(E::new("MECHANICAL_CONTEXT").s("").r(ac).s("mechanical").done()) } else { w.emit(E::new("PRODUCT_CONTEXT").s("").r(ac).s("mechanical").done()) };
-    let prod = w.emit(E::new("PRODUCT").s("Part").s("Part").s("").refs(&[pc]).done());
-    if schema == Schema::Ap203 {
+/// Shared contexts of the product structure.
+struct Cx {
+    pc: u32,
+    pdcx: u32,
+    ctx: u32,
+    ap203: bool,
+}
+
+/// PRODUCT .. PRODUCT_DEFINITION_SHAPE for one product: (definition, definition shape).
+fn product(w: &mut W, cx: &Cx, name: &[u8]) -> (u32, u32) {
+    let prod = w.emit(E::new("PRODUCT").t(name).t(name).s("").refs(&[cx.pc]).done());
+    if cx.ap203 {
         w.emit(E::new("PRODUCT_RELATED_PRODUCT_CATEGORY").s("part").raw("$").refs(&[prod]).done());
     }
     let pdf = w.emit(E::new("PRODUCT_DEFINITION_FORMATION").s("").s("").r(prod).done());
-    let pdcx = if schema == Schema::Ap203 { w.emit(E::new("DESIGN_CONTEXT").s("").r(ac).s(pdc_kind).done()) } else { w.emit(E::new("PRODUCT_DEFINITION_CONTEXT").s("part definition").r(ac).s(pdc_kind).done()) };
-    let pd = w.emit(E::new("PRODUCT_DEFINITION").s("design").s("").r(pdf).r(pdcx).done());
+    let pd = w.emit(E::new("PRODUCT_DEFINITION").s("design").s("").r(pdf).r(cx.pdcx).done());
     let pds = w.emit(E::new("PRODUCT_DEFINITION_SHAPE").s("").s("").r(pd).done());
-    // units and uncertainty
-    let mm = w.emit(b"(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".to_vec());
-    let rad = w.emit(b"(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".to_vec());
-    let sr = w.emit(b"(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".to_vec());
-    let mut u = E::new("UNCERTAINTY_MEASURE_WITH_UNIT").raw("LENGTH_MEASURE(").0;
-    fmt_num(st.tol.lin, &mut u);
-    u.push(b')');
-    let unc = w.emit(E(u).r(mm).s("distance_accuracy_value").s("confusion accuracy").done());
-    let mut ctx = Vec::new();
-    ctx.extend_from_slice(b"(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT(");
-    ctx.extend_from_slice(&ref_list(&[unc]));
-    ctx.extend_from_slice(b")GLOBAL_UNIT_ASSIGNED_CONTEXT(");
-    ctx.extend_from_slice(&ref_list(&[mm, rad, sr]));
-    ctx.extend_from_slice(b")REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))");
-    let ctx = w.emit(ctx);
-    // geometry items
+    (pd, pds)
+}
+
+/// One node of an assembly tree: (product definition, representation, origin placement).
+/// Shapes used more than once are written once and instanced.
+fn node(w: &mut W, cx: &Cx, s: S, done: &mut Vec<(u32, u32, u32)>, solids: &mut Vec<(u32, u32)>) -> R<(u32, u32, u32)> {
+    let key = s.fwd().0;
+    if let Some(&(_, pd, rep)) = done.iter().find(|x| x.0 == key) {
+        let o = rep_origin(w, rep);
+        return Ok((pd, rep, o));
+    }
+    let st = w.st;
     let origin = w.ax3(&Frame::WORLD);
-    let mut items = alloc::vec![origin];
+    let r = if s.kind() == Kind::Compound {
+        let (pd, pds) = product(w, cx, st.name(s).unwrap_or(b"Assembly"));
+        let rep = w.emit(E::new("SHAPE_REPRESENTATION").s("").refs(&[origin]).r(cx.ctx).done());
+        w.emit(E::new("SHAPE_DEFINITION_REPRESENTATION").r(pds).r(rep).done());
+        for (i, k) in st.kids(s).to_vec().into_iter().enumerate() {
+            let (cpd, crep, corigin) = node(w, cx, k, done, solids)?;
+            let mut id = alloc::vec::Vec::from(&b"NAUO"[..]);
+            fmt_uint(w.n as u64 + 1, &mut id);
+            let nm = st.name(k).map(|n| n.to_vec()).unwrap_or_else(|| { let mut v = b"Component ".to_vec(); fmt_uint(i as u64 + 1, &mut v); v });
+            let nauo = w.emit(E::new("NEXT_ASSEMBLY_USAGE_OCCURRENCE").t(&id).t(&nm).s("").r(pd).r(cpd).raw("$").done());
+            let npds = w.emit(E::new("PRODUCT_DEFINITION_SHAPE").s("Placement").s("Placement of an item").r(nauo).done());
+            let idt = w.emit(E::new("ITEM_DEFINED_TRANSFORMATION").s("").s("").r(corigin).r(origin).done());
+            let mut rr = alloc::vec::Vec::new();
+            rr.extend_from_slice(b"(REPRESENTATION_RELATIONSHIP('',''");
+            for x in [crep, rep] {
+                rr.extend_from_slice(b",#");
+                fmt_uint(x as u64, &mut rr);
+            }
+            rr.extend_from_slice(b")REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#");
+            fmt_uint(idt as u64, &mut rr);
+            rr.extend_from_slice(b")SHAPE_REPRESENTATION_RELATIONSHIP())");
+            let rel = w.emit(rr);
+            w.emit(E::new("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION").r(rel).r(npds).done());
+        }
+        (pd, rep)
+    } else {
+        let (pd, pds) = product(w, cx, st.name(s).unwrap_or(b"Part"));
+        let mut items = alloc::vec![origin];
+        items.extend(part_items(w, s, solids)?);
+        let rep = w.emit(E::new("ADVANCED_BREP_SHAPE_REPRESENTATION").s("").refs(&items).r(cx.ctx).done());
+        w.emit(E::new("SHAPE_DEFINITION_REPRESENTATION").r(pds).r(rep).done());
+        (pd, rep)
+    };
+    done.push((key, r.0, r.1));
+    w.origins.push((r.1, origin));
+    Ok((r.0, r.1, origin))
+}
+
+fn rep_origin(w: &W, rep: u32) -> u32 {
+    w.origins.iter().find(|x| x.0 == rep).map(|x| x.1).unwrap_or(0)
+}
+
+/// B-rep items for the solids, shells and loose faces of `root`; records (solid index,
+/// item id) for styling.
+fn part_items(w: &mut W, root: S, solids: &mut Vec<(u32, u32)>) -> R<Vec<u32>> {
+    let st = w.st;
+    let mut items = Vec::new();
     let mut free_shells = Vec::new();
     let in_solid: Vec<u32> = st.explore(root, Kind::Solid).iter().flat_map(|so| st.kids(*so).iter().map(|x| x.idx()).collect::<Vec<_>>()).collect();
     for so in st.explore(root, Kind::Solid) {
         let shells = st.kids(so).to_vec();
         let outer = w.shell(shells[0], true, false)?;
+        let nm = st.name(so).unwrap_or(b"");
         let id = if shells.len() == 1 {
-            w.emit(E::new("MANIFOLD_SOLID_BREP").s("").r(outer).done())
+            w.emit(E::new("MANIFOLD_SOLID_BREP").t(nm).r(outer).done())
         } else {
             let mut voids = Vec::new();
             for v in &shells[1..] {
@@ -557,8 +611,9 @@ pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
                 let cs = w.shell(*v, true, true)?;
                 voids.push(w.emit(E::new("ORIENTED_CLOSED_SHELL").s("").raw("*").r(cs).b(false).done()));
             }
-            w.emit(E::new("BREP_WITH_VOIDS").s("").r(outer).refs(&voids).done())
+            w.emit(E::new("BREP_WITH_VOIDS").t(nm).r(outer).refs(&voids).done())
         };
+        solids.push((so.idx(), id));
         items.push(id);
     }
     for sh in st.explore(root, Kind::Shell) {
@@ -580,11 +635,96 @@ pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
     if !free_shells.is_empty() {
         items.push(w.emit(E::new("SHELL_BASED_SURFACE_MODEL").s("").refs(&free_shells).done()));
     }
-    if items.len() == 1 {
-        return fail(Code::InvalidArg, root.0, 0.0);
+    Ok(items)
+}
+
+/// Serialise `root` (solid, shell, face or compound of those) as a STEP file.
+pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
+    st.chk(root, None)?;
+    let mut w = W { st, out: Vec::new(), n: 0, curves: IdMap::new(64), surfs: IdMap::new(64), verts: IdMap::new(64), edges: IdMap::new(64), faces: IdMap::new(64), ctx2: 0, origins: Vec::new() };
+    // surfaces first, so every edge's pcurves can refer to them
+    for f in st.explore(root, Kind::Face) {
+        w.surf(st.f[f.i()].s)?;
     }
-    let rep = w.emit(E::new("ADVANCED_BREP_SHAPE_REPRESENTATION").s("").refs(&items).r(ctx).done());
-    w.emit(E::new("SHAPE_DEFINITION_REPRESENTATION").r(pds).r(rep).done());
+    let (sch, apd, app, pdc_kind) = match schema {
+        Schema::Ap214 => ("AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }", "automotive_design", "core data for automotive mechanical design processes", "design"),
+        Schema::Ap203 => ("CONFIG_CONTROL_DESIGN", "config_control_design", "configuration controlled 3d designs of mechanical parts and assemblies", "detailed design"),
+    };
+    let mut head = Vec::new();
+    head.extend_from_slice(b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Nano Kernel model'),'2;1');\nFILE_NAME('model','1970-01-01T00:00:00',(''),(''),'Nano Kernel 0.1','Nano Kernel','');\nFILE_SCHEMA(('");
+    head.extend_from_slice(sch.as_bytes());
+    head.extend_from_slice(b"'));\nENDSEC;\nDATA;\n");
+    // contexts, units and uncertainty
+    let ac = w.emit(E::new("APPLICATION_CONTEXT").s(app).done());
+    let year = if schema == Schema::Ap214 { 2000 } else { 1994 };
+    w.emit(E::new("APPLICATION_PROTOCOL_DEFINITION").s("international standard").s(apd).i(year).r(ac).done());
+    let pc = if schema == Schema::Ap203 { w.emit(E::new("MECHANICAL_CONTEXT").s("").r(ac).s("mechanical").done()) } else { w.emit(E::new("PRODUCT_CONTEXT").s("").r(ac).s("mechanical").done()) };
+    let pdcx = if schema == Schema::Ap203 { w.emit(E::new("DESIGN_CONTEXT").s("").r(ac).s(pdc_kind).done()) } else { w.emit(E::new("PRODUCT_DEFINITION_CONTEXT").s("part definition").r(ac).s(pdc_kind).done()) };
+    let mm = w.emit(b"(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".to_vec());
+    let rad = w.emit(b"(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".to_vec());
+    let sr = w.emit(b"(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".to_vec());
+    let mut u = E::new("UNCERTAINTY_MEASURE_WITH_UNIT").raw("LENGTH_MEASURE(").0;
+    fmt_num(st.tol.lin, &mut u);
+    u.push(b')');
+    let unc = w.emit(E(u).r(mm).s("distance_accuracy_value").s("confusion accuracy").done());
+    let mut ctx = Vec::new();
+    ctx.extend_from_slice(b"(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT(");
+    ctx.extend_from_slice(&ref_list(&[unc]));
+    ctx.extend_from_slice(b")GLOBAL_UNIT_ASSIGNED_CONTEXT(");
+    ctx.extend_from_slice(&ref_list(&[mm, rad, sr]));
+    ctx.extend_from_slice(b")REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))");
+    let ctx = w.emit(ctx);
+    let cx = Cx { pc, pdcx, ctx, ap203: schema == Schema::Ap203 };
+    let mut solids: Vec<(u32, u32)> = Vec::new();
+    // an assembly: a compound with a name, or with named or compound children; every
+    // compound is an assembly product, everything else a part product
+    let assembly = root.kind() == Kind::Compound && (st.name(root).is_some() || st.kids(root).iter().any(|k| k.kind() == Kind::Compound || st.name(*k).is_some()));
+    if assembly {
+        let mut done: Vec<(u32, u32, u32)> = Vec::new();
+        node(&mut w, &cx, root, &mut done, &mut solids)?;
+    } else {
+        let (_, pds) = product(&mut w, &cx, st.name(root).unwrap_or(b"Part"));
+        let mut items = alloc::vec![w.ax3(&Frame::WORLD)];
+        items.extend(part_items(&mut w, root, &mut solids)?);
+        if items.len() == 1 {
+            return fail(Code::InvalidArg, root.0, 0.0);
+        }
+        let rep = w.emit(E::new("ADVANCED_BREP_SHAPE_REPRESENTATION").s("").refs(&items).r(ctx).done());
+        w.emit(E::new("SHAPE_DEFINITION_REPRESENTATION").r(pds).r(rep).done());
+    }
+    // colours (AP214): one styled item per coloured solid or face
+    if schema == Schema::Ap214 {
+        let mut styled = Vec::new();
+        let mut cols: Vec<([f32; 4], u32)> = Vec::new();
+        let mut targets: Vec<(u32, [f32; 4])> = solids.iter().filter_map(|&(so, id)| st.color(S::new(Kind::Solid, so)).map(|c| (id, c))).collect();
+        for f in st.explore(root, Kind::Face) {
+            if let Some(c) = st.color(f) {
+                if let Some(id) = w.faces.get(f.0).or_else(|| w.faces.get(f.flip().0)) {
+                    targets.push((id, c));
+                }
+            }
+        }
+        for (id, c) in targets {
+            let psa = match cols.iter().find(|x| x.0 == c) {
+                Some(x) => x.1,
+                None => {
+                    let col = w.emit(E::new("COLOUR_RGB").s("").f(c[0] as f64).f(c[1] as f64).f(c[2] as f64).done());
+                    let fac = w.emit(E::new("FILL_AREA_STYLE_COLOUR").s("").r(col).done());
+                    let fas = w.emit(E::new("FILL_AREA_STYLE").s("").refs(&[fac]).done());
+                    let ssfa = w.emit(E::new("SURFACE_STYLE_FILL_AREA").r(fas).done());
+                    let sss = w.emit(E::new("SURFACE_SIDE_STYLE").s("").refs(&[ssfa]).done());
+                    let ssu = w.emit(E::new("SURFACE_STYLE_USAGE").raw(".BOTH.").r(sss).done());
+                    let psa = w.emit(E::new("PRESENTATION_STYLE_ASSIGNMENT").refs(&[ssu]).done());
+                    cols.push((c, psa));
+                    psa
+                }
+            };
+            styled.push(w.emit(E::new("STYLED_ITEM").s("color").refs(&[psa]).r(id).done()));
+        }
+        if !styled.is_empty() {
+            w.emit(E::new("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION").s("").refs(&styled).r(ctx).done());
+        }
+    }
     let mut out = head;
     out.extend_from_slice(&w.out);
     out.extend_from_slice(b"ENDSEC;\nEND-ISO-10303-21;\n");

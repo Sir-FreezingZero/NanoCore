@@ -210,6 +210,7 @@ pub fn transform(st: &mut Store, s: S, tr: &Tr) -> R<S> {
     }
     let mut maps: [IdMap; 8] = core::array::from_fn(|_| IdMap::new(64));
     let r = copy(st, s, tr, &mut maps)?;
+    copy_attrs(st, &maps);
     let mut params = alloc::vec::Vec::new();
     for row in tr.m {
         for x in row {
@@ -243,7 +244,21 @@ pub fn shape(st: &mut Store, s: S, tr: &Tr) -> R<S> {
         return fail(Code::InvalidArg, NONE, 0.0);
     }
     let mut maps: [IdMap; 8] = core::array::from_fn(|_| IdMap::new(64));
-    copy(st, s, tr, &mut maps)
+    let r = copy(st, s, tr, &mut maps)?;
+    copy_attrs(st, &maps);
+    Ok(r)
+}
+
+/// Names and colours of copied sub-shapes go to their images.
+fn copy_attrs(st: &mut Store, m: &[IdMap; 8]) {
+    let n = st.attrs.len();
+    for i in 0..n {
+        let a = st.attrs[i];
+        let s = S(a.s);
+        if let Some(j) = m[s.kind() as usize].get(s.idx()) {
+            st.attrs.push(crate::topo::Attr { s: S::new(s.kind(), j).0, ..a });
+        }
+    }
 }
 
 fn copy(st: &mut Store, s: S, tr: &Tr, m: &mut [IdMap; 8]) -> R<S> {

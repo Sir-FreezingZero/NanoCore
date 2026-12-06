@@ -142,12 +142,15 @@ pub struct Store {
     pub bytes: Vec<u8>,
     /// states undone by `undo`, newest last (cleared by the next operation)
     pub redo: Vec<Tail>,
+    /// names and colours of shapes (latest entry wins)
+    pub attrs: Vec<Attr>,
 }
 
 /// Everything an `undo` removed, so `redo` can put it back exactly.
 #[derive(Clone, Debug, Default)]
 pub struct Tail {
-    at: [u32; 16],
+    at: [u32; NM],
+    attrs: Vec<Attr>,
     v: Vec<Vertex>,
     e: Vec<Edge>,
     pc: Vec<Pc>,
@@ -176,7 +179,19 @@ impl Default for Tol {
 
 /// Snapshot of arena lengths; `rollback` returns the store to it (kernel undo).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mark([u32; 16]);
+pub struct Mark([u32; NM]);
+const NM: usize = 17;
+
+/// A user attribute of a shape: a name (bytes in `Store::bytes`) or an RGBA colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Attr {
+    /// forward shape reference
+    pub s: u32,
+    /// 0 name, 1 colour
+    pub kind: u8,
+    pub name: Rng,
+    pub rgba: [f32; 4],
+}
 
 /// Result of a topological check.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -657,9 +672,10 @@ impl Store {
             self.hist.len(),
             self.ops.len(),
             self.bytes.len(),
+            self.attrs.len(),
         ];
-        let mut m = [0u32; 16];
-        for i in 0..16 {
+        let mut m = [0u32; NM];
+        for i in 0..NM {
             m[i] = l[i] as u32;
         }
         Mark(m)
@@ -670,7 +686,7 @@ impl Store {
     /// tag is never reused.
     pub fn rollback(&mut self, m: Mark) -> R<()> {
         let now = self.mark();
-        if (0..16).any(|i| m.0[i] > now.0[i]) {
+        if (0..NM).any(|i| m.0[i] > now.0[i]) {
             return fail(Code::InvalidArg, NONE, 0.0);
         }
         let n = m.0[2];
@@ -696,13 +712,41 @@ impl Store {
         self.hist.truncate(t(13));
         self.ops.truncate(t(14));
         self.bytes.truncate(t(15));
+        self.attrs.truncate(t(16));
         Ok(())
+    }
+
+    /// Give shape s a name.
+    pub fn set_name(&mut self, s: S, name: &[u8]) -> R<()> {
+        self.chk(s, None)?;
+        let r = Rng { off: self.bytes.len() as u32, n: name.len() as u32 };
+        self.bytes.extend_from_slice(name);
+        self.attrs.push(Attr { s: s.fwd().0, kind: 0, name: r, rgba: [0.0; 4] });
+        Ok(())
+    }
+    /// Give shape s a colour (RGBA in [0, 1]).
+    pub fn set_color(&mut self, s: S, rgba: [f32; 4]) -> R<()> {
+        self.chk(s, None)?;
+        if rgba.iter().any(|x| !(*x >= 0.0 && *x <= 1.0)) {
+            return fail(Code::InvalidArg, s.0, 0.0);
+        }
+        self.attrs.push(Attr { s: s.fwd().0, kind: 1, name: Rng::default(), rgba });
+        Ok(())
+    }
+    fn attr(&self, s: S, kind: u8) -> Option<&Attr> {
+        self.attrs.iter().rev().find(|a| a.kind == kind && a.s == s.fwd().0)
+    }
+    pub fn name(&self, s: S) -> Option<&[u8]> {
+        self.attr(s, 0).map(|a| &self.bytes[a.name.off as usize..(a.name.off + a.name.n) as usize])
+    }
+    pub fn color(&self, s: S) -> Option<[f32; 4]> {
+        self.attr(s, 1).map(|a| a.rgba)
     }
 
     /// Undo back to mark m, keeping what it removes so `redo` can restore it.
     pub fn undo(&mut self, m: Mark) -> R<()> {
         let now = self.mark();
-        if (0..16).any(|i| m.0[i] > now.0[i]) {
+        if (0..NM).any(|i| m.0[i] > now.0[i]) {
             return fail(Code::InvalidArg, NONE, 0.0);
         }
         let heads: Vec<(u32, u32)> = self.e.iter().take(m.0[1] as usize).enumerate().filter(|(_, e)| e.pc != NONE && e.pc >= m.0[2]).map(|(i, e)| (i as u32, e.pc)).collect();
@@ -725,6 +769,7 @@ impl Store {
             hist: self.hist.split_off(t(13)),
             ops: self.ops.split_off(t(14)),
             bytes: self.bytes.split_off(t(15)),
+            attrs: self.attrs.split_off(t(16)),
             heads,
         };
         // unlink pcurves added to older edges after the mark
@@ -761,6 +806,7 @@ impl Store {
         self.hist.extend(t.hist);
         self.ops.extend(t.ops);
         self.bytes.extend(t.bytes);
+        self.attrs.extend(t.attrs);
         for (e, h) in t.heads {
             self.e[e as usize].pc = h;
         }
@@ -770,6 +816,11 @@ impl Store {
     /// FNV-1a 64-bit hash of the complete store state (determinism checks).
     pub fn hash(&self) -> u64 {
         let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+        for a in &self.attrs {
+            h.u(a.s);
+            h.u(a.kind as u32 | a.name.off << 1);
+            a.rgba.iter().for_each(|x| h.f(*x as f64));
+        }
         for v in &self.v {
             h.v3(v.p);
             h.f(v.tol);

@@ -38,6 +38,10 @@ pub struct Reader<'a, 'b> {
     fpc: Vec<[(u32, u32); 2]>,
     /// STEP surface id of each face's surface (our surface id -> step id)
     face_sid: IdMap,
+    /// styled items: (item id, colour, applied)
+    styles: Vec<(u32, [f32; 4], bool)>,
+    /// representation id -> product name (span in the source)
+    rep_name: Vec<(u32, &'a [u8])>,
 }
 
 #[derive(Clone, Copy)]
@@ -55,7 +59,7 @@ fn perr(id: u32) -> Error {
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64) }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new() }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -1416,7 +1420,11 @@ impl<'a, 'b> Reader<'a, 'b> {
         } else {
             let mut fs = Vec::new();
             for f in self.list(&a[1]) {
-                fs.push(self.face(p.rf(f))?);
+                let fid = p.rf(f);
+                let x = self.face(fid)?;
+                // faces are cached only for styled-item lookups (colours)
+                self.cache.insert(fid, x.0);
+                fs.push(x);
             }
             self.st.shell(&fs)?
         };
@@ -1456,6 +1464,56 @@ impl<'a, 'b> Reader<'a, 'b> {
         };
         self.cache.insert(id, r.0);
         Ok(Some(r))
+    }
+
+    // ------------------------------------------------------------ names and colours
+
+    /// Surface colour reachable from a style entity (COLOUR_RGB or a pre-defined colour),
+    /// not looking into curve styles.
+    fn colour(&self, id: u32, depth: u32) -> Option<[f32; 4]> {
+        if depth > 12 {
+            return None;
+        }
+        let p = self.p;
+        let e = p.get(id)?;
+        let n = p.name(e);
+        let a = p.args(e);
+        if n == b"COLOUR_RGB" && a.len() >= 4 {
+            return Some([p.num(&a[1]) as f32, p.num(&a[2]) as f32, p.num(&a[3]) as f32, 1.0]);
+        }
+        if n == b"DRAUGHTING_PRE_DEFINED_COLOUR" {
+            const T: [(&[u8], [f32; 3]); 8] = [(b"red", [1.0, 0.0, 0.0]), (b"green", [0.0, 1.0, 0.0]), (b"blue", [0.0, 0.0, 1.0]), (b"yellow", [1.0, 1.0, 0.0]), (b"magenta", [1.0, 0.0, 1.0]), (b"cyan", [0.0, 1.0, 1.0]), (b"black", [0.0; 3]), (b"white", [1.0; 3])];
+            let nm = a.first().map(|v| p.text(v)).unwrap_or(b"");
+            return T.iter().find(|t| t.0 == nm).map(|t| [t.1[0], t.1[1], t.1[2], 1.0]);
+        }
+        if n == b"CURVE_STYLE" {
+            return None;
+        }
+        fn refs(p: &P21, v: &V, out: &mut Vec<u32>) {
+            match v {
+                V::Ref(r) => out.push(*r),
+                V::List(..) | V::Typed(..) => p.list(v).iter().for_each(|x| refs(p, x, out)),
+                _ => {}
+            }
+        }
+        let mut rs = Vec::new();
+        a.iter().for_each(|v| refs(p, v, &mut rs));
+        rs.into_iter().find_map(|r| self.colour(r, depth + 1))
+    }
+
+    /// Give colours to the shapes created so far for styled items.
+    fn paint(&mut self) -> R<()> {
+        for k in 0..self.styles.len() {
+            let (id, c, done) = self.styles[k];
+            if done {
+                continue;
+            }
+            if let Some(v) = self.cached(id) {
+                self.st.set_color(S(v), c)?;
+                self.styles[k].2 = true;
+            }
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------ assemblies
@@ -1510,6 +1568,27 @@ impl<'a, 'b> Reader<'a, 'b> {
         for (d, r) in &sdr {
             if let Some(pd) = pds_def.get(*d) {
                 pd_rep.insert(pd, *r);
+                // PRODUCT_DEFINITION -> formation -> PRODUCT (name, else id)
+                let nm = self.args(pd).ok().and_then(|a| a.get(2).map(|v| p.rf(v))).and_then(|f| self.args(f).ok()).and_then(|a| a.get(2).map(|v| p.rf(v))).and_then(|pr| self.args(pr).ok()).map(|a| {
+                    let n = a.get(1).map(|v| p.text(v)).unwrap_or(b"");
+                    if n.is_empty() { a.first().map(|v| p.text(v)).unwrap_or(b"") } else { n }
+                });
+                if let Some(nm) = nm {
+                    if !nm.is_empty() {
+                        self.rep_name.push((*r, nm));
+                    }
+                }
+            }
+        }
+        for e in &p.ents {
+            let n = p.name(e);
+            if n == b"STYLED_ITEM" || n == b"OVER_RIDING_STYLED_ITEM" {
+                let a = p.args(e);
+                if a.len() >= 3 {
+                    if let Some(c) = p.list(&a[1]).iter().find_map(|v| self.colour(p.rf(v), 0)) {
+                        self.styles.push((p.rf(&a[2]), c, false));
+                    }
+                }
             }
         }
         if reps.is_empty() {
@@ -1522,6 +1601,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     }
                 }
             }
+            self.paint()?;
             return self.finish(out);
         }
         // groups of representations sharing a frame (union-find over SRRs)
@@ -1599,18 +1679,21 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         let mut out = Vec::new();
-        let mut base_cache = IdMap::new(16);
         for i in 0..reps.len() as u32 {
             let is_root = if root_grp.is_empty() { !is_child[i as usize] } else { root_grp.contains(&i) };
             if root(&mut grp, i) == i && is_root {
-                self.place(&reps, &mut grp, &kids, i, Tr::ID, 0, &mut out, &mut base_cache)?;
+                if let Some(n) = self.place(&reps, &mut grp, &kids, i, Tr::ID, 0)? {
+                    out.push(n);
+                }
             }
         }
         self.finish(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn place(&mut self, reps: &[u32], grp: &mut Vec<u32>, kids: &[(u32, u32, Tr)], g: u32, tr: Tr, depth: u32, out: &mut Vec<S>, base: &mut IdMap) -> R<()> {
+    /// The shapes of representation group g placed by tr: its own items and its child
+    /// products, as one node (a compound unless it is a single item), named after its
+    /// product.
+    fn place(&mut self, reps: &[u32], grp: &mut Vec<u32>, kids: &[(u32, u32, Tr)], g: u32, tr: Tr, depth: u32) -> R<Option<S>> {
         if depth > 32 {
             return fail(Code::Limit, NONE, depth as f64);
         }
@@ -1621,9 +1704,15 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             i
         }
+        let mut items = Vec::new();
+        let mut nested = false;
+        let mut name: Option<&'a [u8]> = None;
         for (i, rid) in reps.iter().enumerate() {
             if root(grp, i as u32) != g {
                 continue;
+            }
+            if name.is_none() {
+                name = self.rep_name.iter().find(|x| x.0 == *rid).map(|x| x.1);
             }
             let e = self.ent(*rid)?;
             let a = p.args(e);
@@ -1638,24 +1727,38 @@ impl<'a, 'b> Reader<'a, 'b> {
                     let t = self.frame_tr(p.rf(&rm[0]), p.rf(&ma[2]))?;
                     if let Some(j) = reps.iter().position(|r| *r == sub) {
                         let gj = root(grp, j as u32);
-                        self.place(reps, grp, kids, gj, compose(&tr, &t), depth + 1, out, base)?;
+                        if let Some(n) = self.place(reps, grp, kids, gj, compose(&tr, &t), depth + 1)? {
+                            items.push(n);
+                            nested = true;
+                        }
                         self.set_units(p.rf(&a[2]));
                     }
                     continue;
                 }
                 if let Some(s) = self.item(iid)? {
+                    self.paint()?;
                     let placed = if tr == Tr::ID { s } else { xform::shape(self.st, s, &tr)? };
-                    let _ = base;
-                    out.push(placed);
+                    items.push(placed);
                 }
             }
         }
         for (pa, ch, t) in kids.iter().copied().collect::<Vec<_>>() {
             if pa == g {
-                self.place(reps, grp, kids, ch, compose(&tr, &t), depth + 1, out, base)?;
+                if let Some(n) = self.place(reps, grp, kids, ch, compose(&tr, &t), depth + 1)? {
+                    items.push(n);
+                    nested = true;
+                }
             }
         }
-        Ok(())
+        let node = match items.len() {
+            0 => return Ok(None),
+            1 if !nested => items[0],
+            _ => self.st.compound(&items)?,
+        };
+        if let Some(n) = name {
+            self.st.set_name(node, &decode(n))?;
+        }
+        Ok(Some(node))
     }
 
     fn finish(&mut self, out: Vec<S>) -> R<S> {
@@ -1665,6 +1768,26 @@ impl<'a, 'b> Reader<'a, 'b> {
             _ => self.st.compound(&out),
         }
     }
+}
+
+/// STEP string contents: '' -> ' and \\X\\hh -> byte hh.
+fn decode(s: &[u8]) -> Vec<u8> {
+    let mut o = Vec::with_capacity(s.len());
+    let mut i = 0;
+    let h = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+    while i < s.len() {
+        if s[i] == b'\'' && s.get(i + 1) == Some(&b'\'') {
+            o.push(b'\'');
+            i += 2;
+        } else if s[i..].starts_with(b"\\X\\") && i + 5 <= s.len() {
+            o.push(h(s[i + 3]) * 16 + h(s[i + 4]));
+            i += 5;
+        } else {
+            o.push(s[i]);
+            i += 1;
+        }
+    }
+    o
 }
 
 /// Parameter range box of a surface for global searches.

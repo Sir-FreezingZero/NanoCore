@@ -211,6 +211,9 @@ export class Kernel {
   // ---- fillets, chamfers (new solid; edges are those of the solid)
   /** Constant-radius fillet of `edges` (one edge or an array). */
   fillet(solid, edges, radius) { return this._h(this.x.nk_fillet(solid, this._u32([edges].flat()), radius)); }
+  /** Variable-radius fillet of one straight edge between planar faces: r0 at the edge's
+   *  start, r1 at its end; law 'linear' or 'occt' (OCCT's evolution for Add(r1, r2, E)). */
+  filletVariable(solid, edge, r0, r1, { law = 'linear' } = {}) { return this._h(this.x.nk_fillet_var(solid, edge, r0, r1, law === 'occt' ? 1 : 0)); }
   /** Chamfer with distance d1 (on `face`, default the edge's first face) and d2 (default d1). */
   chamfer(solid, edges, d1, d2 = d1, { face = NONE } = {}) { return this._h(this.x.nk_chamfer(solid, this._u32([edges].flat()), d1, d2, 0, face)); }
   /** Chamfer with distance d on `face` and angle (radians) to it. */
@@ -303,6 +306,21 @@ export class Kernel {
     const b = this._blob(this.x.nk_io(ascii ? 3 : 2, s, deflection, angle));
     return ascii ? new TextDecoder().decode(b) : b;
   }
+
+  /** glTF 2.0 binary (.glb) of a shape: one mesh, a material per face colour, the root's name. */
+  exportGltf(s, { deflection = 0.01, angle = 0.3 } = {}) { return this._blob(this.x.nk_io(4, s, deflection, angle)); }
+  /** Wavefront OBJ text (groups per colour, `mtllib nano.mtl`); {mtl: true} gives that MTL file. */
+  exportObj(s, { deflection = 0.01, angle = 0.3, mtl = false } = {}) { return new TextDecoder().decode(this._blob(this.x.nk_io(mtl ? 6 : 5, s, deflection, angle))); }
+
+  // ---- attributes (names and colours; kept by transforms, STEP, native files, glTF/OBJ)
+  /** Name a shape (product / part name in STEP). */
+  setName(s, name) { const b = new TextEncoder().encode(name); new Uint8Array(this.x.memory.buffer, this.x.nk_blob(b.length), b.length).set(b); this._st(this.x.nk_attr(0, s)); }
+  /** A shape's name, or null. */
+  name(s) { const n = this.x.nk_attr(1, s) >>> 0; return n === NONE ? null : new TextDecoder().decode(this._blob(n)); }
+  /** Colour a shape: [r, g, b] or [r, g, b, a], components in 0..1. */
+  setColor(s, [r, g, b, a = 1]) { this._f64([r, g, b, a]); this._st(this.x.nk_attr(2, s)); }
+  /** A shape's colour [r, g, b, a], or null. */
+  color(s) { return (this.x.nk_attr(3, s) >>> 0) === NONE ? null : this._out(4, Float64Array); }
 
   // ---- STEP (AP203 / AP214)
   /** Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. */

@@ -95,7 +95,10 @@ R(2, "Offset", "BRepOffsetAPI_MakeOffsetShape", "Done",
   f"Box +-2 intersection join, box +2 arc join = Steiner formula (2e-15, 26 faces), cylinder +1 arc (2e-15), sphere +-1.5, filleted box +1.5/-1 (radius r +- d) exact, L-block -1 with concave arc (fillet) exact; box arc/int, cylinder, filleted box, L-block identical to OCCT MakeOffsetShape (volume within 1.3e-12, same F) ({TOF}, {TJ6}); {OCC6}", "offset")
 R(2, "Draft", "BRepOffsetAPI_DraftAngle", "Done",
   f"Box sides 5 deg (neutral at base / mid height / one face), cylinder -> cone frustum, hole wall widening: exact volumes; box and cylinder identical to OCCT DraftAngle (8e-16 / 1e-15, same F) ({TOF}, {TJ6}); {OCC6}", "offset")
-R(2, "Variable-radius fillet", "BRepFilletAPI_MakeFillet (law)", "Planned M5/M8", "-", "0")
+R(2, "Variable-radius fillet", "BRepFilletAPI_MakeFillet (law)", "Done",
+  "Straight edge between planar faces, radius r0 -> r1 by a linear law or by OCCT's evolution for Add(r1, r2, E) (measured from OCCT: (3t + 12t^2 - 8t^3)/7); exact rational Bezier blend (circle of radius r(s) in every normal plane). "
+  "5 cases match the section integral (rel 2.1e-10 .. 1.5e-9) and OCCT BRepFilletAPI_MakeFillet.Add(r1, r2, E) rebuilt on the same edge: volume within 3.2e-9, area within 1.9e-9, same 7 faces "
+  "(tests/m8_fillet.rs, tools/occt_m8.py, tests/js/m8.test.mjs); two variable fillets on one box: 12/18/8 vertices/edges/faces, valid, volume 1.5e-9 (tests/m8_fillet.rs two_variable_fillets, JS, demo). Curved edges or faces: Unsupported error", "blend")
 R(2, "Linear pattern", "gp_Trsf + fuse", "Done", f"5 overlapping cubes -> one 8x2x2 bar (merged to 6 faces), 4 separate cubes stay 4 solids, 5 bosses on a plate: exact volumes ({TPA}, {TJ6})", "build")
 R(2, "Circular pattern", "gp_Trsf + fuse", "Done", f"6-hole bolt circle cut from a disk, 4 bars at 45 deg (16-gon star, 8 (9 - sqrt 2)): exact volumes ({TPA}, {TJ6})", "build")
 TQ, TIO, TJ7 = "tests/m7_query.rs", "tests/m7_io.rs", "tests/js/m7.test.mjs"
@@ -119,12 +122,13 @@ R(3, "Curve approximation", "GeomAPI_PointsToBSpline", "Done", f"400 helix sampl
 R(3, "Surface interpolation", "GeomAPI_PointsToBSplineSurface", "Done", f"7 x 9 grid of a bicubic polynomial reproduced to 1e-12 ({TF}, {TJ6})", "geom")
 R(3, "Surface approximation", "GeomAPI_PointsToBSplineSurface", "Done", f"40 x 30 grid of a wave within 1e-3 with 19 x 19 poles; tolerance met at 1e-5 ({TF}, {TJ6})", "geom")
 R(3, "Offset surfaces", "Geom_OffsetSurface", "Done", f"Evaluation incl. derivatives (Weingarten) checked by finite differences, offset sphere radius exact to 1e-12 ({TE})", "geom")
-R(3, "glTF export", "RWGltf_CafWriter", "Planned M8", "-", "0")
-R(3, "OBJ export", "RWObj_CafWriter", "Planned M8", "-", "0")
-for cap in ["names", "colors"]:
-    R(3, "STEP " + cap, "STEPCAFControl / XCAF", "Planned M8", "-", "0")
-R(3, "STEP assemblies", "STEPCAFControl / XCAF", "Partial",
-  f"Import resolves NAUO/CDSR/MAPPED_ITEM placements into a placed compound (as1 AP203/AP214, box_sides vs OCCT: {TS}); assembly structure export and names in M8", "step")
+TM8, TX8, TO8, TJ8 = "tests/m8_io.rs", "tests/m8_step.rs", "tools/occt_m8.py", "tests/js/m8.test.mjs"
+R(3, "glTF export", "RWGltf_CafWriter", "Done", f"GLB 2.0: one mesh, a primitive and PBR material per face colour (sRGB to linear), node named after the root; OCCT RWGltf_CafReader reads the 4-part coloured model: 5620 triangles (= kernel) and the 4 colours exactly ({TM8}, {TO8}); GLB header/primitives/materials checked in {TJ8}", "io")
+R(3, "OBJ export", "RWObj_CafWriter", "Done", f"OBJ with normals, a group and `usemtl` per face colour, plus the MTL file; an independent parser reads 5620 triangles (= kernel), 4 materials with the exact colours and a closed mesh ({TM8}, {TO8}; this OCP build has no RWObj reader); {TJ8}", "io")
+R(3, "STEP names", "STEPCAFControl / XCAF", "Done", f"Product names (PRODUCT via PD/PDF, quotes and \\X\\ escapes) imported onto assembly nodes and parts, kept by transforms, native files and re-export; OCCT's XCAF tree of 4 source files and of our re-exports identical, names included; a 'Stand' assembly built in code read back by OCCT with every name ({TX8}, {TO8}, {TJ8})", "step, topo")
+R(3, "STEP colors", "STEPCAFControl / XCAF", "Done", f"STYLED_ITEM / OVER_RIDING_STYLED_ITEM colours (COLOUR_RGB and pre-defined) on solids and faces imported; AP214 export writes the presentation chain (MDGPR); OCCT reads identical solid and face colours from our re-exports of as1, two_color_cube, red_cube_blue_cylinder, box_sides ({TX8}, {TO8}, {TJ8})", "step, topo")
+R(3, "STEP assemblies", "STEPCAFControl / XCAF", "Done",
+  f"Import builds the nested assembly tree (NAUO/CDSR/MAPPED_ITEM placements) as named compounds; export writes products, NAUO, CDSR and placed representation relationships; OCCT reads our as1 re-export as the same 28-node tree, geometry valid and volumes within 3.6e-14 (occt_check_export target/step_out_m8); native files keep the tree ({TS}, {TX8}, {TO8}, {TJ8})", "step")
 R(3, "Undo/redo of kernel state", "OCAF undo", "Done", f"Undo to a mark and redo restore the exact state hashes through a Boolean and a fillet; two undos then two redos; a new operation after an undo refuses redo ({TIO} undo_redo, {T1}, {TJ7})", "topo")
 R(3, "Multiple tolerance levels beyond a global value", "per-entity tolerances + fuzzy", "Done", f"Global + per-entity (raised on import and vertex merging, honoured by every check) + per-operation fuzzy: a 1e-5 gap stays two solids by default and fuses into one valid solid with fuzzy 1e-4 ({TB}); STEP import tolerance-aware ({TS})", "core_types, bool")
 

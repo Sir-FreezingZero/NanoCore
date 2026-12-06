@@ -4,7 +4,7 @@
 //!
 //! Layout: "NKB1", version, then sections with counts: 2D curves, 3D curves and
 //! surfaces, vertices, edges (with their pcurves on the shape's faces), wires, faces,
-//! shells, solids, compounds, the root, and an FNV-1a checksum of everything before it.
+//! shells, solids, compounds, the root, names and colours, and an FNV-1a checksum.
 //! Geometry references other geometry and topology references children by local index
 //! (in the oriented-reference packing). Every number is stored exactly (f64), with
 //! tolerances and lineage tags, so a shape survives a round trip bit for bit; tags are
@@ -19,7 +19,7 @@ use crate::topo::{Kind, Store, S};
 use alloc::vec::Vec;
 
 const MAGIC: &[u8; 4] = b"NKB1";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 struct W(Vec<u8>);
 impl W {
@@ -72,12 +72,24 @@ fn kind_ix(k: Kind) -> usize {
 /// Serialize `root` and everything below it.
 pub fn write(st: &Store, root: S) -> R<Vec<u8>> {
     st.chk(root, None)?;
-    // topology in traversal order (children before parents is not needed: ids are local)
+    // topology in traversal order
     let mut topo: [Ids; 7] = Default::default();
+    // compounds may contain compounds: number them children first so a reader can build
+    // them in file order
+    fn post(st: &Store, s: S, ids: &mut Ids) {
+        if s.kind() != Kind::Compound || ids.map.get(s.idx()).is_some() {
+            return;
+        }
+        for &k in st.kids(s) {
+            post(st, k, ids);
+        }
+        ids.id(s.idx());
+    }
+    post(st, root, &mut topo[Kind::Compound as usize]);
     let mut order: Vec<S> = Vec::new();
     st.walk(root, &mut |s, _| {
         let k = kind_ix(s.kind());
-        if topo[k].map.get(s.idx()).is_none() {
+        if k != Kind::Compound as usize && topo[k].map.get(s.idx()).is_none() {
             topo[k].id(s.idx());
             order.push(s.fwd());
         }
@@ -280,6 +292,30 @@ pub fn write(st: &Store, root: S) -> R<Vec<u8>> {
         }
     }
     w.u(local(root, &topo));
+    // names and colours of shapes in the file (latest per shape and kind)
+    let mut ats: Vec<(u32, &crate::topo::Attr)> = Vec::new();
+    for a in st.attrs.iter().rev() {
+        let s = S(a.s);
+        if let Some(l) = topo[kind_ix(s.kind())].map.get(s.idx()) {
+            let ls = S::new(s.kind(), l).0;
+            if !ats.iter().any(|x| x.0 == ls && x.1.kind == a.kind) {
+                ats.push((ls, a));
+            }
+        }
+    }
+    ats.reverse();
+    w.u(ats.len() as u32);
+    for (ls, a) in ats {
+        w.u(ls);
+        w.u(a.kind as u32);
+        if a.kind == 0 {
+            let b = &st.bytes[a.name.off as usize..(a.name.off + a.name.n) as usize];
+            w.u(b.len() as u32);
+            w.0.extend_from_slice(b);
+        } else {
+            a.rgba.iter().for_each(|x| w.f(*x as f64));
+        }
+    }
     let h = fnv(&w.0);
     w.u(h);
     Ok(w.0)
@@ -537,6 +573,19 @@ fn read_in(st: &mut Store, bytes: &[u8]) -> R<S> {
         }
     }
     let root = map(&ids, r.u()?)?;
+    let na = r.u()?;
+    for _ in 0..na {
+        let s = map(&ids, r.u()?)?;
+        if r.u()? == 0 {
+            let n = r.u()? as usize;
+            let b = bytes.get(r.i..r.i + n).ok_or(bad(14))?;
+            r.i += n;
+            st.set_name(s, b)?;
+        } else {
+            let c = r.fs::<4>()?;
+            st.set_color(s, [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])?;
+        }
+    }
     if r.i != bytes.len() {
         return Err(bad(13));
     }
