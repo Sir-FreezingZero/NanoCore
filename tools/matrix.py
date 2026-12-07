@@ -38,8 +38,8 @@ R(1, "Primitive: revolve", "BRepPrimAPI_MakeRevol", "Done", f"Full/partial, Papp
 TB, TI, TJ4 = "tests/m4_bool.rs", "tests/m4_isect.rs", "tests/js/m4.test.mjs"
 OCC4 = "results exported to STEP and validated by OCCT (11/11 valid, volume within 1e-9: tools/occt_check_export.py target/step_out_m4)"
 BOOL = {
-    "Union": f"OCCT-built models with the same inputs match: coincident_boxes, partial_coincident (coplanar), tangent_cylinders, torus_cylinder_tangent (tangential) - valid, volume/area within 1e-13 ({TB}, {TJ4}); identical/disjoint/fuzzy-gap/traced cases vs analytic; {OCC4}",
-    "Subtract": f"box_hole and sphere_minus_box (through the poles) match OCCT topology exactly and volume within 3e-13; corner sphere, internal void, identical (empty), face-touching vs analytic ({TB}); {OCC4}",
+    "Union": f"OCCT-built models with the same inputs match: coincident_boxes, partial_coincident (coplanar), tangent_cylinders, torus_cylinder_tangent (tangential) - valid, volume/area within 1e-13 ({TB}, {TJ4}); identical/disjoint/fuzzy-gap/traced cases vs analytic; {OCC4} 18 multi-feature and stacked-feature parts (tests/parts/parts.json, up to 7 steps each) rebuilt in OCCT step by step: all valid, volume/area within 1.1e-8 (16 within 1e-11), face/edge counts equal, STEP files valid in OCCT (tools/occt_parts.py); radial cross holes vs quadrature within 1e-12, overlapping tools in one cut, holes tangent to two rims (tests/m9_parts.rs).",
+    "Subtract": f"box_hole and sphere_minus_box (through the poles) match OCCT topology exactly and volume within 3e-13; corner sphere, internal void, identical (empty), face-touching vs analytic ({TB}); {OCC4} 18 multi-feature and stacked-feature parts (tests/parts/parts.json, up to 7 steps each) rebuilt in OCCT step by step: all valid, volume/area within 1.1e-8 (16 within 1e-11), face/edge counts equal, STEP files valid in OCCT (tools/occt_parts.py); radial cross holes vs quadrature within 1e-12, overlapping tools in one cut, holes tangent to two rims (tests/m9_parts.rs).",
     "Intersect": f"sphere_lens matches OCCT (3/3/2, volume 6e-11); Steinmetz solid (traced, crossing branches) volume 5e-9 / area 4e-9 vs 16r^3/3, 16r^2; coaxial cone vs analytic exact ({TB}); {OCC4}",
     "Section": f"box/sphere section: 7 edges, total length within 1e-9 of 6 * 2 pi sqrt(11) ({TB} fuzzy_section_split_general_history_determinism)",
     "Split": f"box split by an overlapping box: two valid solids of exactly 500 sharing the cut face ({TB})",
@@ -64,7 +64,7 @@ for cap, occt, ev in [("STEP AP203 import", "STEPControl_Reader", IMP), ("STEP A
                       ("STEP AP214 import", "STEPControl_Reader", IMP), ("STEP AP214 export", "STEPControl_Writer", EXP)]:
     R(1, cap, occt, "Done", ev, "step")
 R(1, "Tessellation (deflection and angle)", "BRepMesh_IncrementalMesh", "Done",
-  f"Watertight (welded edge check) on all primitives and sweeps, every triangle centroid within the requested deflection of the exact surface: {TM}; {TJ}", "mesh")
+  f"Watertight (welded edge check) on all primitives and sweeps, every triangle centroid within the requested deflection of the exact surface: {TM}; {TJ}; the 18 multi-feature parts: sampled triangle centroids within 2x the deflection of their own (trimmed) faces (tools/mesh_check.mjs), cross-drilled block mesh encloses the B-rep volume within 2.3e-4 (tests/m9_parts.rs)", "mesh")
 for cap in ["Volume", "Area", "Center of mass", "Inertia"]:
     R(1, "Mass properties: " + cap, "BRepGProp / GProp_GProps", "Done", f"vs OCCT within 1e-12 on 6 models, analytic cones/spheres: {T2}; {TJ}", "query")
 R(1, "Bounding boxes", "BRepBndLib::AddOptimal", "Done", f"Exact extremes of edges and curved faces; vs OCCT (which pads by 1e-7): {T2}", "query")

@@ -592,11 +592,19 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
         cur = boolean(st, Op::Cut, &args, 0.0)?;
         ops.push((st.ops.len() as u32 - 1, cut_tools.clone(), false));
     }
+    // faces merged after the fuse: (tag before, tag of the merged face)
+    let mut merged: Vec<(u32, u32)> = Vec::new();
     if !fuse_tools.is_empty() {
         let mut args = alloc::vec![cur];
         args.extend_from_slice(&fuse_tools);
         cur = boolean(st, Op::Fuse, &args, 0.0)?;
         ops.push((st.ops.len() as u32 - 1, fuse_tools.clone(), true));
+        // a concave blend's tool fills a corner: its end faces lie in the solid's own
+        // faces there and become part of them (one face, as the solid had)
+        let ts: Vec<u32> = fuse_tools.iter().flat_map(|t| mass::face_uses(st, *t)).map(|f| st.f[f.i()].s).collect();
+        let (u, um) = crate::heal::unify_sel(st, cur, Some(&ts))?;
+        merged = um.iter().map(|(i, nf)| (st.f[*i as usize].tag, st.f[nf.i()].tag)).collect();
+        cur = u;
     }
     let chk = st.check(cur);
     if !chk.ok() || st.counts(cur)[Kind::Solid as usize] == 0 {
@@ -640,8 +648,14 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             }
             cur_t = next;
         }
-        cur_t.retain(|t| rtags.contains(t));
-        cur_t
+        let mut out: Vec<u32> = Vec::new();
+        for t in cur_t {
+            let t = merged.iter().find(|m| m.0 == t).map_or(t, |m| m.1);
+            if rtags.contains(&t) && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
     };
     let mut recs: Vec<(H, u32, u32)> = Vec::new();
     for f in mass::face_uses(st, solid) {

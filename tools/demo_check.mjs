@@ -10,7 +10,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
 const srv = createServer(async (q, r) => {
   try { const b = await readFile(join(root, decodeURIComponent(q.url.split('?')[0]))); r.writeHead(200, { 'content-type': types[extname(q.url)] || 'application/octet-stream' }); r.end(b); }
   catch { r.writeHead(404); r.end(); }

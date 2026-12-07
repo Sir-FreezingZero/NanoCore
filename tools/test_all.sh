@@ -32,6 +32,12 @@ mkdir -p reports
   echo "== release build + JS end-to-end tests on the shipped package"
   ./tools/build.sh && for t in tests/js/*.test.mjs; do echo "-- $t"; node "$t"; echo "exit: $?"; done
   echo
+  echo "== multi-feature and stacked-feature parts (tests/parts/parts.json) built again in OCCT; kernel STEP files read by OCCT (tools/occt_parts.py)"
+  python3 tools/occt_parts.py 2>/dev/null
+  echo
+  echo "== display meshes of the parts against their B-rep faces (tools/mesh_check.mjs)"
+  node tools/mesh_check.mjs
+  echo
   echo "== demo: every scene at its start view and from the six standard views (reports/demo-<scene>-views.png)"
   node tools/demo_check.mjs 2>&1; node -e "
     const fs = require('fs'); const n = fs.readdirSync('reports').filter((f) => f.endsWith('-views.png')).length;

@@ -372,6 +372,11 @@ pub fn unify(st: &mut Store, shape: S) -> R<S> {
 
 /// `unify`, also returning (old face idx, new face) for every merged face.
 pub fn unify_map(st: &mut Store, shape: S) -> R<(S, Vec<(u32, S)>)> {
+    unify_sel(st, shape, None)
+}
+
+/// `unify_map` merging only pairs in which one face lies on a surface of `only`.
+pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u32, S)>)> {
     st.chk(shape, None)?;
     let faces = mass::face_uses(st, shape);
     let n = faces.len();
@@ -415,7 +420,8 @@ pub fn unify_map(st: &mut Store, shape: S) -> R<(S, Vec<(u32, S)>)> {
         }
         if j - i == 2 {
             let (a, b) = ((keys[i] & 0xffff_ffff) as usize, (keys[i + 1] & 0xffff_ffff) as usize);
-            if same(st, faces[a], faces[b]) {
+            let pick = only.map_or(true, |o| o.contains(&st.f[faces[a].i()].s) || o.contains(&st.f[faces[b].i()].s));
+            if pick && same(st, faces[a], faces[b]) {
                 let (ra, rb) = (root(&mut par, a), root(&mut par, b));
                 par[ra] = rb;
             }

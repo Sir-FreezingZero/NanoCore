@@ -218,9 +218,49 @@ pub fn crossings_n(st: &Store, f: S, us: &[mass::Use], dens: usize) -> Vec<(V3, 
                     if cell(x[0], bb[0], w) * m + cell(x[1], bb[1], h) != ci || near_end(x) {
                         continue;
                     }
+                    // the chords cross; do the curves? Closest approach of the two 2D
+                    // curves near there (chords of two arcs that only touch, e.g. a hole
+                    // tangent to a rim, cross a little way from the touching point)
+                    let et = max(st.tol.eff(st.e[us[ki].e.i()].tol), st.tol.eff(st.e[us[kj].e.i()].tol));
+                    let s2 = d3 / (d3 - d4);
+                    let (ui, uj) = (&us[ki], &us[kj]);
+                    let win = |u: &mass::Use, sp: (f64, f64), t: f64| -> [f64; 3] {
+                        let w = abs(sp.1 - sp.0);
+                        let (lo, hi) = (min(u.t0, u.t1), max(u.t0, u.t1));
+                        [max(lo, t - 2.0 * w), min(hi, t + 2.0 * w), t]
+                    };
+                    let wi = win(ui, spar[oi], spar[oi].0 + (spar[oi].1 - spar[oi].0) * t);
+                    let wj = win(uj, spar[oj], spar[oj].0 + (spar[oj].1 - spar[oj].0) * s2);
+                    let (mut si, mut sj) = (wi[2], wj[2]);
+                    for _ in 0..40 {
+                        let [p, dp, _] = eval::curve2(g, ui.c2, si);
+                        let [q, dq, _] = eval::curve2(g, uj.c2, sj);
+                        let r = [p[0] - q[0], p[1] - q[1]];
+                        // Gauss-Newton on |r|^2 with J = [dp, -dq], damped
+                        let (a11, a12, a22) = (dp[0] * dp[0] + dp[1] * dp[1], -(dp[0] * dq[0] + dp[1] * dq[1]), dq[0] * dq[0] + dq[1] * dq[1]);
+                        let (g1, g2) = (dp[0] * r[0] + dp[1] * r[1], -(dq[0] * r[0] + dq[1] * r[1]));
+                        let lam = 1e-12 * (a11 + a22) + 1e-300;
+                        let det = (a11 + lam) * (a22 + lam) - a12 * a12;
+                        if abs(det) < 1e-300 {
+                            break;
+                        }
+                        let (x1, x2) = (-((a22 + lam) * g1 - a12 * g2) / det, -((a11 + lam) * g2 - a12 * g1) / det);
+                        let (n1, n2) = ((si + x1).clamp(wi[0], wi[1]), (sj + x2).clamp(wj[0], wj[1]));
+                        let done = abs(n1 - si) <= 1e-15 * (1.0 + abs(si)) && abs(n2 - sj) <= 1e-15 * (1.0 + abs(sj));
+                        si = n1;
+                        sj = n2;
+                        if done {
+                            break;
+                        }
+                    }
+                    let (cp, cq) = (eval::curve2(g, ui.c2, si)[0], eval::curve2(g, uj.c2, sj)[0]);
+                    let (pp, pq) = (eval::surf(g, fs, cp[0], cp[1]).p, eval::surf(g, fs, cq[0], cq[1]).p);
+                    if dist(pp, pq) > 4.0 * et.max(st.tol.lin) {
+                        continue;
+                    }
                     // within a vertex's tolerance a crossing is only the approximation of
                     // the curves near their common end: report the nearest vertex
-                    let px = eval::surf(g, fs, x[0], x[1]).p;
+                    let px = scale(add(pp, pq), 0.5);
                     let mut best = (NONE, f64::INFINITY);
                     for u in us {
                         for v in st.e[u.e.i()].v {
@@ -230,14 +270,10 @@ pub fn crossings_n(st: &Store, f: S, us: &[mass::Use], dens: usize) -> Vec<(V3, 
                             }
                         }
                     }
-                    let et = max(st.tol.eff(st.e[us[ki].e.i()].tol), st.tol.eff(st.e[us[kj].e.i()].tol));
                     // two edges leaving a common vertex (a cusp) that stay within their
                     // tolerances of each other up to the crossing coincide there: a
                     // zero-width spike, reported as at the vertex
-                    let s2 = d3 / (d3 - d4);
-                    let ti = spar[oi].0 + (spar[oi].1 - spar[oi].0) * t;
-                    let tj = spar[oj].0 + (spar[oj].1 - spar[oj].0) * s2;
-                    let dd = if coincide(st, &us[ki], ti, &us[kj], tj) { 0.0 } else { best.1 };
+                    let dd = if coincide(st, &us[ki], si, &us[kj], sj) { 0.0 } else { best.1 };
                     out.push((px, best.0, dd, et));
                     if out.len() >= 16 {
                         break 'outer;

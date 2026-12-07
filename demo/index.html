@@ -93,12 +93,32 @@
 <canvas id="c"></canvas>
 <script type="module">
 import { init } from '../dist/nano.js';
+import { buildPart } from '../tests/parts/parts.mjs';
 const k = await init(fetch('../dist/nano.wasm'));
 const $ = id => document.getElementById(id);
 let fileBytes = null, fileName = 'model';
 const AS1 = await fetch('../tests/models/external/freecad__as1-ac-214.stp').then((r) => r.arrayBuffer()).catch(() => null);
 
+// the multi-feature and stacked-feature test parts (tests/parts/parts.json), each in its
+// own group of the shape list
+const PARTS = await fetch('../tests/parts/parts.json').then((r) => r.json()).catch(() => []);
+{
+  const before = [...$('shape').querySelectorAll('optgroup')].find((g) => g.label.startsWith('Assemblies'));
+  for (const [kind, label] of [['multi', 'Multi-feature parts'], ['stacked', 'Stacked-feature parts (features on features)']]) {
+    const g = document.createElement('optgroup');
+    g.label = label;
+    for (const d of PARTS.filter((x) => x.kind === kind)) {
+      const o = document.createElement('option');
+      o.value = d.name;
+      o.textContent = `${d.name.replace(/_/g, ' ')}: ${d.desc}`;
+      g.appendChild(o);
+    }
+    $('shape').insertBefore(g, before);
+  }
+}
 function build(name) {
+  const part = PARTS.find((d) => d.name === name);
+  if (part) return buildPart(k, part);
   switch (name) {
     case 'box': return k.box(10, 20, 30);
     case 'cylinder': return k.cylinder(5, 12);

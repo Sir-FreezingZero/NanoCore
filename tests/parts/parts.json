@@ -1,0 +1,155 @@
+[
+ {"name": "mounting_plate", "kind": "multi", "desc": "Plate: rounded corners, chamfered top edge, 4 corner holes, counterbore, 2 slots",
+  "steps": [
+   ["base", ["box", 120, 80, 10, [0, 0, 0]]],
+   ["fillet", {"in": [[-1, -1, -1, 1, 1, 11], [119, -1, -1, 121, 1, 11], [-1, 79, -1, 1, 81, 11], [119, 79, -1, 121, 81, 11]]}, 10],
+   ["chamfer", {"in": [[-1, -1, 9.9, 121, 1, 10.1], [-1, 79, 9.9, 121, 81, 10.1], [-1, -1, 9.9, 1, 81, 10.1], [119, -1, 9.9, 121, 81, 10.1], [-1, -1, 9.9, 10.5, 10.5, 10.1], [109.5, -1, 9.9, 121, 10.5, 10.1], [-1, 69.5, 9.9, 10.5, 81, 10.1], [109.5, 69.5, 9.9, 121, 81, 10.1]]}, 1],
+   ["cut", ["grid", [2, 2], [96, 56], ["cyl", 4, 20, [12, 12, -5]]]],
+   ["cut", [["cyl", 14, 10, [60, 40, 6]], ["cyl", 7, 20, [60, 40, -5]]]],
+   ["cut", [["box", 8, 12, 20, [21, 34, -5]], ["cyl", 4, 20, [25, 34, -5]], ["cyl", 4, 20, [25, 46, -5]], ["box", 8, 12, 20, [91, 34, -5]], ["cyl", 4, 20, [95, 34, -5]], ["cyl", 4, 20, [95, 46, -5]]]]
+  ]},
+ {"name": "pillow_block", "kind": "multi", "desc": "Bearing housing on a base: pedestal, horizontal bore, mounting holes, oil hole, rounded base corners",
+  "steps": [
+   ["base", ["box", 80, 30, 12, [-40, -15, 0]]],
+   ["fillet", {"in": [[-41, -16, -1, -39, -14, 13], [39, -16, -1, 41, -14, 13], [-41, 14, -1, -39, 16, 13], [39, 14, -1, 41, 16, 13]]}, 5],
+   ["fuse", [["box", 28, 30, 16, [-14, -15, 12]], ["cyl", 16, 30, [0, -15, 28], [0, 1, 0]]]],
+   ["cut", ["cyl", 10, 40, [0, -20, 28], [0, 1, 0]]],
+   ["cut", [["cyl", 4, 20, [-30, 0, -5]], ["cyl", 4, 20, [30, 0, -5]]]],
+   ["cut", ["cyl", 2, 20, [0, 0, 35]]]
+  ]},
+ {"name": "flanged_hub", "kind": "multi", "desc": "Disc with hub: chamfered rim, bore with keyway, 6 bolt holes on a circle",
+  "steps": [
+   ["base", ["cyl", 40, 10, [0, 0, 0]]],
+   ["chamfer", {"in": [-41, -41, 9.9, 41, 41, 10.1], "minExtent": 79}, 2],
+   ["fuse", ["cyl", 18, 25, [0, 0, 10]]],
+   ["cut", [["cyl", 9, 50, [0, 0, -5]], ["box", 5, 6, 50, [7, -3, -5]]]],
+   ["cut", ["polar", 6, 1.0471975511965976, [0, 0, 0], [0, 0, 1], ["cyl", 4, 20, [30, 0, -5]]]]
+  ]},
+ {"name": "manifold_block", "kind": "multi", "desc": "Block drilled on three axes: crossing holes, counterbore, blind hole, chamfered top",
+  "steps": [
+   ["base", ["box", 60, 40, 40, [0, 0, 0]]],
+   ["chamfer", {"in": [-1, -1, 39.9, 61, 41, 40.1], "minExtent": 39}, 2],
+   ["cut", ["cyl", 5, 50, [20, 20, -5]]],
+   ["cut", [["cyl", 4, 70, [-5, 20, 20], [1, 0, 0]], ["cyl", 8, 6, [-1, 20, 20], [1, 0, 0]]]],
+   ["cut", ["cyl", 3, 50, [40, -5, 25], [0, 1, 0]]],
+   ["cut", ["cyl", 3, 20, [45, 10, 25]]]
+  ]},
+ {"name": "heat_sink", "kind": "multi", "desc": "Base with 9 fins flush with its sides, a notch across the fins, 4 mounting holes",
+  "steps": [
+   ["base", ["box", 80, 60, 6, [0, 0, 0]]],
+   ["fuse", ["grid", [9, 1], [9, 0], ["box", 2, 60, 25, [3, 0, 6]]]],
+   ["cut", ["box", 90, 8, 10, [-5, 26, 21]]],
+   ["cut", ["grid", [2, 2], [65, 50], ["cyl", 2, 20, [7.5, 5, -5]]]]
+  ]},
+ {"name": "enclosure", "kind": "multi", "desc": "Open box: rounded corners, 2.5 mm walls, round and square cutouts in front, 5 vent slots in back",
+  "steps": [
+   ["base", ["box", 100, 60, 40, [0, 0, 0]]],
+   ["fillet", {"in": [[-1, -1, -1, 1, 1, 41], [99, -1, -1, 101, 1, 41], [-1, 59, -1, 1, 61, 41], [99, 59, -1, 101, 61, 41]]}, 8],
+   ["hollow", {"in": [-1, -1, 39.9, 101, 61, 40.1]}, 2.5],
+   ["cut", [["cyl", 6, 10, [30, -5, 20], [0, 1, 0]], ["box", 20, 10, 10, [60, -5, 15]]]],
+   ["cut", ["grid", [5, 1], [8, 0], ["box", 3, 10, 20, [32, 55, 10]]]]
+  ]},
+ {"name": "connecting_rod", "kind": "multi", "desc": "Two bosses joined by a web: two bores, a pocket in the web",
+  "steps": [
+   ["base", [["cyl", 20, 12, [0, 0, 0]], ["cyl", 12, 12, [100, 0, 0]], ["box", 100, 14, 8, [0, -7, 2]]]],
+   ["cut", [["cyl", 12, 20, [0, 0, -5]], ["cyl", 6, 20, [100, 0, -5]]]],
+   ["cut", ["box", 40, 8, 4, [35, -4, 7]]]
+  ]},
+ {"name": "ball_knob", "kind": "multi", "desc": "Sphere on a shank: flat top, groove, cross hole, chamfered foot",
+  "steps": [
+   ["base", ["cyl", 6, 25, [0, 0, 0]]],
+   ["chamfer", {"in": [-7, -7, -0.1, 7, 7, 0.1]}, 1],
+   ["fuse", ["sphere", 15, [0, 0, 30]]],
+   ["cut", ["box", 40, 40, 20, [-20, -20, 40]]],
+   ["cut", ["torus", 6, 1.5, [0, 0, 10]]],
+   ["cut", ["cyl", 2, 20, [-10, 0, 5], [1, 0, 0]]]
+  ]},
+ {"name": "angle_bracket", "kind": "multi", "desc": "L bracket: gusset, rounded outer corner, 2 holes in each leg",
+  "steps": [
+   ["base", [["box", 60, 40, 6, [0, 0, 0]], ["box", 60, 6, 40, [0, 0, 0]]]],
+   ["fillet", {"in": [-1, -1, -1, 61, 1, 1]}, 5],
+   ["fuse", ["prism", [[27, 6, 6], [27, 30, 6], [27, 6, 30]], [6, 0, 0]]],
+   ["cut", [["cyl", 4, 20, [15, 25, -5]], ["cyl", 4, 20, [45, 25, -5]], ["cyl", 4, 20, [15, -5, 25], [0, 1, 0]], ["cyl", 4, 20, [45, -5, 25], [0, 1, 0]]]]
+  ]},
+
+ {"name": "tiered_boss", "kind": "stacked", "desc": "Plate, boss on it, boss on that, boss on that; hole through all; fillet and chamfer on upper tiers",
+  "steps": [
+   ["base", ["box", 80, 80, 10, [-40, -40, 0]]],
+   ["fuse", ["cyl", 25, 10, [0, 0, 10]]],
+   ["fuse", ["cyl", 15, 10, [0, 0, 20]]],
+   ["fuse", ["cyl", 8, 8, [0, 0, 30]]],
+   ["cut", ["cyl", 4, 60, [0, 0, -10]]],
+   ["fillet", {"in": [-26, -26, 19.9, 26, 26, 20.1], "minExtent": 49}, 2],
+   ["chamfer", {"in": [-9, -9, 37.9, 9, 9, 38.1], "minExtent": 15}, 1]
+  ]},
+ {"name": "stepped_tower", "kind": "stacked", "desc": "Four boxes stacked, a half sphere on top, a hole down through sphere and tiers, chamfered base corners",
+  "steps": [
+   ["base", ["box", 60, 60, 10, [-30, -30, 0]]],
+   ["fuse", ["box", 44, 44, 10, [-22, -22, 10]]],
+   ["fuse", ["box", 28, 28, 10, [-14, -14, 20]]],
+   ["fuse", ["box", 12, 12, 10, [-6, -6, 30]]],
+   ["fuse", ["sphere", 6, [0, 0, 40]]],
+   ["cut", ["cyl", 2, 60, [0, 0, -5]]],
+   ["chamfer", {"in": [[-31, -31, -1, -29, -29, 11], [29, -31, -1, 31, -29, 11], [-31, 29, -1, -29, 31, 11], [29, 29, -1, 31, 31, 11]]}, 3]
+  ]},
+ {"name": "pocket_in_pocket", "kind": "stacked", "desc": "Pocket, a smaller pocket in its floor, a hole in that floor, a pin standing in it; rounded pocket corners",
+  "steps": [
+   ["base", ["box", 100, 70, 30, [0, 0, 0]]],
+   ["cut", ["box", 70, 50, 15, [15, 10, 18]]],
+   ["cut", ["box", 40, 30, 10, [30, 20, 10]]],
+   ["cut", ["cyl", 5, 20, [55, 35, -5]]],
+   ["fuse", ["cyl", 4, 6, [38, 35, 10]]],
+   ["fillet", {"in": [[14, 9, 17, 16, 11, 31], [84, 9, 17, 86, 11, 31], [14, 59, 17, 16, 61, 31], [84, 59, 17, 86, 61, 31]]}, 5]
+  ]},
+ {"name": "drilled_fillet", "kind": "stacked", "desc": "Block with a big edge fillet, 3 holes drilled square into the fillet, a boss behind it",
+  "steps": [
+   ["base", ["box", 80, 50, 30, [0, 0, 0]]],
+   ["fillet", {"in": [-1, -1, 29, 81, 1, 31]}, 12],
+   ["cut", ["grid", [3, 1], [20, 0], ["cyl", 3, 30, [20, 14.121320343559642, 15.878679656440357], [0, -0.7071067811865476, 0.7071067811865476]]]],
+   ["fuse", ["cyl", 6, 8, [40, 38, 30]]]
+  ]},
+ {"name": "boss_on_fillet", "kind": "stacked", "desc": "Block with all top edges rounded, a boss on top, a hole through both, a slot across the boss",
+  "steps": [
+   ["base", ["box", 60, 60, 20, [0, 0, 0]]],
+   ["fillet", {"in": [-1, -1, 19, 61, 61, 21]}, 8],
+   ["fuse", ["cyl", 10, 15, [30, 30, 19]]],
+   ["cut", ["cyl", 5, 50, [30, 30, -5]]],
+   ["cut", ["box", 30, 4, 6, [15, 28, 29]]]
+  ]},
+ {"name": "shelled_stack", "kind": "stacked", "desc": "Block with a boss, shelled from below as one piece, holes through the side walls and the boss top",
+  "steps": [
+   ["base", ["box", 80, 50, 30, [0, 0, 0]]],
+   ["fuse", ["cyl", 12, 15, [40, 25, 30]]],
+   ["hollow", {"in": [-1, -1, -0.1, 81, 51, 0.1]}, 3],
+   ["cut", ["cyl", 5, 100, [-10, 25, 15], [1, 0, 0]]],
+   ["cut", ["cyl", 4, 20, [40, 25, 35]]]
+  ]},
+ {"name": "wedding_cake", "kind": "stacked", "desc": "Three discs stacked, every tier's top rim chamfered, bolt circles through one and two tiers, centre bore",
+  "steps": [
+   ["base", ["cyl", 40, 12, [0, 0, 0]]],
+   ["fuse", ["cyl", 30, 12, [0, 0, 12]]],
+   ["fuse", ["cyl", 20, 12, [0, 0, 24]]],
+   ["chamfer", {"in": [[-41, -41, 11.9, 41, 41, 12.1], [-31, -31, 23.9, 31, 31, 24.1], [-21, -21, 35.9, 21, 21, 36.1]], "minExtent": 39}, 2],
+   ["cut", ["polar", 8, 0.7853981633974483, [0, 0, 0], [0, 0, 1], ["cyl", 3, 20, [35, 0, -5]]]],
+   ["cut", ["polar", 6, 1.0471975511965976, [0, 0, 0], [0, 0, 1], ["cyl", 2.5, 40, [25, 0, -5]]]],
+   ["cut", ["cyl", 8, 50, [0, 0, -5]]]
+  ]},
+ {"name": "pin_stack", "kind": "stacked", "desc": "Cylinder, cone, cylinder and ball stacked; groove, cross hole, a flat along the whole length",
+  "steps": [
+   ["base", ["cyl", 10, 20, [0, 0, 0]]],
+   ["fuse", ["cone", 10, 6, 10, [0, 0, 20]]],
+   ["fuse", ["cyl", 6, 20, [0, 0, 30]]],
+   ["fuse", ["sphere", 6, [0, 0, 50]]],
+   ["cut", ["torus", 10, 1.5, [0, 0, 10]]],
+   ["cut", ["cyl", 2, 20, [0, -10, 40], [0, 1, 0]]],
+   ["cut", ["box", 20, 40, 80, [8, -20, -10]]]
+  ]},
+ {"name": "u_channel", "kind": "stacked", "desc": "Base and wall with a hole, a rib on the wall, then the whole half mirrored into a U",
+  "steps": [
+   ["base", [["box", 40, 40, 6, [0, 0, 0]], ["box", 6, 40, 30, [34, 0, 6]]]],
+   ["cut", ["cyl", 5, 20, [30, 20, 20], [1, 0, 0]]],
+   ["fuse", ["box", 4, 4, 30, [30, 0, 6]]],
+   ["cut", ["cyl", 3, 20, [20, 20, -5]]],
+   ["mirror", [0, 0, 0], [1, 0, 0]]
+  ]}
+]

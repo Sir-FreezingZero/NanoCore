@@ -260,7 +260,9 @@ pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
             }
         };
         let v = t.v[tt as usize];
-        if let Some(&dup) = v.iter().find(|&&x| x < n as u32 && dist2(pts[x as usize], q) < 1e-26) {
+        // points within 1e-8 of the face's size are one point (a sliver segment between
+        // them could not be recovered as a constraint)
+        if let Some(&dup) = v.iter().find(|&&x| x < n as u32 && dist2(pts[x as usize], q) < 1e-16) {
             alias[i as usize] = alias[dup as usize];
             continue;
         }
@@ -401,6 +403,22 @@ pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
                 return fail(Code::NotConverged, a, b as f64);
             }
         }
+    }
+    // a constraint still missing would let the parity below leak across it: then each
+    // triangle is classified on its own, by the parity of the boundary segments crossed
+    // by a ray from its centroid
+    if cons.iter().any(|&cb| !t.has_edge((cb >> 32) as u32, cb as u32)) {
+        let sg: Vec<(V2, V2)> = cons.iter().map(|&cb| (pts[(cb >> 32) as usize], pts[(cb & 0xffff_ffff) as usize])).collect();
+        return Ok(t.v.iter().filter(|v| v.iter().all(|&q| q < n as u32)).filter(|v| {
+            let c = [(pts[v[0] as usize][0] + pts[v[1] as usize][0] + pts[v[2] as usize][0]) / 3.0, (pts[v[0] as usize][1] + pts[v[1] as usize][1] + pts[v[2] as usize][1]) / 3.0];
+            let mut inside = false;
+            for &(a, b) in &sg {
+                if (a[1] > c[1]) != (b[1] > c[1]) && c[0] < a[0] + (c[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) {
+                    inside = !inside;
+                }
+            }
+            inside
+        }).copied().collect());
     }
     // inside/outside by crossing parity from the super triangle
     let is_con = |a: u32, b: u32| { let k = key(a, b); let i = lower_bound(&cons, k); i < cons.len() && cons[i] == k };
@@ -624,8 +642,59 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
         if uv.len() > MAX_FACE_POINTS {
             return fail(Code::Limit, f.0, uv.len() as f64);
         }
-        let scaled: Vec<V2> = uv.iter().map(|q| [q[0] * mu, q[1] * mv]).collect();
-        let tris = cdt(&scaled, &segs)?;
+        let mut scaled: Vec<V2> = uv.iter().map(|q| [q[0] * mu, q[1] * mv]).collect();
+        let mut tris = cdt(&scaled, &segs)?;
+        // refinement: a triangle whose middle is more than 1.5x the deflection off the
+        // surface, along the normal (large triangles next to the boundary, where the grid
+        // keeps its distance) gets a point there; a few rounds, each kept only if it
+        // lowers the worst deviation
+        let sag = |tris: &[[u32; 3]], uv: &[V2], p3: &[V3], gids: &[u32], out: &mut Vec<V2>| -> f64 {
+            let mut worst = 0.0f64;
+            for t in tris {
+                let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+                if gids[a] == gids[b] || gids[b] == gids[c] || gids[a] == gids[c] {
+                    continue;
+                }
+                let q = [(uv[a][0] + uv[b][0] + uv[c][0]) / 3.0, (uv[a][1] + uv[b][1] + uv[c][1]) / 3.0];
+                let m3 = scale(add(add(p3[a], p3[b]), p3[c]), 1.0 / 3.0);
+                let e = eval::surf(g, s, q[0], q[1]);
+                let Some(nn) = unit(eval::normal(&e), 1e-300) else { continue };
+                let d = abs(dot(sub(m3, e.p), nn));
+                worst = worst.max(d);
+                if d > 1.5 * defl {
+                    out.push(q);
+                }
+            }
+            worst
+        };
+        let mut extra: Vec<V2> = Vec::new();
+        let mut cur = sag(&tris, &uv, &p3, &gids, &mut extra);
+        for _ in 0..3 {
+            if extra.is_empty() || uv.len() + extra.len() > MAX_FACE_POINTS {
+                break;
+            }
+            let n0 = uv.len();
+            for q in core::mem::take(&mut extra) {
+                uv.push(q);
+                gids.push(next_gid + (uv.len() - n0 - 1) as u32);
+                p3.push(eval::surf(g, s, q[0], q[1]).p);
+                scaled.push([q[0] * mu, q[1] * mv]);
+            }
+            let t2 = cdt(&scaled, &segs)?;
+            let mut more = Vec::new();
+            let w2 = sag(&t2, &uv, &p3, &gids, &mut more);
+            if w2 >= cur {
+                uv.truncate(n0);
+                gids.truncate(n0);
+                p3.truncate(n0);
+                scaled.truncate(n0);
+                break;
+            }
+            next_gid += (uv.len() - n0) as u32;
+            tris = t2;
+            cur = w2;
+            extra = more;
+        }
         let base = (m.pos.len() / 3) as u32;
         let sgn = if f.rev() { -1.0 } else { 1.0 };
         // centre of the face's uv points: singular points (poles, apexes) take their

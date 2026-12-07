@@ -773,6 +773,25 @@ pub fn surf_surf(g: &mut Geo, s1: u32, b1: [f64; 4], s2: u32, b2: [f64; 4], b: &
 /// Contour tracing of G(u, v) = F_q(S_p(u, v)) = 0 over box bp of p.
 fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> R<Ss> {
     let per = eval::periods(g, p);
+    // only the part of P's box that maps into the 3D box can meet Q there: clip the
+    // non-periodic directions of surfaces whose parameter box is a true bound
+    let mut bp = bp;
+    if matches!(g.surfs[p as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Extrusion { .. }) {
+        // with a margin, as the callers' boxes have: a branch must not end right at a
+        // face boundary, where the edge hits put vertices of their own
+        let m3 = 0.02 * dist([b3[0], b3[1], b3[2]], [b3[3], b3[4], b3[5]]) + 1e-9;
+        let pb = param_box(g, p, &[b3[0] - m3, b3[1] - m3, b3[2] - m3, b3[3] + m3, b3[4] + m3, b3[5] + m3]);
+        for k in 0..2 {
+            if per[k] == 0.0 {
+                let m = 1e-9 * (1.0 + abs(pb[2 * k]) + abs(pb[2 * k + 1]));
+                bp[2 * k] = max(bp[2 * k], pb[2 * k] - m);
+                bp[2 * k + 1] = min(bp[2 * k + 1], pb[2 * k + 1] + m);
+                if bp[2 * k + 1] < bp[2 * k] {
+                    return Ok(Ss::Curves(Vec::new()));
+                }
+            }
+        }
+    }
     let gr = &*g;
     let mut hint: Option<V2> = None;
     // G and its uv gradient
@@ -786,40 +805,68 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
     let dv = bp[3] - bp[2];
     let nu = (ceil(du / (0.5 * st[0])) as usize).clamp(8, 64);
     let nv = (ceil(dv / (0.5 * st[1])) as usize).clamp(8, 64);
+    // a closed contour can be as small as Q's own size (a radial hole of radius r cuts a
+    // loop about 2r across): a second, finer grid (cells of at most half that size in 3D)
+    // adds seeds for contours the first one misses; seeds on curves already traced from
+    // the first grid's seeds are used up by those branches, so its results stand
+    let fs = feature(gr, q, b3);
+    let (mut nu2, mut nv2) = (nu, nv);
+    if fs < f64::INFINITY {
+        let (mut lu, mut lv) = (0.0f64, 0.0f64);
+        for i in 0..3 {
+            for j in 0..3 {
+                let e = eval::surf(gr, p, bp[0] + 0.5 * du * i as f64, bp[2] + 0.5 * dv * j as f64);
+                lu = lu.max(len(e.su));
+                lv = lv.max(len(e.sv));
+            }
+        }
+        let h = 0.5 * fs;
+        nu2 = nu.max((ceil(du * lu / h) as usize).min(256));
+        nv2 = nv.max((ceil(dv * lv / h) as usize).min(256));
+    }
     let (hu, hv) = (du / nu as f64, dv / nv as f64);
-    let grid: Vec<f64> = (0..=nu).flat_map(|i| (0..=nv).map(move |j| (i, j))).map(|(i, j)| gv(bp[0] + hu * i as f64, bp[2] + hv * j as f64, &mut hint).0).collect();
-    let at = |i: usize, j: usize| grid[i * (nv + 1) + j];
-    // seeds: sign changes along grid lines, refined by bisection
-    let mut seeds: Vec<V2> = Vec::new();
-    for i in 0..=nu {
-        for j in 0..=nv {
-            for (di, dj) in [(1usize, 0usize), (0, 1)] {
-                let (i2, j2) = (i + di, j + dj);
-                if i2 > nu || j2 > nv {
-                    continue;
-                }
-                let (f0, f1) = (at(i, j), at(i2, j2));
-                if f0 * f1 < 0.0 {
-                    let (mut a, mut c) = (0.0, 1.0);
-                    let (mut fa, _) = (f0, f1);
-                    for _ in 0..50 {
-                        let m = 0.5 * (a + c);
-                        let fm = gv(bp[0] + hu * (i as f64 + di as f64 * m), bp[2] + hv * (j as f64 + dj as f64 * m), &mut hint).0;
-                        if fm * fa > 0.0 {
-                            a = m;
-                            fa = fm;
-                        } else {
-                            c = m;
-                        }
+    // seeds: sign changes along the lines of an nu x nv grid, refined by bisection
+    let scan = |nu: usize, nv: usize, hint: &mut Option<V2>| -> Vec<V2> {
+        let (hu, hv) = (du / nu as f64, dv / nv as f64);
+        let grid: Vec<f64> = (0..=nu).flat_map(|i| (0..=nv).map(move |j| (i, j))).map(|(i, j)| gv(bp[0] + hu * i as f64, bp[2] + hv * j as f64, hint).0).collect();
+        let at = |i: usize, j: usize| grid[i * (nv + 1) + j];
+        let mut seeds: Vec<V2> = Vec::new();
+        for i in 0..=nu {
+            for j in 0..=nv {
+                for (di, dj) in [(1usize, 0usize), (0, 1)] {
+                    let (i2, j2) = (i + di, j + dj);
+                    if i2 > nu || j2 > nv {
+                        continue;
                     }
-                    let m = 0.5 * (a + c);
-                    let x = [bp[0] + hu * (i as f64 + di as f64 * m), bp[2] + hv * (j as f64 + dj as f64 * m)];
-                    if abs(gv(x[0], x[1], &mut hint).0) <= 1e3 * tol {
-                        seeds.push(x);
+                    let (f0, f1) = (at(i, j), at(i2, j2));
+                    if f0 * f1 < 0.0 {
+                        let (mut a, mut c) = (0.0, 1.0);
+                        let mut fa = f0;
+                        for _ in 0..50 {
+                            let m = 0.5 * (a + c);
+                            let fm = gv(bp[0] + hu * (i as f64 + di as f64 * m), bp[2] + hv * (j as f64 + dj as f64 * m), hint).0;
+                            if fm * fa > 0.0 {
+                                a = m;
+                                fa = fm;
+                            } else {
+                                c = m;
+                            }
+                        }
+                        let m = 0.5 * (a + c);
+                        let x = [bp[0] + hu * (i as f64 + di as f64 * m), bp[2] + hv * (j as f64 + dj as f64 * m)];
+                        if abs(gv(x[0], x[1], hint).0) <= 1e3 * tol {
+                            seeds.push(x);
+                        }
                     }
                 }
             }
         }
+        seeds
+    };
+    let mut seeds = scan(nu, nv, &mut hint);
+    if nu2 > nu || nv2 > nv {
+        let extra = scan(nu2, nv2, &mut hint);
+        seeds.extend(extra);
     }
     let inbox = |x: V2| -> bool {
         (per[0] > 0.0 || (x[0] >= bp[0] - 1e-12 && x[0] <= bp[1] + 1e-12)) && (per[1] > 0.0 || (x[1] >= bp[2] - 1e-12 && x[1] <= bp[3] + 1e-12))
@@ -966,8 +1013,26 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
             pts.extend(bl.iter().rev());
             pts.extend(a.iter().skip(if bl.is_empty() { 0 } else { 1 }));
         }
+        // seeds this branch passes (by its segments: steps grow to many grid cells)
+        let seg_near = |s: V2, a: V2, b: V2| -> f64 {
+            let mut a = a;
+            let mut b = b;
+            for k in 0..2 {
+                if per[k] > 0.0 {
+                    let sh = per[k] * round((s[k] - a[k]) / per[k]);
+                    a[k] += sh;
+                    b[k] += sh;
+                }
+            }
+            let (ax, ay, bx, by, sx, sy) = (a[0] / hu, a[1] / hv, b[0] / hu, b[1] / hv, s[0] / hu, s[1] / hv);
+            let (dx, dy) = (bx - ax, by - ay);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 1e-300 { (((sx - ax) * dx + (sy - ay) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let (ex, ey) = (ax + t * dx - sx, ay + t * dy - sy);
+            sqrt(ex * ex + ey * ey)
+        };
         for (k, s) in seeds.iter().enumerate() {
-            if !used[k] && pts.iter().any(|x| near(*x, *s) < 0.75) {
+            if !used[k] && (pts.iter().any(|x| near(*x, *s) < 0.75) || pts.windows(2).any(|w| seg_near(*s, w[0], w[1]) < 0.75)) {
                 used[k] = true;
             }
         }
@@ -1000,6 +1065,29 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
         out.push(Branch { c, t, closed, tangent: false });
     }
     Ok(Ss::Curves(out))
+}
+
+/// A closed traced branch fitted again to start (and end) at parameter t of its curve,
+/// so a vertex there needs no second vertex at the old start.
+pub fn restart_closed(g: &mut Geo, br: &Branch, t: f64, s1: u32, s2: u32, tol: f64) -> R<Branch> {
+    let per = br.t[1] - br.t[0];
+    let n = match &g.curves[br.c as usize] {
+        Curve::Nurbs(h) => (h.n[0] as usize).clamp(16, 512),
+        _ => 128,
+    };
+    let mut pts: Vec<V3> = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let mut u = t + per * k as f64 / n as f64;
+        if u > br.t[1] {
+            u -= per;
+        }
+        let x = onto_both(g, s1, s2, eval::curve(g, br.c, u.clamp(br.t[0], br.t[1])).p);
+        if pts.last().map_or(true, |q| dist(*q, x) > 1e-9 * (1.0 + len(x))) || k == n {
+            pts.push(x);
+        }
+    }
+    let (c, tt) = fit_refined(g, s1, s2, pts, tol)?;
+    Ok(Branch { c, t: tt, closed: true, tangent: br.tangent })
 }
 
 /// Point on both surfaces nearest to x (Newton on the two distance functions).
@@ -1074,6 +1162,20 @@ pub fn deviation(g: &Geo, c: u32, t: [f64; 2], s1: u32, s2: u32) -> f64 {
         m = m.max(abs(fval(g, s1, p, &mut h1).0)).max(abs(fval(g, s2, p, &mut h2).0));
     }
     m
+}
+
+/// Size of the smallest closed contour surface s can cut within the 3D box b: its
+/// radius (the least one over the box for a cone, the tube for a torus); INF if unknown.
+fn feature(g: &Geo, s: u32, b: &[f64; 6]) -> f64 {
+    match &g.surfs[s as usize] {
+        Surf::Cyl { r, .. } | Surf::Sphere { r, .. } | Surf::Torus { r, .. } => *r,
+        Surf::Cone { r, a, .. } => {
+            let v = param_box(g, s, b);
+            let (r0, r1) = (r + v[2] * sin(*a), r + v[3] * sin(*a));
+            if r0 * r1 <= 0.0 { 0.05 * dist([b[0], b[1], b[2]], [b[3], b[4], b[5]]) } else { min(abs(r0), abs(r1)) }
+        }
+        _ => f64::INFINITY,
+    }
 }
 
 /// Parameter box of surface s covering the 3D box b (for the public API).

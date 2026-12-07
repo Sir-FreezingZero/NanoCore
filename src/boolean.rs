@@ -611,6 +611,7 @@ impl<'a> B<'a> {
     fn face_face(&mut self) -> R<()> {
         let tol = self.tol;
         let n = self.faces.len();
+        let mut pending: Vec<(usize, usize, isect::Branch, Vec<(f64, u32)>, [f64; 6])> = Vec::new();
         for a in 0..n {
             for b in a + 1..n {
                 if self.faces[a].owner == self.faces[b].owner || !boxes_meet(&self.faces[a].b3, &self.faces[b].b3) {
@@ -673,9 +674,38 @@ impl<'a> B<'a> {
                     }
                 }
                 for (br, ex) in brs.into_iter().zip(extra) {
-                    self.branch(a, b, br, ex)?;
+                    pending.push((a, b, br, ex, bx));
                 }
             }
+        }
+        // with three or more arguments, a branch of faces a, b can cross a face c of a
+        // third argument inside all three faces: no edge passes there, so the point is
+        // made a vertex here, before any branch is cut, so every branch through it
+        // (a-b, a-c, b-c) is split there
+        if self.args.len() > 2 {
+            for (a, b, br, _, bx) in &pending {
+                let (oa, ob) = (self.faces[*a].owner, self.faces[*b].owner);
+                for c in 0..n {
+                    let fc = &self.faces[c];
+                    if fc.owner == oa || fc.owner == ob || !boxes_meet(bx, &fc.b3) {
+                        continue;
+                    }
+                    let Some(hs) = isect::curve_surf(&self.st.g, br.c, br.t[0], br.t[1], fc.s, tol) else { continue };
+                    for h in hs {
+                        let inside = |x: usize, st: &Store, faces: &[FInfo]| -> bool {
+                            let (u, v, _) = eval::invert(&st.g, faces[x].s, h.p, None, [-1e9, 1e9, -1e9, 1e9]);
+                            in_face(st, &faces[x], [u, v], h.p, 10.0 * tol) == 1
+                        };
+                        // strictly inside: on a boundary the edge/face hits already did it
+                        if inside(c, self.st, &self.faces) && inside(*a, self.st, &self.faces) && inside(*b, self.st, &self.faces) {
+                            self.vtx(h.p)?;
+                        }
+                    }
+                }
+            }
+        }
+        for (a, b, br, ex, _) in pending {
+            self.branch(a, b, br, ex)?;
         }
         Ok(())
     }
@@ -727,9 +757,24 @@ impl<'a> B<'a> {
                 ps.push((t, v));
             }
         }
-        let g = &self.st.g;
+        // a traced closed branch is a B-spline over one period, not periodic: fitted again
+        // to start at its first vertex, so no piece runs past its end
+        let mut br = br;
+        if br.closed && !ps.is_empty() && matches!(self.st.g.curves[br.c as usize], crate::geom::Curve::Nurbs(_)) {
+            let per = br.t[1] - br.t[0];
+            let (t0, v0) = ps.iter().fold(ps[0], |a, &b| if b.0 < a.0 { b } else { a });
+            if t0 - br.t[0] > 1e-9 * per && br.t[1] - t0 > 1e-9 * per {
+                let (sa, sb) = (self.faces[a].s, self.faces[b].s);
+                br = isect::restart_closed(&mut self.st.g, &br, t0, sa, sb, tol)?;
+                let g = &self.st.g;
+                for x in ps.iter_mut() {
+                    x.0 = if x.1 == v0 { br.t[0] } else { eval::project_curve(g, br.c, br.t[0], br.t[1], self.st.v[x.1 as usize].p).0 };
+                }
+            }
+        }
         ps.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
         ps.dedup_by(|x, y| x.1 == y.1);
+        let g = &self.st.g;
         let per = if br.closed { br.t[1] - br.t[0] } else { 0.0 };
         if br.closed && ps.len() > 1 {
             // same vertex at both ends of the period
@@ -758,6 +803,26 @@ impl<'a> B<'a> {
             for k in 0..ps.len().saturating_sub(1) {
                 segs.push((ps[k].0, ps[k + 1].0, ps[k].1, ps[k + 1].1));
             }
+        }
+        // a traced closed branch is a B-spline over one period, not periodic: a piece
+        // running past its end is split there (at a new vertex) instead of extrapolated
+        if br.closed && !ps.is_empty() && matches!(g.curves[br.c as usize], crate::geom::Curve::Nurbs(_)) {
+            let eps = 1e-9 * per;
+            let mut s2 = Vec::new();
+            for (ta, tb, va, vb) in segs {
+                if tb <= br.t[1] + eps {
+                    s2.push((ta, tb, va, vb));
+                } else if ta >= br.t[1] - eps {
+                    s2.push((ta - per, tb - per, va, vb));
+                } else if tb - per <= br.t[0] + eps {
+                    s2.push((ta, br.t[1], va, vb));
+                } else {
+                    let w = self.vtx(eval::curve(&self.st.g, br.c, br.t[0]).p)?;
+                    s2.push((ta, br.t[1], va, w));
+                    s2.push((br.t[0], tb - per, w, vb));
+                }
+            }
+            segs = s2;
         }
         for (ta, tb, va, vb) in segs {
             if tb - ta <= 1e-12 * (1.0 + abs(ta)) {
@@ -1004,15 +1069,21 @@ impl<'a> B<'a> {
         let s = self.faces[fi].s;
         let n = hs.len();
         let g = &self.st.g;
-        // departure and arrival directions (chords a short way along the 2D curve)
-        let dir = |h: &Half, at_end: bool, frac: f64| -> f64 {
+        // departure and arrival directions: chords the same short 2D length along every
+        // curve, so curves leaving a node tangentially are told apart by their bending
+        // (equal parameter fractions would turn equal angles on any two circles)
+        let ub = self.faces[fi].uvb;
+        let size = max(ub[1] - ub[0], ub[3] - ub[2]).max(1e-12);
+        let dir = |h: &Half, at_end: bool, dl: f64| -> f64 {
             let (t0, t1) = if at_end { (h.t[1], h.t[0]) } else { (h.t[0], h.t[1]) };
-            let p = eval::curve2(g, h.c2, t0)[0];
-            let q = eval::curve2(g, h.c2, t0 + (t1 - t0) * frac)[0];
+            let [p, d1, _] = eval::curve2(g, h.c2, t0);
+            let sp = sqrt(d1[0] * d1[0] + d1[1] * d1[1]);
+            let dt = if sp > 1e-300 { min(dl * size / sp, 0.45 * abs(t1 - t0)) } else { 1e-4 * abs(t1 - t0) };
+            let q = eval::curve2(g, h.c2, t0 + dt * if t1 >= t0 { 1.0 } else { -1.0 })[0];
             atan2(q[1] - p[1], q[0] - p[0])
         };
-        let dep: Vec<(f64, f64)> = hs.iter().map(|h| (dir(h, false, 1e-4), dir(h, false, 0.05))).collect();
-        let arr: Vec<f64> = hs.iter().map(|h| dir(h, true, 1e-4)).collect();
+        let dep: Vec<(f64, f64)> = hs.iter().map(|h| (dir(h, false, 1e-5), dir(h, false, 0.01))).collect();
+        let arr: Vec<f64> = hs.iter().map(|h| dir(h, true, 1e-5)).collect();
         // nodes: same vertex and within the vertex's tolerance mapped to (u, v)
         let b = self.faces[fi].uvb;
         let cap = [1e-4 * (b[1] - b[0]).max(1e-9), 1e-4 * (b[3] - b[2]).max(1e-9)];
@@ -1073,12 +1144,19 @@ impl<'a> B<'a> {
             }
         }
         // signed areas (sampled) -> outer loops and holes
+        // loop polygons fine enough to tell nested loops apart: arcs by angle (a whole
+        // circle in 8 chords is an octagon whose sides cut 8% of its radius away)
         let poly = |lp: &Vec<usize>| -> Vec<V2> {
             let mut out = Vec::new();
             for &k in lp {
                 let h = hs[k];
-                for i in 0..8 {
-                    out.push(eval::curve2(g, h.c2, h.t[0] + (h.t[1] - h.t[0]) * i as f64 / 8.0)[0]);
+                let ns = match &g.curves2[h.c2 as usize] {
+                    crate::geom::Curve2::Line { .. } => 1,
+                    crate::geom::Curve2::Conic { .. } => (ceil(abs(h.t[1] - h.t[0]) / (TAU / 128.0)) as usize).clamp(8, 256),
+                    crate::geom::Curve2::Nurbs(_) => 32,
+                };
+                for i in 0..ns {
+                    out.push(eval::curve2(g, h.c2, h.t[0] + (h.t[1] - h.t[0]) * i as f64 / ns as f64)[0]);
                 }
             }
             out
