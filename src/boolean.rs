@@ -507,6 +507,8 @@ impl<'a> B<'a> {
 
     fn edge_face(&mut self) -> R<()> {
         let tol = self.tol;
+        // boxes of the faces' boundary edges (for the crossings of edges lying in a face)
+        let mut boxes: alloc::collections::BTreeMap<u32, [f64; 6]> = alloc::collections::BTreeMap::new();
         for slot in 0..self.edges.len() {
             let (e, owner) = self.edges[slot];
             let ed = self.st.e[e.i()];
@@ -531,6 +533,16 @@ impl<'a> B<'a> {
                             if ed2.c == NONE {
                                 continue;
                             }
+                            // edges whose boxes are apart cannot cross
+                            let b2 = *boxes.entry(e2.idx()).or_insert_with(|| {
+                                let mut b = [INF, INF, INF, -INF, -INF, -INF];
+                                mass::edge_box(self.st, e2, &mut b);
+                                b
+                            });
+                            let m = ftol + ed2.tol;
+                            if (0..3).any(|k| b2[k] > eb[k + 3] + m || eb[k] > b2[k + 3] + m) {
+                                continue;
+                            }
                             let g = &self.st.g;
                             let ca = |t: f64| {
                                 let d = eval::curve(g, ed.c, t);
@@ -540,7 +552,24 @@ impl<'a> B<'a> {
                                 let d = eval::curve(g, ed2.c, t);
                                 (d.p, d.d1)
                             };
-                            let xs = isect::curve_curve(&ca, ed.t, &cb, ed2.t, ftol + ed2.tol);
+                            let xs = match (g.curves[ed.c as usize], g.curves[ed2.c as usize]) {
+                                // two lines: their closest points (parallel ones overlap or
+                                // miss; the general search handles those)
+                                (crate::geom::Curve::Line { o: o1, d: d1 }, crate::geom::Curve::Line { o: o2, d: d2 }) if 1.0 - dot(d1, d2) * dot(d1, d2) > 1e-12 => {
+                                    let w = sub(o1, o2);
+                                    let (bb, dd, ee) = (dot(d1, d2), dot(d1, w), dot(d2, w));
+                                    let den = 1.0 - bb * bb;
+                                    let (s1, s2) = ((bb * ee - dd) / den, (ee - bb * dd) / den);
+                                    let inr = |t: f64, r: [f64; 2]| t >= r[0] - m && t <= r[1] + m;
+                                    let dd_ = dist(madd(o1, d1, s1), madd(o2, d2, s2));
+                                    if dd_ <= m && inr(s1, ed.t) && inr(s2, ed2.t) {
+                                        alloc::vec![(s1.clamp(ed.t[0], ed.t[1]), s2.clamp(ed2.t[0], ed2.t[1]), dd_)]
+                                    } else {
+                                        Vec::new()
+                                    }
+                                }
+                                _ => isect::curve_curve(&ca, ed.t, &cb, ed2.t, m),
+                            };
                             for (ta, tb, _) in xs {
                                 let p = eval::curve(&self.st.g, ed.c, ta).p;
 #[cfg(feature = "debug")]
@@ -838,6 +867,12 @@ impl<'a> B<'a> {
         // vertices on this branch: edge/face hits of a's edges on b and b's edges on a,
         // plus crossings with other branches
         let mut ps: Vec<(f64, u32)> = extra;
+        // only points in both faces' boxes can be on the branch's pieces (which lie in
+        // both faces): the projections (the costly part) are spared the rest
+        let (ba, bb) = (self.faces[a].b3, self.faces[b].b3);
+        let near = |p: V3, m: f64| (0..3).all(|k| p[k] >= ba[k].max(bb[k]) - m && p[k] <= ba[k + 3].min(bb[k + 3]) + m);
+        let ea: Vec<u32> = self.st.explore(self.faces[a].f, Kind::Edge).iter().map(|x| x.idx()).collect();
+        let eb: Vec<u32> = self.st.explore(self.faces[b].f, Kind::Edge).iter().map(|x| x.idx()).collect();
         for &(slot, fidx, v) in &self.hits {
             let owner_face = |x: usize| self.faces[x].owner;
             let (fe, ff) = (self.edges[slot as usize].1, fidx as usize);
@@ -846,12 +881,14 @@ impl<'a> B<'a> {
                 continue;
             }
             // the edge must belong to the other face of the pair
-            let other = if ff == b { a } else { b };
             let e = self.edges[slot as usize].0;
-            if !self.st.explore(self.faces[other].f, Kind::Edge).iter().any(|x| x.idx() == e.idx()) {
+            if !(if ff == b { &ea } else { &eb }).contains(&e.idx()) {
                 continue;
             }
             let p = self.st.v[v as usize].p;
+            if !near(p, 10.0 * tol + self.st.v[v as usize].tol) {
+                continue;
+            }
             let (t, d) = eval::project_curve(g, br.c, br.t[0], br.t[1], p);
             if d <= 10.0 * tol + self.st.v[v as usize].tol {
                 ps.push((t, v));
@@ -865,6 +902,9 @@ impl<'a> B<'a> {
                 continue;
             }
             let vt = self.st.v[v as usize].tol;
+            if !near(p, 10.0 * tol + vt) {
+                continue;
+            }
             let (t, d) = eval::project_curve(&self.st.g, br.c, br.t[0], br.t[1], p);
             if d > 10.0 * tol + vt {
                 continue;

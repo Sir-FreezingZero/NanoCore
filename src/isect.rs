@@ -250,6 +250,29 @@ pub fn nsamples(g: &Geo, c: u32, t0: f64, t1: f64) -> usize {
 /// Curve/surface intersection of 3D curve c over [t0, t1] with surface s. Returns the
 /// hits, or None when the curve lies on the surface (all samples within `tol`).
 pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option<Vec<Hit>> {
+    // a line and a plane: the one crossing, in closed form (the commonest pair by far)
+    if let (Curve::Line { o, d }, Surf::Plane { f }) = (&g.curves[c as usize], &g.surfs[s as usize]) {
+        let h = |t: f64| dot(sub(madd(*o, *d, t), f.o), f.z);
+        let (h0, h1) = (h(t0), h(t1));
+        if abs(h0) <= tol && abs(h1) <= tol {
+            return None;
+        }
+        let dn = dot(*d, f.z);
+        let mut out = Vec::new();
+        let t = if abs(h0) <= tol {
+            Some(t0)
+        } else if abs(h1) <= tol {
+            Some(t1)
+        } else if (h0 < 0.0) != (h1 < 0.0) && dn != 0.0 {
+            Some(clamp(t0 - h0 / dn, t0, t1))
+        } else {
+            None
+        };
+        if let Some(t) = t {
+            out.push(hit_at(g, s, madd(*o, *d, t), t, abs(dn) < 1e-3 * len(*d)));
+        }
+        return Some(out);
+    }
     let n = nsamples(g, c, t0, t1);
     let mut hint = None;
     let on = (0..=8).all(|i| abs(fval(g, s, eval::curve(g, c, t0 + (t1 - t0) * i as f64 / 8.0).p, &mut hint).0) <= tol);
