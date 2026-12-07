@@ -498,6 +498,11 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
   the same within tolerance. This replaced chord directions at two fixed lengths with
   1e-4/1e-3 angle tie windows. Fixes CSG seed 1 part 114 (torus groove, sphere, drill:
   was NotClosed, now OCCT's volume); no other result changed.
+- Point-to-circle/ellipse projection is exact: the foot-point condition is a quartic in
+  tan(t/2), whose real roots are isolated between its derivatives' roots (inside twice
+  Cauchy's bound) and bisected to the last bit; the foot is the nearest of those in range,
+  t = PI and the ends. This replaced samples scaled by the axis ratio (capped at 128x).
+  Test `ellipse_projection_is_exact` (ratios up to 70000:1, arcs, off-plane points).
 - Pocket corners with three concave fillets: spherical corner.
 
 ### Fillet every edge (mixed corners)

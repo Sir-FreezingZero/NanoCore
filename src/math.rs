@@ -377,6 +377,54 @@ pub fn dist(a: V3, b: V3) -> f64 {
     len(sub(a, b))
 }
 /// Unit vector, or None if shorter than `eps`.
+/// Real roots of the polynomial c[0] + c[1] x + ... (sorted): each monotone stretch
+/// between its derivative's roots (inside the Cauchy bound) holding a sign change is
+/// bisected to the last bit.
+pub fn poly_roots(c: &[f64]) -> alloc::vec::Vec<f64> {
+    let mut n = c.len();
+    while n > 0 && c[n - 1] == 0.0 {
+        n -= 1;
+    }
+    let c = &c[..n];
+    if n < 2 {
+        return alloc::vec::Vec::new();
+    }
+    if n == 2 {
+        return alloc::vec![-c[0] / c[1]];
+    }
+    let p = |x: f64| c.iter().rev().fold(0.0, |s, &k| s * x + k);
+    let d: alloc::vec::Vec<f64> = (1..n).map(|i| c[i] * i as f64).collect();
+    // twice Cauchy's bound: a root can lie just inside Cauchy's own, where the sign
+    // evaluated there is lost to rounding
+    let m = 2.0 * (1.0 + c[..n - 1].iter().fold(0.0f64, |s, &k| s.max(abs(k / c[n - 1]))));
+    let mut ks = alloc::vec![-m];
+    ks.extend(poly_roots(&d).into_iter().filter(|&x| x > -m && x < m));
+    ks.push(m);
+    let mut out = alloc::vec::Vec::new();
+    for w in ks.windows(2) {
+        let (mut lo, mut hi) = (w[0], w[1]);
+        let (pl, ph) = (p(lo), p(hi));
+        if pl == 0.0 {
+            if out.last() != Some(&lo) {
+                out.push(lo);
+            }
+            continue;
+        }
+        if (pl < 0.0) == (ph < 0.0) {
+            continue;
+        }
+        loop {
+            let x = 0.5 * (lo + hi);
+            if x == lo || x == hi {
+                break;
+            }
+            if (p(x) < 0.0) == (pl < 0.0) { lo = x } else { hi = x }
+        }
+        out.push(if abs(p(lo)) <= abs(p(hi)) { lo } else { hi });
+    }
+    out
+}
+
 pub fn unit(a: V3, eps: f64) -> Option<V3> {
     let l = len(a);
     if l <= eps || !l.is_finite() {

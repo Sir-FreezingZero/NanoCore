@@ -595,13 +595,32 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
         let t = clamp(dot(sub(q, *o), *d), t0, t1);
         return (t, dist(madd(*o, *d, t), q));
     }
-    // a long thin ellipse (a plane nearly along a cylinder) needs its samples as dense as
-    // its ends are sharp: Newton from a coarse sample at an end climbs to the end's maximum
-    let n_: usize = match &g.curves[c as usize] {
-        Curve::Conic { a, b, .. } if a.min(*b) > 0.0 => (32.0 * (a.max(*b) / a.min(*b)).min(128.0)) as usize,
-        _ => 32,
+    // circle or ellipse: exactly. The distance is stationary where
+    // (a^2-b^2) sin t cos t - a X sin t + b Y cos t = 0 (X, Y: q in the conic's plane),
+    // a quartic in u = tan(t/2); the foot is the nearest of its roots in range, t = PI
+    // (u infinite) and the range's ends
+    if let Curve::Conic { f, a, b } = &g.curves[c as usize] {
+        let w = sub(q, f.o);
+        let (x, y) = (*a * dot(w, f.x), *b * dot(w, f.y()));
+        let k = a * a - b * b;
+        let full = t1 - t0 >= TAU * (1.0 - 1e-12);
+        let mut ts = alloc::vec![t0, t1, PI];
+        ts.extend(poly_roots(&[y, 2.0 * (k - x), 0.0, -2.0 * (k + x), -y]).into_iter().map(|u| 2.0 * atan(u)));
+        let (mut bt, mut bd) = (t0, f64::MAX);
+        for t in ts {
+            // into [t0, t0 + 2 PI): in range when not past t1
+            let t = t0 + rem(t - t0, TAU);
+            let t = if full || t <= t1 { t } else if t - t1 < t0 + TAU - t { t1 } else { t0 };
+            let d = dist(curve(g, c, t).p, q);
+            if d < bd {
+                bd = d;
+                bt = t;
+            }
+        }
+        return (bt, bd);
     }
-    .max(32);
+    // other curves: the nearest of 32 samples, polished by Newton
+    let n_ = 32;
     let (mut bt, mut bd) = (t0, f64::MAX);
     for i in 0..=n_ {
         let t = t0 + (t1 - t0) * i as f64 / n_ as f64;

@@ -555,3 +555,45 @@ fn loop_walk_orders_curves_where_they_part() {
     println!("volume {:.9}", v);
     assert!((v - 37449.674745796).abs() < 1e-5);
 }
+
+/// Point-to-conic projection is exact (roots of the foot-point quartic), however thin
+/// the ellipse: checked against a dense search refined by golden section, on whole
+/// ellipses and arcs, points inside, outside, near the ends and off the plane.
+#[test]
+fn ellipse_projection_is_exact() {
+    use nano_kernel::geom::Geo;
+    let mut g = Geo::default();
+    let mut seed = 12345u64;
+    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 11) as f64 / (1u64 << 53) as f64 };
+    for &(a, b) in &[(5.0, 5.0), (10.0, 3.0), (100.0, 0.5), (2000.0, 1.0), (700.0, 0.01)] {
+        let c = g.conic(fr([1., 2., 3.], unit([0.3, -0.4, 1.0], 1e-12).unwrap()), a, b).unwrap();
+        for k in 0..40 {
+            let (t0, t1) = if k % 2 == 0 { (0.0, TAU) } else { let s = rnd() * TAU; (s, s + 0.2 + rnd() * 5.0) };
+            let ang = rnd() * TAU;
+            let rr = [0.0, 0.5, 0.99, 1.0, 1.5, 3.0][k % 6];
+            let e = nano_kernel::eval::curve(&g, c, ang);
+            let o = nano_kernel::eval::curve(&g, c, ang + PI);
+            let q = add(madd(o.p, sub(e.p, o.p), 0.5 + 0.5 * rr), [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5]);
+            let (t, d) = nano_kernel::eval::project_curve(&g, c, t0, t1, q);
+            assert!(t >= t0 - 1e-12 && t <= t1 + 1e-12);
+            let f = |t: f64| dist(nano_kernel::eval::curve(&g, c, t).p, q);
+            // dense samples; every sampled local minimum refined by golden section
+            let n = 100_000;
+            let h = (t1 - t0) / n as f64;
+            let ds: Vec<f64> = (0..=n).map(|i| f(t0 + h * i as f64)).collect();
+            let mut best = ds[0].min(ds[n]);
+            for i in 1..n {
+                if ds[i] <= ds[i - 1] && ds[i] <= ds[i + 1] {
+                    let (mut lo, mut hi) = (t0 + h * (i - 1) as f64, t0 + h * (i + 1) as f64);
+                    for _ in 0..100 {
+                        let (m1, m2) = (lo + 0.382 * (hi - lo), hi - 0.382 * (hi - lo));
+                        if f(m1) < f(m2) { hi = m2 } else { lo = m1 }
+                    }
+                    best = best.min(f(0.5 * (lo + hi)));
+                }
+            }
+            assert!((d - f(t)).abs() < 1e-12 * a.max(b));
+            assert!(d <= best + 1e-9 * a.max(b), "a {a} b {b} k {k}: {d} vs {best}");
+        }
+    }
+}
