@@ -544,3 +544,13 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
   removes 30.8013938 (chord, OCCT 30.80142) vs 30.7882017 (arc). Ours now uses chords.
 - f24_38 stays apart by 4e-7 in volume: the corners where two chamfers along a sphere's
   circles meet beside a straight edge are built differently (both valid).
+
+### Feature battery (tools/features_defs.json)
+
+The part language now has revolve and loft tools and an offset step (tests/parts/parts.mjs,
+tools/occt_parts.py). 13 parts: pulleys (with a keyway), a flanged bushing with a polar
+hole pattern, a knob with a fillet, a half revolution, a revolution about x with a cross
+hole, ruled and smooth lofts (frustum, twisted, three sections, a hollow duct), offsets.
+11 match OCCT; on the other two OCCT's offset gives no solid and ours equal the closed
+forms exactly (an L bracket shrunk by 1: 5298.0088514; a plate with two holes grown by 1:
+13105.9137978).

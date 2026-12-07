@@ -10,6 +10,7 @@
 //   (SEL.optional: an empty selection skips the step instead of failing)
 //   ["mirror", point, normal]          p = p fused with its mirror image
 // TOOL:
+//   ["revolve", polygon, axisOrigin, axisDir, angle]  ["loft", [polygon, ...], ruled?]  step ["offset", d]
 //   ["box", dx, dy, dz, origin]  ["cyl", r, h, origin, axis?]  ["cone", r1, r2, h, origin, axis?]
 //   ["sphere", r, centre]  ["torus", R, r, centre, axis?]  ["prism", [[x,y,z]...], vector]
 //   ["polar", n, angle, centre, axis, TOOL]  n copies turned by angle about the axis
@@ -34,6 +35,8 @@ export function tool(k, t) {
     case 'sphere': return [k.sphere(t[1], frame(t[2]))];
     case 'torus': return [k.torus(t[1], t[2], frame(t[3], t[4]))];
     case 'prism': return [k.extrude(k.planarFace([k.polygon(t[1])]), t[2])];
+    case 'revolve': return [k.revolve(k.planarFace([k.polygon(t[1])]), t[2], t[3], t[4])];
+    case 'loft': return [k.loft(t[1].map((q) => k.polygon(q)), { ruled: !!t[2], solid: true })];
     case 'polar': {
       const base = tool(k, t[5]), out = [];
       for (let i = 0; i < t[1]; i++) for (const s of base) out.push(i ? k.rotate(s, t[3], t[4], i * t[2]) : s);
@@ -69,6 +72,7 @@ export function step(k, p, s) {
     case 'chamfer': { const es = select(k, p, 'edge', s[1]); if (!es.length) { if (s[1].optional) return p; throw new Error('chamfer: no edges selected'); } return k.chamfer(p, es, s[2]); }
     case 'hollow': { const fs = select(k, p, 'face', s[1]); if (!fs.length) { if (s[1].optional) return p; throw new Error('hollow: no faces selected'); } return k.hollow(p, fs, s[2]); }
     case 'mirror': return k.fuse(p, k.mirror(p, s[1], s[2]));
+    case 'offset': return k.offset(p, s[1]);
   }
   throw new Error(`unknown step ${s[0]}`);
 }

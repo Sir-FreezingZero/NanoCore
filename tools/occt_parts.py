@@ -13,7 +13,8 @@ Usage: tools/occt_parts.py [name ...]
 """
 import json, math, os, sys
 from OCP.gp import gp_Pnt, gp_Ax1, gp_Ax2, gp_Dir, gp_Vec, gp_Trsf
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus, BRepPrimAPI_MakePrism
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections, BRepOffsetAPI_MakeOffsetShape
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse, BRepAlgoAPI_Cut, BRepAlgoAPI_Common
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet, BRepFilletAPI_MakeChamfer
@@ -67,6 +68,24 @@ def tool(t):
             p.Add(gp_Pnt(*q))
         p.Close()
         return [BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(p.Wire()).Face(), gp_Vec(*t[2])).Shape()]
+    if k == "revolve":
+        # ["revolve", polygon, axis origin, axis direction, angle]
+        p = BRepBuilderAPI_MakePolygon()
+        for q in t[1]:
+            p.Add(gp_Pnt(*q))
+        p.Close()
+        return [BRepPrimAPI_MakeRevol(BRepBuilderAPI_MakeFace(p.Wire()).Face(), gp_Ax1(gp_Pnt(*t[2]), gp_Dir(*t[3])), t[4]).Shape()]
+    if k == "loft":
+        # ["loft", [polygon, ...], ruled]
+        m = BRepOffsetAPI_ThruSections(True, bool(t[2]) if len(t) > 2 else False)
+        for sec in t[1]:
+            p = BRepBuilderAPI_MakePolygon()
+            for q in sec:
+                p.Add(gp_Pnt(*q))
+            p.Close()
+            m.AddWire(p.Wire())
+        m.Build()
+        return [m.Shape()]
     if k == "polar":
         base, out = tool(t[5]), []
         for i in range(t[1]):
@@ -150,6 +169,10 @@ def step(p, s):
             l.Append(f)
         m = BRepOffsetAPI_MakeThickSolid()
         m.MakeThickSolidByJoin(p, l, -s[2], 1e-7, BRepOffset_Skin, False, False, GeomAbs_Arc)
+        return m.Shape()
+    if k == "offset":
+        m = BRepOffsetAPI_MakeOffsetShape()
+        m.PerformByJoin(p, s[1], 1e-7, BRepOffset_Skin, False, False, GeomAbs_Arc)
         return m.Shape()
     if k == "mirror":
         tr = gp_Trsf()
