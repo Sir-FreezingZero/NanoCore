@@ -494,3 +494,20 @@ fn planes_through_a_cone_apex() {
     assert!(nano_kernel::valid::check(&st, r).ok());
     assert!((mass::props(&st, r).unwrap().volume - 7514.112430705).abs() < 1e-5);
 }
+
+/// Chamfer distances on a face curved across the edge are chords (OCCT's convention):
+/// a hemisphere's rim, d 1 on both faces: removed 30.8013938 (closed form, chord on the
+/// sphere; the arc-length reading gives 30.7882017). OCCT 30.80142.
+#[test]
+fn chamfer_distance_on_a_sphere_is_a_chord() {
+    let mut st = Store::new();
+    let s = sphere(&mut st, fr([0.; 3], [0., 0., 1.]), 10.).unwrap();
+    let b = make_box(&mut st, fr([-15., -15., 0.], [0., 0., 1.]), 30., 30., 30.).unwrap();
+    let h = boolean(&mut st, Op::Common, &[s, b], 0.0).unwrap();
+    let v0 = mass::props(&st, h).unwrap().volume;
+    let e: Vec<S> = st.explore(h, Kind::Edge).into_iter().filter(|e| { let bb = mass::bbox(&st, *e).unwrap(); bb[5].abs() < 1e-9 && bb[3] - bb[0] > 1.0 }).collect();
+    let r = nano_kernel::blend::blend(&mut st, h, &e, nano_kernel::blend::Blend::Chamfer(1.0, 1.0), &[]).unwrap();
+    let d = v0 - mass::props(&st, r).unwrap().volume;
+    println!("removed {:.9}", d);
+    assert!((d - 30.801393799).abs() < 1e-6);
+}

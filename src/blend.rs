@@ -243,13 +243,16 @@ fn foot(t: T2, p: V2) -> V2 {
 }
 
 /// Point at arc length s from e along a trace, in direction `into`.
+/// The point of the trace at straight distance s from e (OCCT's chamfer distances: the
+/// chord, not the arc, on a face curved across the edge).
 fn along(t: T2, e: V2, into: V2, s: f64) -> V2 {
     match t {
         T2::L(..) => v2(e, into, s),
         T2::C(c, r) => {
             let w = d2v(e, c);
             let sg = if w[0] * into[1] - w[1] * into[0] > 0.0 { 1.0 } else { -1.0 };
-            let (sn, cs) = sincos(sg * s / r);
+            let ang = 2.0 * asin((0.5 * s / r).min(1.0));
+            let (sn, cs) = sincos(sg * ang);
             [c[0] + w[0] * cs - w[1] * sn, c[1] + w[0] * sn + w[1] * cs]
         }
     }

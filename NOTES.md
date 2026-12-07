@@ -536,3 +536,11 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
 - f23_164: OCCT's area is 200 pi too large (the hole's two disc faces kept inside a box
   whose faces the hole is tangent to); the volume agrees and ours is the closed form.
 - CSG seed 23 (no tori): 199/200, the other OCCT's.
+
+### Chamfer distances on curved faces: chords (blend seed 24)
+
+- On a face curved across the edge (a sphere's), OCCT measures a chamfer's distance as
+  the straight distance from the edge, not along the face: a hemisphere's rim with d 1
+  removes 30.8013938 (chord, OCCT 30.80142) vs 30.7882017 (arc). Ours now uses chords.
+- f24_38 stays apart by 4e-7 in volume: the corners where two chamfers along a sphere's
+  circles meet beside a straight edge are built differently (both valid).
