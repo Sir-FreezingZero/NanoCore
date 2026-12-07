@@ -441,7 +441,19 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
             let pm = solve_point(st, &[sa, sb], om, ltol)?;
             let mut bb = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
             mass::edge_box(st, es, &mut bb);
-            for q in [p0, p1, pm] {
+            // the new curve's extent: points of the old edge carried onto both new surfaces
+            // (an offset curve can be larger than the old one: a hole's grows with it)
+            let mut qs = alloc::vec![p0, p1, pm];
+            for i in 1..8 {
+                if i == 4 {
+                    continue;
+                }
+                let o = eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0).p;
+                if let Ok(q) = solve_point(st, &[sa, sb], o, ltol) {
+                    qs.push(q);
+                }
+            }
+            for q in &qs {
                 for k in 0..3 {
                     bb[k] = bb[k].min(q[k]);
                     bb[k + 3] = bb[k + 3].max(q[k]);
@@ -457,7 +469,7 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
             let isect::Ss::Curves(brs) = isect::surf_surf(&mut st.g, sa, ba, sb, bbx, &bb, ltol)? else { return fail(Code::Geometry, *e, 2.0) };
             let mut best: Option<(f64, isect::Branch)> = None;
             for br in brs {
-                let dd = [p0, p1, pm].iter().map(|q| eval::project_curve(&st.g, br.c, br.t[0], br.t[1], *q).1).fold(0.0, max);
+                let dd = qs.iter().map(|q| eval::project_curve(&st.g, br.c, br.t[0], br.t[1], *q).1).fold(0.0, max);
                 if best.map_or(true, |b| dd < b.0) {
                     best = Some((dd, br));
                 }
@@ -663,7 +675,7 @@ pub fn offset(st: &mut Store, shape: S, d: f64, join: Join) -> R<S> {
         if gap.is_empty() {
             return Ok(s);
         }
-        let r = blend::blend(st, s, &gap, Blend::Fillet(abs(d)), &[])?;
+        let r = gap_fill(st, s, &gap, abs(d))?;
         crate::heal::unify(st, r)
     })();
     rollback(st, mark, r)
@@ -698,7 +710,7 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
         let (other, gap) = offset_faces(st, solid, &dist_of, op, join)?;
         st.op_end(op, other);
         let other = valid_or(st, other)?;
-        let other = if gap.is_empty() { other } else { blend::blend(st, other, &gap, Blend::Fillet(abs(t)), &[])? };
+        let other = if gap.is_empty() { other } else { gap_fill(st, other, &gap, abs(t))? };
         if t > 0.0 {
             boolean::boolean(st, Op::Cut, &[solid, other], 0.0)
         } else {
@@ -863,4 +875,14 @@ pub fn draft(st: &mut Store, solid: S, faces: &[S], dir: V3, o: V3, ang: f64) ->
         valid_or(st, rb.shape)
     })();
     rollback(st, mark, r)
+}
+
+/// Arc-join gap fills: fillets without the concave-corner rules (those corners are rounded
+/// differently by an arc join; refused there rather than built another way).
+fn gap_fill(st: &mut Store, s: S, gap: &[S], r: f64) -> R<S> {
+    use core::sync::atomic::Ordering::Relaxed;
+    blend::CONCAVE_CORNERS.store(false, Relaxed);
+    let x = blend::blend(st, s, gap, Blend::Fillet(r), &[]);
+    blend::CONCAVE_CORNERS.store(true, Relaxed);
+    x
 }

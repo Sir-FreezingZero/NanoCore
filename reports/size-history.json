@@ -508,5 +508,35 @@
    "io": 19827,
    "reserve": 0
   }
+ },
+ {
+  "label": "blends22",
+  "files": {
+   "dist/nano.wasm": 596278,
+   "dist/nano.js": 13268
+  },
+  "total": 609546,
+  "gzip": 260621,
+  "modules": {
+   "js_glue": 13268,
+   "runtime": 29631,
+   "math": 3038,
+   "core_types": 509,
+   "topo": 26918,
+   "lineage": 6243,
+   "api": 4611,
+   "geom": 55496,
+   "build": 42353,
+   "isect": 44126,
+   "bool": 64752,
+   "blend": 47414,
+   "offset": 60507,
+   "heal": 23662,
+   "mesh": 22182,
+   "query": 26752,
+   "step": 118257,
+   "io": 19827,
+   "reserve": 0
+  }
  }
 ]

@@ -226,3 +226,93 @@ fn torus_with_two_sections_leaving_together() {
     assert!(nano_kernel::valid::check(&st, r).ok());
     assert!((v - want).abs() / want < 1e-9);
 }
+
+/// f22_54: on an L-shaped step, a fillet or chamfer of the step's edge that runs into the
+/// wall standing at its end. The end test probed a point on the continuation of a face
+/// (on the solid's boundary, not inside), so the tool went 2r on into the wall.
+#[test]
+fn blend_ending_against_a_wall() {
+    for (k, want) in [(0, 7.5), (1, 15.0 * (1.0 - core::f64::consts::FRAC_PI_4))] {
+        let mut st = Store::new();
+        let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 17.5, 25., 22.5).unwrap();
+        let c = make_box(&mut st, fr([-7.5, 0., 5.], [0., 0., 1.]), 20., 15., 17.5).unwrap();
+        let a = boolean(&mut st, Op::Cut, &[b, c], 0.0).unwrap();
+        let v0 = mass::props(&st, a).unwrap().volume;
+        let e: Vec<S> = st.explore(a, Kind::Edge).into_iter().filter(|e| {
+            let bb = mass::bbox(&st, *e).unwrap();
+            bb[0].abs() < 1e-9 && bb[3].abs() < 1e-9 && (bb[2] - 5.).abs() < 1e-9 && (bb[5] - 5.).abs() < 1e-9
+        }).collect();
+        assert_eq!(e.len(), 1);
+        let kind = if k == 0 { nano_kernel::blend::Blend::Chamfer(1.0, 1.0) } else { nano_kernel::blend::Blend::Fillet(1.0) };
+        let r = nano_kernel::blend::blend(&mut st, a, &e, kind, &[]).unwrap();
+        let got = v0 - mass::props(&st, r).unwrap().volume;
+        println!("blend {} into a wall: removed {:.9} (exact {:.9})", k, got, want);
+        assert!(nano_kernel::valid::check(&st, r).ok());
+        assert!((got - want).abs() < 1e-6);
+    }
+}
+
+/// As above with the wall at the end leaning (f22_3, f22_17, f22_83): the extended tool is
+/// trimmed by the wall's plane. Two leans (the wall over the step and away from it).
+#[test]
+fn blend_ending_against_an_oblique_wall() {
+    // (top y of the cut prism's leaning side, fillet?, OCCT volume)
+    for (ytop, fil, want) in [(20.773502691896258, true, 6847.275758023), (20.773502691896258, false, 6843.029059684), (9.226497308103742, true, 8146.286186879), (9.226497308103742, false, 8141.970940316)] {
+        let mut st = Store::new();
+        let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 20., 30., 20.).unwrap();
+        let w = polygon(&mut st, &[[-5., 0., 5.], [-5., 15., 5.], [-5., ytop, 25.], [-5., 0., 25.]], true).unwrap();
+        let f = planar_face(&mut st, &[w]).unwrap();
+        let pr = extrude(&mut st, f, [30., 0., 0.]).unwrap();
+        let a = boolean(&mut st, Op::Cut, &[b, pr], 0.0).unwrap();
+        let e: Vec<S> = st.explore(a, Kind::Edge).into_iter().filter(|e| {
+            let bb = mass::bbox(&st, *e).unwrap();
+            bb[0].abs() < 1e-9 && bb[3].abs() < 1e-9 && (bb[2] - 5.).abs() < 1e-9 && (bb[5] - 5.).abs() < 1e-9
+        }).collect();
+        assert_eq!(e.len(), 1);
+        let kind = if fil { nano_kernel::blend::Blend::Fillet(1.0) } else { nano_kernel::blend::Blend::Chamfer(1.0, 1.0) };
+        let r = nano_kernel::blend::blend(&mut st, a, &e, kind, &[]).unwrap();
+        let v = mass::props(&st, r).unwrap().volume;
+        println!("blend at an oblique wall: vol {:.9} (OCCT {:.9}, rel {:.1e})", v, want, (v - want).abs() / want);
+        assert!(nano_kernel::valid::check(&st, r).ok());
+        assert!((v - want).abs() / want < 1e-9);
+        assert_eq!(st.explore(r, Kind::Face).len(), 9);
+    }
+}
+
+/// Fillets of concave edges meeting at a corner (f22_3, f22_83): a rectangular boss's base
+/// (outside corners: the fills, extended, meet in a mitre) and a pocket's floor (inside
+/// corners: the fills overlap). OCCT: boss 4 edges 8.967555, 2 edges 4.387907; pocket 4
+/// edges 8.200592, 2 edges 4.196166 (closed forms: 10(1 - pi/4) per edge, +-(2 - pi/2 - 1/3)
+/// per corner).
+#[test]
+fn concave_fillets_meeting_at_corners() {
+    let prism = 10.0 * (1.0 - core::f64::consts::FRAC_PI_4);
+    let corner = 2.0 - core::f64::consts::FRAC_PI_2 - 1.0 / 3.0;
+    for (boss, z, all4) in [(true, 5.0, true), (true, 5.0, false), (false, 4.0, true), (false, 4.0, false)] {
+        let mut st = Store::new();
+        let a = if boss {
+            let p = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 40., 40., 5.).unwrap();
+            let b = make_box(&mut st, fr([15., 15., 5.], [0., 0., 1.]), 10., 10., 10.).unwrap();
+            boolean(&mut st, Op::Fuse, &[p, b], 0.0).unwrap()
+        } else {
+            let p = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 40., 40., 10.).unwrap();
+            let b = make_box(&mut st, fr([15., 15., 4.], [0., 0., 1.]), 10., 10., 6.).unwrap();
+            boolean(&mut st, Op::Cut, &[p, b], 0.0).unwrap()
+        };
+        let v0 = mass::props(&st, a).unwrap().volume;
+        let e: Vec<S> = st.explore(a, Kind::Edge).into_iter().filter(|e| {
+            let bb = mass::bbox(&st, *e).unwrap();
+            (bb[2] - z).abs() < 1e-9 && (bb[5] - z).abs() < 1e-9 && bb[0] > 14.9 && bb[3] < 25.1 && bb[1] > 14.9 && bb[4] < 25.1
+                && (all4 || (bb[1] - 15.).abs() < 1e-9 && (bb[4] - 15.).abs() < 1e-9 || (bb[0] - 15.).abs() < 1e-9 && (bb[3] - 15.).abs() < 1e-9)
+        }).collect();
+        assert_eq!(e.len(), if all4 { 4 } else { 2 });
+        let r = nano_kernel::blend::blend(&mut st, a, &e, nano_kernel::blend::Blend::Fillet(1.0), &[]).unwrap();
+        let dv = mass::props(&st, r).unwrap().volume - v0;
+        let n = e.len() as f64;
+        let corners = if all4 { 4.0 } else { 1.0 };
+        let want = n * prism + if boss { corners } else { -corners } * corner;
+        println!("{} {} edges: added {:.9} (exact {:.9})", if boss { "boss" } else { "pocket" }, e.len(), dv, want);
+        assert!(nano_kernel::valid::check(&st, r).ok());
+        assert!((dv - want).abs() < 1e-6);
+    }
+}

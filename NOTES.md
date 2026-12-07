@@ -449,3 +449,21 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
 - Check: two edges bounding a lens (meeting tangentially at both ends, f7_118) - the
   crossing near one end is judged against the nearer shared vertex.
 - Open: f3_20, f3_160 (tori; also failing before these changes), f7_90.
+
+### Everyday fillets, chamfers and shells (blend seed 22, no tori)
+
+- A fillet or chamfer ending against a wall went 2r on into it: the end test probed a
+  point on the continuation of a face (on the boundary, so not "inside"). The probe now
+  sits a little way into the removed region (along the faces' inward bisector).
+- Ends against an oblique planar wall: the extended tool is trimmed by the wall's plane
+  (before: silently wrong, then Unsupported). Matches OCCT to 1e-10 for leans both ways.
+- Concave fillets meeting at a corner (boss bases, pocket floors): inside corners are the
+  union of the fills, outside corners the common part of their extensions (mitre); both
+  match OCCT and the closed forms. Three treated edges at a corner stay Unsupported.
+  Offsets' arc-join gap fills keep refusing such corners (OCCT rounds them otherwise).
+- Hollow: the search box of a re-intersected edge is sized from eight projected samples
+  of the old edge (a hole's offset curve is larger than the old one); the chosen branch
+  must pass near all of them.
+- Known, clean errors: shelling a dome centred on a side face (sphere poles on the
+  boundary circle move off it: a topology change), a cup with a radial through-hole
+  (OCCT's result is invalid too), three concave fillets at a corner.

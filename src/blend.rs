@@ -411,6 +411,10 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
 
 /// Fillet or chamfer `edges` of `solid`. `refs` optionally names, per edge, the face that
 /// the first distance is measured on (chamfers). Returns the new solid.
+/// Corners of concave fills (mitre / union, as OCCT's fillets): off for the gap fills of
+/// offsets, whose arc joins round such corners otherwise.
+pub(crate) static CONCAVE_CORNERS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
 pub fn blend(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S> {
     st.closed_op(|st| blend_raw(st, solid, edges, b, refs))
 }
@@ -515,6 +519,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
     let mut fuse_tools: Vec<S> = Vec::new();
     let mut gen: Vec<(u32, usize)> = Vec::new(); // (edge tag, tool index in its list) per fillet face
     let mut corner_done: Vec<u32> = Vec::new();
+    let mut mitre: Vec<(u32, S)> = Vec::new(); // extensions of concave tools past outside corners
     for (k, (e, uses, sec)) in info.iter().enumerate() {
         let ed = st.e[e.i()];
         let prof = profile(sec, b, *e)?;
@@ -546,6 +551,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             // an end where the solid goes on past the edge (the edge stands out of a face
             // there): no extension, which would cut into that material; exact when the
             // face there is normal to the edge, otherwise not supported
+            let mut trims: Vec<(V3, V3)> = Vec::new();
             if sec.convex {
                 let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
                 for (k, m) in [(0usize, &mut m0), (1usize, &mut m1)] {
@@ -554,32 +560,80 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                     }
                     let v = ed.v[k];
                     let out = if k == 0 { scale(d, -1.0) } else { d };
-                    let q = madd(st.v[v as usize].p, out, rad);
+                    // a little way into the material the tool removes (along the faces'
+                    // inward bisector), off the faces' planes: past the end, a point on
+                    // the continuation of a face is on the boundary, not inside
+                    let w = [-(sec.nout[0][0] + sec.nout[1][0]), -(sec.nout[0][1] + sec.nout[1][1])];
+                    let wl = sqrt(w[0] * w[0] + w[1] * w[1]).max(1e-300);
+                    let bis = add(scale(sec.a, w[0] / wl), scale(sec.b, w[1] / wl));
+                    let q = madd(madd(st.v[v as usize].p, out, rad), bis, 0.1 * rad);
                     if crate::boolean::classify(st, solid, q, st.tol.lin)? != 1 {
                         continue;
                     }
-                    let square = mass::face_uses(st, solid).iter().any(|f| {
-                        !own.contains(&f.idx())
-                            && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v)
-                            && matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9)
-                    });
-                    if !square {
+                    // the faces standing at the end (not the edge's own)
+                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
+                    let square = walls.iter().any(|f| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9));
+                    if square {
+                        *m = 0.0;
+                        continue;
+                    }
+                    // one oblique planar wall: the extended tool is trimmed by its plane
+                    // (kept on the edge's side), so the blend ends on the wall
+                    let planes: Vec<Frame> = walls.iter().filter_map(|f| match st.g.surfs[st.f[f.i()].s as usize] { Surf::Plane { f: pf } => Some(pf), _ => None }).collect();
+                    if walls.len() != 1 || planes.len() != 1 || abs(dot(planes[0].z, d)) < 0.2 {
                         return fail(Code::Unsupported, v, 2.0);
                     }
-                    *m = 0.0;
+                    let pv = st.v[v as usize].p;
+                    let n = if dot(planes[0].z, out) > 0.0 { scale(planes[0].z, -1.0) } else { planes[0].z };
+                    trims.push((pv, n));
                 }
             }
+            // concave ends where two treated concave straight edges meet (a vertex of three
+            // edges): at an inside corner (material on past the end) the two fills overlap,
+            // their union is the corner; at an outside corner (a boss's) each fill goes on
+            // past the end and the corner is the common part of the two extensions (mitre)
+            let mut ext_ends: Vec<(u32, V3)> = Vec::new();
             if !sec.convex {
-                for (v, sm) in [(ed.v[0], sm0), (ed.v[1], sm1)] {
-                    if !sm && vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1) > 1 {
+                for (k0, (v, sm)) in [(ed.v[0], sm0), (ed.v[1], sm1)].into_iter().enumerate() {
+                    let cnt = vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1);
+                    if sm || cnt <= 1 {
+                        continue;
+                    }
+                    let others: Vec<usize> = (0..info.len()).filter(|&j| j != k && st.e[info[j].0.i()].v.contains(&v)).collect();
+                    if !CONCAVE_CORNERS.load(core::sync::atomic::Ordering::Relaxed) || cnt != 2 || degree(st, v) != 3 || others.len() != 1 || info[others[0]].2.convex || info[others[0]].2.revolved {
                         return fail(Code::Unsupported, v, 1.0);
+                    }
+                    let out = if k0 == 0 { scale(d, -1.0) } else { d };
+                    let w = [sec.nout[0][0] + sec.nout[1][0], sec.nout[0][1] + sec.nout[1][1]];
+                    let wl = sqrt(w[0] * w[0] + w[1] * w[1]).max(1e-300);
+                    let bis = add(scale(sec.a, w[0] / wl), scale(sec.b, w[1] / wl));
+                    let q = madd(madd(st.v[v as usize].p, out, 0.5 * rad), bis, 0.3 * rad);
+                    match crate::boolean::classify(st, solid, q, st.tol.lin)? {
+                        1 => {}
+                        0 => ext_ends.push((v, if k0 == 0 { madd(sec.origin, d, -2.0 * rad) } else { madd(sec.origin, d, len_) })),
+                        _ => return fail(Code::Unsupported, v, 1.0),
                     }
                 }
             }
             let start = madd(sec.origin, d, -m0);
             let (a3, b3) = (sec.a, sec.b);
             let face = profile_face(st, &prof, lines, &|p: V2| add(add(start, scale(a3, p[0])), scale(b3, p[1])))?;
-            build::extrude(st, face, scale(d, len_ + m0 + m1))?
+            let mut t = build::extrude(st, face, scale(d, len_ + m0 + m1))?;
+            for (v, s0) in ext_ends {
+                let fe = profile_face(st, &prof, lines, &|p: V2| add(add(s0, scale(a3, p[0])), scale(b3, p[1])))?;
+                let pc = build::extrude(st, fe, scale(d, 2.0 * rad))?;
+                mitre.push((v, pc));
+            }
+            // half-space boxes (a side of 4 tool lengths, centred on the end vertex)
+            for (pv, n) in trims {
+                let l = 4.0 * (len_ + m0 + m1 + 4.0 * rad);
+                let Some(fr) = Frame::new(pv, n, None) else { return fail(Code::Unsupported, ed.v[0], 2.0) };
+                let y = cross(fr.z, fr.x);
+                let o = add(add(pv, scale(fr.x, -0.5 * l)), scale(y, -0.5 * l));
+                let hb = build::make_box(st, Frame { o, x: fr.x, z: fr.z }, l, l, l)?;
+                t = crate::boolean::boolean(st, crate::boolean::Op::Common, &[t, hb], 0.0)?;
+            }
+            t
         } else {
             let Curve::Conic { f, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
             let closed = ed.v[0] == ed.v[1] && ed.t[1] - ed.t[0] >= TAU - 1e-9;
@@ -615,6 +669,15 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             cut_tools.push(ct);
         }
         let _ = (k, uses);
+    }
+    // outside corners of concave fills: the common part of the two extensions
+    while let Some((v, p1)) = mitre.pop() {
+        let Some(i) = mitre.iter().position(|x| x.0 == v) else { return fail(Code::Unsupported, v, 1.0) };
+        let (_, p2) = mitre.remove(i);
+        let m = crate::boolean::boolean(st, crate::boolean::Op::Common, &[p1, p2], 0.0)?;
+        if !st.explore(m, Kind::Face).is_empty() {
+            fuse_tools.push(m);
+        }
     }
     // apply: one cut with every convex tool, one fuse with every concave tool
     let mut cur = solid;
