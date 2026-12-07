@@ -113,6 +113,12 @@ fn fuzz_regressions() {
         Case { name: "f5_142 torus tangent to the floor along a circle that touches two box edges", base: T::Bx(30., 27.5, 15., [0.; 3]),
             steps: vec![(Op::Fuse, T::To(12.5, 2.5, [12.5, 15., 2.5], z))],
             solids: 1, volume: 12575.608684584, what: "box + torus - OCCT common (OCCT's fuse returns the torus alone)" },
+        Case { name: "f12_43 oblique torus clipping a box corner over 0.04 (section seeded at the edge crossings)", base: T::Bx(22.2879, 22.2542, 34.4711, [0.; 3]),
+            steps: vec![(Op::Fuse, T::To(13.1936, 1.6056, [11.856, 18.1428, 32.7496], [0.454063, 0.768529, 0.450766]))],
+            solids: 1, volume: 17685.936356385, what: "OCCT" },
+        Case { name: "f5_96 torus tangent to a face along a circle, then common", base: T::Bx(17.5, 15., 27.5, [0.; 3]),
+            steps: vec![(Op::Fuse, T::To(10., 2.5, [12.5, 7.5, 0.], [0., -1., 0.])), (Op::Common, T::Bx(15., 12.5, 32.5, [2.5, -2.5, -2.5]))],
+            solids: 1, volume: 4151.194806822, what: "OCCT" },
     ];
     let mut bad = Vec::new();
     for c in &cases {
@@ -171,4 +177,29 @@ fn unclosed_results_are_errors() {
         Ok(r) => assert!(nano_kernel::valid::check(&st, r).ok(), "an invalid result was returned"),
         Err(e) => println!("clean error: {:?}", e),
     }
+}
+
+/// f12_3 (blend fuzzing): a fillet on an edge standing out of a face stops at that face
+/// (its tool used to run 2r past the end and groove the face). The removed volume is the
+/// fillet cross-section times the edge length, as OCCT gives.
+#[test]
+fn fillet_on_an_edge_standing_out_of_a_face() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 25.0422, 17.4267, 13.4818).unwrap();
+    let w = polygon(&mut st, &[[23.0672, 0.8016, 6.1054], [13.2557, 0.8016, 11.9315], [7.903, 0.8016, 2.4827], [20.3708, 0.8016, -1.5976]], true).unwrap();
+    let f = planar_face(&mut st, &[w]).unwrap();
+    let pr = extrude(&mut st, f, [0., 18.9114, 0.]).unwrap();
+    let a = boolean(&mut st, Op::Fuse, &[b, pr], 0.0).unwrap();
+    let e: Vec<S> = st.explore(a, Kind::Edge).into_iter().filter(|e| {
+        let bb = mass::bbox(&st, *e).unwrap();
+        (bb[0] - 13.2557).abs() < 1e-6 && (bb[3] - 13.2557).abs() < 1e-6 && bb[1] > 17.0 && (bb[2] - 11.9315).abs() < 1e-6
+    }).collect();
+    assert_eq!(e.len(), 1);
+    let r = nano_kernel::blend::blend(&mut st, a, &e, nano_kernel::blend::Blend::Fillet(0.5), &[]).unwrap();
+    let v = mass::props(&st, r).unwrap().volume;
+    let want = 6219.615618657; // OCCT BRepFilletAPI_MakeFillet
+    println!("fillet on a standing edge: vol {:.9} (OCCT {:.9}, rel {:.1e}), faces {} (OCCT 13)", v, want, (v - want).abs() / want, st.explore(r, Kind::Face).len());
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((v - want).abs() / want < 1e-9);
+    assert_eq!(st.explore(r, Kind::Face).len(), 13);
 }

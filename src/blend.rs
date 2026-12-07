@@ -542,7 +542,33 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             // free ends are extended through the end face; ends at a corner blend too
             // (the union of the tools is cut); concave tools stop at the edge's ends
             let ext = if sec.convex { 2.0 * rad } else { 0.0 };
-            let (m0, m1) = (if sm0 { 0.0 } else if sec.convex || free(ed.v[0]) { ext } else { 0.0 }, if sm1 { 0.0 } else if sec.convex || free(ed.v[1]) { ext } else { 0.0 });
+            let (mut m0, mut m1) = (if sm0 { 0.0 } else if sec.convex || free(ed.v[0]) { ext } else { 0.0 }, if sm1 { 0.0 } else if sec.convex || free(ed.v[1]) { ext } else { 0.0 });
+            // an end where the solid goes on past the edge (the edge stands out of a face
+            // there): no extension, which would cut into that material; exact when the
+            // face there is normal to the edge, otherwise not supported
+            if sec.convex {
+                let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
+                for (k, m) in [(0usize, &mut m0), (1usize, &mut m1)] {
+                    if *m == 0.0 {
+                        continue;
+                    }
+                    let v = ed.v[k];
+                    let out = if k == 0 { scale(d, -1.0) } else { d };
+                    let q = madd(st.v[v as usize].p, out, rad);
+                    if crate::boolean::classify(st, solid, q, st.tol.lin)? != 1 {
+                        continue;
+                    }
+                    let square = mass::face_uses(st, solid).iter().any(|f| {
+                        !own.contains(&f.idx())
+                            && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v)
+                            && matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9)
+                    });
+                    if !square {
+                        return fail(Code::Unsupported, v, 2.0);
+                    }
+                    *m = 0.0;
+                }
+            }
             if !sec.convex {
                 for (v, sm) in [(ed.v[0], sm0), (ed.v[1], sm1)] {
                     if !sm && vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1) > 1 {
@@ -599,8 +625,17 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
         cur = boolean(st, Op::Cut, &args, 0.0)?;
         ops.push((st.ops.len() as u32 - 1, cut_tools.clone(), false));
     }
-    // faces merged after the fuse: (tag before, tag of the merged face)
+    // faces merged after the last Boolean: (tag before, tag of the merged face)
     let mut merged: Vec<(u32, u32)> = Vec::new();
+    // a convex tool ending flush on a face the edge stands out of leaves its end cap in
+    // that face's plane: one face, as the solid had (only without a later fuse, whose
+    // history starts from the faces before any merge)
+    if !cut_tools.is_empty() && fuse_tools.is_empty() {
+        let ts: Vec<u32> = cut_tools.iter().flat_map(|t| mass::face_uses(st, *t)).map(|f| st.f[f.i()].s).collect();
+        let (u, um) = crate::heal::unify_sel(st, cur, Some(&ts))?;
+        merged = um.iter().map(|(i, nf)| (st.f[*i as usize].tag, st.f[nf.i()].tag)).collect();
+        cur = u;
+    }
     if !fuse_tools.is_empty() {
         let mut args = alloc::vec![cur];
         args.extend_from_slice(&fuse_tools);

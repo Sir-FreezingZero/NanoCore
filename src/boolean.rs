@@ -743,7 +743,17 @@ impl<'a> B<'a> {
                 };
                 let (ba, bb) = (clampd(self.st, fa.s, grow(fa.uvb, fa.per)), clampd(self.st, fb.s, grow(fb.uvb, fb.per)));
                 let (sa, sb) = (fa.s, fb.s);
-                let res = isect::surf_surf(&mut self.st.g, sa, ba, sb, bb, &bx, tol)?;
+                // where either face's edges cross the other face: on both surfaces, seeds
+                // for tracing (a section too small for the seed grid passes through them)
+                let at: Vec<V3> = {
+                    let ea: Vec<u32> = self.st.explore(fa.f, Kind::Edge).iter().map(|e| e.idx()).collect();
+                    let eb: Vec<u32> = self.st.explore(fb.f, Kind::Edge).iter().map(|e| e.idx()).collect();
+                    self.hits.iter().filter(|h| {
+                        let ei = self.edges[h.0 as usize].0.idx();
+                        (h.1 as usize == b && ea.contains(&ei)) || (h.1 as usize == a && eb.contains(&ei))
+                    }).map(|h| self.st.v[h.2 as usize].p).collect()
+                };
+                let res = isect::surf_surf_at(&mut self.st.g, sa, ba, sb, bb, &bx, tol, &at)?;
                 let Ss::Curves(brs) = res else { continue };
                 // branches crossing each other (e.g. the two ellipses of equal cylinders)
                 let mut extra: Vec<Vec<(f64, u32)>> = brs.iter().map(|_| Vec::new()).collect();

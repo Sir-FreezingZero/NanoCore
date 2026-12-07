@@ -794,16 +794,23 @@ fn exact(g: &mut Geo, s1: u32, s2: u32, b: &[f64; 6], tol: f64) -> R<Option<Ss>>
 /// Surface/surface intersection over parameter boxes `b1`, `b2` of the two surfaces and
 /// the 3D box `b` (where both faces can meet).
 pub fn surf_surf(g: &mut Geo, s1: u32, b1: [f64; 4], s2: u32, b2: [f64; 4], b: &[f64; 6], tol: f64) -> R<Ss> {
+    surf_surf_at(g, s1, b1, s2, b2, b, tol, &[])
+}
+
+/// As `surf_surf`, with points known to lie on both surfaces (e.g. where the faces'
+/// edges cross the other surface) as extra seeds for tracing: a branch too small for the
+/// seed grid is still found through them.
+pub fn surf_surf_at(g: &mut Geo, s1: u32, b1: [f64; 4], s2: u32, b2: [f64; 4], b: &[f64; 6], tol: f64, at: &[V3]) -> R<Ss> {
     if let Some(r) = exact(g, s1, s2, b, tol)? {
         return Ok(r);
     }
     // trace on the parameterisation of P, distance function of Q (closed form if any)
     let (p, bp, q) = if implicit(g, s2, [0.0; 3]).is_some() || implicit(g, s1, [0.0; 3]).is_none() { (s1, b1, s2) } else { (s2, b2, s1) };
-    trace(g, p, bp, q, b, tol)
+    trace(g, p, bp, q, b, tol, at)
 }
 
 /// Contour tracing of G(u, v) = F_q(S_p(u, v)) = 0 over box bp of p.
-fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> R<Ss> {
+fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at: &[V3]) -> R<Ss> {
     let per = eval::periods(g, p);
     // only the part of P's box that maps into the 3D box can meet Q there: clip the
     // non-periodic directions of surfaces whose parameter box is a true bound
@@ -895,11 +902,30 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
         }
         seeds
     };
+    // the grid, then known points (their parameters on P): those only start a branch the
+    // grid's seeds did not reach (a known point can be a special one, e.g. on a tangency)
+    let mut known: Vec<V2> = Vec::new();
+    for x in at {
+        let (u, v, d) = eval::invert(g, p, *x, None, bp);
+        if d > 100.0 * tol {
+            continue;
+        }
+        // only where the surfaces cross (a tangential contact is no place to start a leg)
+        let e = eval::surf(g, p, u, v);
+        let Some(np) = unit(cross(e.su, e.sv), 1e-300) else { continue };
+        let (_, nq) = fval(g, q, e.p, &mut hint);
+        let Some(nq) = unit(nq, 1e-300) else { continue };
+        if len(cross(np, nq)) > 1e-4 {
+            known.push([u, v]);
+        }
+    }
     let mut seeds = scan(nu, nv, &mut hint);
     if nu2 > nu || nv2 > nv {
         let extra = scan(nu2, nv2, &mut hint);
         seeds.extend(extra);
     }
+    let n_grid = seeds.len();
+    seeds.extend(known);
     let inbox = |x: V2| -> bool {
         (per[0] > 0.0 || (x[0] >= bp[0] - 1e-12 && x[0] <= bp[1] + 1e-12)) && (per[1] > 0.0 || (x[1] >= bp[2] - 1e-12 && x[1] <= bp[3] + 1e-12))
     };
@@ -1112,7 +1138,10 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
             sqrt(ex * ex + ey * ey)
         };
         for (k, s) in seeds.iter().enumerate() {
-            if !used[k] && (pts.iter().any(|x| near(*x, *s) < 0.75) || pts.windows(2).any(|w| seg_near(*s, w[0], w[1]) < 0.75)) {
+            // a known point only when the branch passes through it (it may be the start of
+            // a branch next to this one, smaller than a grid cell)
+            let r = if k < n_grid { 0.75 } else { 0.05 };
+            if !used[k] && (pts.iter().any(|x| near(*x, *s) < r) || pts.windows(2).any(|w| seg_near(*s, w[0], w[1]) < r)) {
                 used[k] = true;
             }
         }
@@ -1138,7 +1167,19 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
         if keep.len() < 2 {
             continue;
         }
-        if keep.iter().all(|x| x[0] < b3[0] - tol || x[0] > b3[3] + tol || x[1] < b3[1] - tol || x[1] > b3[4] + tol || x[2] < b3[2] - tol || x[2] > b3[5] + tol) {
+        // outside the box: no point in it, and no pair of known points (edge crossings of
+        // these faces) on its chords - long steps can pass a corner of the box between points
+        let on_chord = |x: V3| keep.windows(2).any(|w| {
+            let d = sub(w[1], w[0]);
+            let l2 = dot(d, d);
+            let t = if l2 > 1e-300 { (dot(sub(x, w[0]), d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            dist(madd(w[0], d, t), x) <= 10.0 * tol + 0.01 * sqrt(l2)
+        });
+        if keep.iter().all(|x| x[0] < b3[0] - tol || x[0] > b3[3] + tol || x[1] < b3[1] - tol || x[1] > b3[4] + tol || x[2] < b3[2] - tol || x[2] > b3[5] + tol) && {
+            // (in and out: two distinct known points; one alone may be a mere touch)
+            let on: Vec<V3> = at.iter().copied().filter(|x| on_chord(*x)).collect();
+            !on.iter().any(|x| on.iter().any(|y| dist(*x, *y) > 100.0 * tol))
+        } {
             continue;
         }
         let (c, t) = fit_refined(g, p, q, keep, tol)?;

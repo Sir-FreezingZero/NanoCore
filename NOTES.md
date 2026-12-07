@@ -71,7 +71,7 @@ Diagnosed solid by solid and face by face against OCCT (new tools/step_extract.p
 - **Six-view review of every demo scene** (tools/demo_check.mjs, 33 sheets): two display faults fixed in the demo renderer: (1) the overlay (rays, hits, distance lines) was drawn without depth testing, so hits on a top face showed through the part in the bottom view; now the parts behind the model are drawn faint and the rest in full; (2) faces turned away from the key light fell to 25% brightness, as dark as the edge lines, so edges between them vanished (square-to-circle loft, draft, cone from the top); the floor is now 36% plus a small headlight term. Checked and not faults: the lines across the lens, Steinmetz and coplanar-fuse faces are real edges (periodic faces split at their seam, coplanar faces left split), and OCCT's results have the same topology (2/3/3 and 20/32/14; Steinmetz 5/8/5 against our 4/7/5); the flange meshes are watertight (no open, doubled or degenerate triangle edges); a one-pixel break in the flange's rim outline in the back view is line anti-aliasing at that canvas size (absent at 1000x640 and 1300x800).
 
 ### Known issues (open)
-- KR600's duplicated-face shell (one solid where OCCT heals two) and RC buggy's two solids that OCCT also rejects; one face of pythonocc__11752 after export (from M3).
+- KR600's duplicated-face shell (one solid where OCCT heals two: a defect of the file, whose shell lists the same 10 faces twice) and RC buggy's two solids that OCCT also rejects. (pythonocc__11752's exported face: fixed, see M3 round trips 48/48.)
 - Variable fillets: one straight convex edge between two planar faces per call (curved edges or faces: Unsupported); the end faces must lie within the tool's overshoot (a quarter of the edge length).
 - Distance queries are box-pruned element pairs (Limit beyond 4M pairs); topology-preserving offsets/drafts; loft edge counts; fillet/chamfer scope and sewing T-junctions as before.
 - runtime 95% and io 79% of their budgets (io raised to 25 KB from bool).
@@ -214,7 +214,7 @@ Diagnosed solid by solid and face by face against OCCT (new tools/step_extract.p
 - Shrink pass at the start of M4: twiggy shows generic duplication of 531 bytes only, and an inlining threshold of 0 changes the wasm by 8 bytes: the size is intrinsic code. `step` is at 91% of its budget.
 
 ### Known issues (open)
-- From M3: one face of pythonocc__11752 after export (reader seam placement); KR600 and RC_Buggy.
+- From M3: KR600 and RC_Buggy (file defects). pythonocc__11752's export face is fixed.
 - Topology of tangent-contact fuses differs from OCCT in edge/vertex counts (shared vs duplicated touching edge); both valid.
 - Mass properties of faces bounded by interpolated pcurves are slower (lens 37 ms, Steinmetz 40 ms in the browser): the pcurves have many spans. Exact pcurves for conic sections on spheres/cylinders would remove most of it.
 - Surface/surface tracing does not yet handle tangential contact of general (non-analytic) surfaces, or branches through singular points outside the exact cases.
@@ -248,7 +248,7 @@ Diagnosed solid by solid and face by face against OCCT (new tools/step_extract.p
 - New wasm exports: `nk_blob`, `nk_blob_ptr`, `nk_blob_len`, `nk_step_read`, `nk_step_write`.
 
 ### Known issues (open)
-- **pythonocc__11752 export, 1 of 1018 faces**: a cylinder band with a notch whose reader-fitted seam runs along the notch top. Our checker and our re-import accept it; OCCT's BRepCheck reports the wire as not closed in 2D (a gap of one period). Fix: place the fitted seam away from boundary edges (choose the seam u from the largest uv gap in the loop).
+- **(fixed) pythonocc__11752 export, 1 of 1018 faces**: a cylinder band with a notch whose reader-fitted seam runs along the notch top. Our checker and our re-import accept it; OCCT's BRepCheck reports the wire as not closed in 2D (a gap of one period). Fix: place the fitted seam away from boundary edges (choose the seam u from the largest uv gap in the loop).
 - **KR600** (60/61 solids, 4121/4123 faces, volume off 5%) and **RC_Buggy** (10504/10665 faces; OCCT also reports it invalid): very large dirty files, excluded from the pass count and tracked here.
 - **Size watch**: `step` uses 88% of its budget; `Reader::shell` alone is 21.7 KB after inlining. Planned shrink: outline the per-entity-type matching in `shell`, share the pcurve fitting with `fit.rs` (M6 approximation).
 
@@ -388,3 +388,24 @@ are placed in the period of the old ones; inward hollows keep the open faces in 
 the topology (a tangency that becomes two crossings, an edge shorter than the wall, a
 section through a pole moving off it) and a mirror fuse of an oblique torus crossing the
 mirror plane (plane and both tori share one traced curve) - all clean errors.
+
+### Second blend seed (12) and follow-ups
+
+- Fillet on an edge standing out of a face (f12_3): the convex tool ran 2r past the end
+  and grooved the face; it now stops where the solid continues past the end (exact for a
+  face normal to the edge, Unsupported otherwise), and its end cap merges into that face
+  (13 faces, OCCT 13; volume to 3.8e-14).
+- Sections too small for the seed grid (f12_43: an oblique torus clipping a box corner
+  over 0.04): the faces' edge crossings of the other face seed the tracer (after the grid,
+  and only where the surfaces cross), and a branch whose chords pass two of them is kept
+  even when its long steps leave no point inside the box.
+- Offset topology changes (an edge the offset turns inside out) report Unsupported.
+- Comparator: an OCCT hollow that leaves the volume unchanged (MakeThickSolid giving back
+  its input) is no reference; nor is an invalid OCCT intermediate step.
+- Module budgets rebalanced (isect 100,000 -> 90,000, step 115,000 -> 125,000; sum still
+  900,000); no module is over.
+
+Fuzz state at this commit: CSG seeds 1-5 (780 parts) 771 match OCCT, 7 OCCT-side, 2 clean
+errors (f5_26, f5_146: torus triple tangencies); blend seeds 11-12 (200 parts) 133 match,
+60 without an OCCT reference, 4 gaps (Unsupported), 2 clean errors (mirror fuses where
+plane and tools share one curve or line), 0 invalid results anywhere.

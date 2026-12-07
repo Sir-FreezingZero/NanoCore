@@ -484,15 +484,19 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
                     }
                 }
             } else if tb <= ta {
-                #[cfg(feature = "debug")]
-                std::println!("geom4 edge {} old {:?}..{:?} new p0 {:?} p1 {:?} ta {} tb {} br {:?} closed {}", e, eval::curve(&st.g, ed.c, ed.t[0]).p, eval::curve(&st.g, ed.c, ed.t[1]).p, p0, p1, ta, tb, [r0, r1], br.closed);
-                return fail(Code::Geometry, *e, 4.0);
+                // ends crossed over: as above, a change of topology
+                return fail(Code::Unsupported, *e, 4.0);
             }
             (c, ta, tb, false, false)
         };
         let _ = flip;
         let dev = if keep_pc { 0.0 } else { isect::deviation(&st.g, c, [t0, t1], new_of(us[0].f).map_or(st.f[us[0].f as usize].s, |x| x.s), new_of(us[us.len() - 1].f).map_or(st.f[us[us.len() - 1].f as usize].s, |x| x.s)) };
         let etol = if dev > tol { dev * 1.05 } else { ed.tol };
+        // an edge the offset turns inside out (shorter than the distance, its ends cross):
+        // the offset changes the topology there, which this rebuild does not do
+        if !(t1 - t0 > st.tol.par) {
+            return fail(Code::Unsupported, *e, t1 - t0);
+        }
         let ne = st.edge(c, t0, t1, sv0, sv1, etol)?;
         if dev > tol {
             pcurve::raise_vtol(st, sv0, dev * 1.06);

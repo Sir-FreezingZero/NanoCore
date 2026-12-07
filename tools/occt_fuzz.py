@@ -47,11 +47,17 @@ def closed(p):
 def occt_case(steps):
     import occt_parts as op
     from OCP.BRepCheck import BRepCheck_Analyzer
-    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopAbs import TopAbs_SOLID, TopAbs_FACE
     try:
         p = None
         for i, s in enumerate(steps):
+            # a hollow that leaves the volume as it was, with faces selected, did nothing
+            # (OCCT gives back its input when MakeThickSolid fails quietly)
+            hollow = p is not None and s[0] == "hollow" and len(op.select(p, TopAbs_FACE, s[1])) > 0
+            before = op.props(p)[0] if hollow else None
             p = op.step(p, s)
+            if hollow and abs(op.props(p)[0] - before) <= 1e-9 * abs(before):
+                return {"error": f"OCCT step {i} (hollow) left the solid unchanged"}
             # an invalid intermediate result poisons every later step: no reference
             if i < len(steps) - 1 and len(op.subshapes(p, TopAbs_SOLID)) and not BRepCheck_Analyzer(p).IsValid():
                 return {"error": f"OCCT step {i} ({s[0]}) invalid"}

@@ -1,5 +1,5 @@
 {
- "_comment": "Per-module byte budgets for the shipped package (uncompressed). Sum = 900,000 (the target); hard limit 1,000,000. Planned modules have budgets before they exist. Attribution: each function of the shipped wasm (with inlined code) counts toward the module in its name (module_map); exported nk_* functions are mapped by export_map (default api); core/alloc functions, the allocator and non-code sections count as runtime. M6: sweep (lofts, pipe sweeps) shares the offset budget (one milestone-6 budget for sweeps, lofts, offsets, shells, drafts). Rebalanced in M6: api 45,000 -> 20,000 (exports are attributed to their modules), offset 50,000 -> 75,000 (now also sweeps and lofts); reserve 9,000 -> 4,000, runtime 25,000 -> 30,000. Rebalanced in M7: isect 140,000 -> 100,000 (uses 33 KB after the whole engine), query 30,000 -> 45,000 (distance, rays), step 90,000 -> 115,000 (names, colors, assemblies in M8).",
+ "_comment": "Per-module byte budgets for the shipped package (uncompressed). Sum = 900,000 (the target); hard limit 1,000,000. Planned modules have budgets before they exist. Attribution: each function of the shipped wasm (with inlined code) counts toward the module in its name (module_map); exported nk_* functions are mapped by export_map (default api); core/alloc functions, the allocator and non-code sections count as runtime. M6: sweep (lofts, pipe sweeps) shares the offset budget (one milestone-6 budget for sweeps, lofts, offsets, shells, drafts). Rebalanced in M6: api 45,000 -> 20,000 (exports are attributed to their modules), offset 50,000 -> 75,000 (now also sweeps and lofts); reserve 9,000 -> 4,000, runtime 25,000 -> 30,000. Rebalanced in M7: isect 140,000 -> 100,000 (uses 33 KB after the whole engine), query 30,000 -> 45,000 (distance, rays), step 90,000 -> 115,000 (names, colors, assemblies in M8). Rebalanced after the fuzzing work: isect 100,000 -> 90,000 (uses 42 KB), step 115,000 -> 125,000 (the AP203/AP214 reader, names, colours and assemblies use 118 KB).",
  "budgets": {
   "js_glue": 25000,
   "runtime": 30000,
@@ -10,14 +10,14 @@
   "api": 20000,
   "geom": 95000,
   "build": 60000,
-  "isect": 100000,
+  "isect": 90000,
   "bool": 95000,
   "blend": 70000,
   "offset": 75000,
   "heal": 45000,
   "mesh": 35000,
   "query": 45000,
-  "step": 115000,
+  "step": 125000,
   "io": 25000,
   "reserve": 4000
  },
