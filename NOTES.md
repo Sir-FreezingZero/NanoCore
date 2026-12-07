@@ -483,9 +483,15 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
   between faces tangent along them (coplanar faces a Boolean left apart); tangent-chain
   growth skips them too (a cylinder's both ends; every edge of an L bracket; a half-round
   end's whole top).
-- Boolean: a section piece lying along boundary edges of both faces (two fillet tools
-  meeting tangentially on the circle where both end: a slot's line and half-circle) is no
-  new edge; with only one face's boundary it still is (that broke CSG seeds).
+- Boolean: sections running along existing edges are those edges' pieces. Section
+  branches are now found before the edges are cut; a vertex where two branches cross
+  (or a branch crosses a third argument's face) also splits every edge of the faces
+  involved that passes through it, so the edge and the section along it end at the same
+  vertices and the piece registry makes them one piece. This replaced a filter that
+  dropped section pieces lying along both faces' boundaries (a slot's tangential fillet
+  tools; a part fused with its mirror image through a tilted cone, where the two cones'
+  section conics cross on the mirror plane). No result changed on any seed or battery;
+  test `fuse_with_mirror_image_through_a_tilted_cone` fails without the split.
 - Pocket corners with three concave fillets: spherical corner.
 
 ### Fillet every edge (mixed corners)

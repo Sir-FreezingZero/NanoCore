@@ -387,6 +387,7 @@ struct B<'a> {
     /// edge slot -> its pieces (piece id, same direction, range on the original edge)
     epieces: Vec<Vec<(u32, bool, f64, f64)>>,
     pieces: Vec<Piece>,
+    pending: Vec<(usize, usize, isect::Branch, Vec<(f64, u32)>, [f64; 6])>,
     pkeys: Vec<(u64, u32)>,
     /// (edge slot, face index, vertex) edge/face hits
     hits: Vec<(u32, u32, u32)>,
@@ -730,7 +731,7 @@ impl<'a> B<'a> {
 
     // ---------------------------------------------------------- 3. face / face
 
-    fn face_face(&mut self) -> R<()> {
+    fn sections(&mut self) -> R<()> {
         let tol = self.tol;
         let n = self.faces.len();
         let mut pending: Vec<(usize, usize, isect::Branch, Vec<(f64, u32)>, [f64; 6])> = Vec::new();
@@ -818,6 +819,7 @@ impl<'a> B<'a> {
                                 SRC = 3;
                             }
                             let v = self.vtx(p)?;
+                            self.split_on_edges(&[a, b], v);
                             extra[i].push((ti, v));
                             extra[j].push((tj, v));
                         }
@@ -848,16 +850,46 @@ impl<'a> B<'a> {
                         };
                         // strictly inside: on a boundary the edge/face hits already did it
                         if inside(c, self.st, &self.faces) && inside(*a, self.st, &self.faces) && inside(*b, self.st, &self.faces) {
-                            self.vtx(h.p)?;
+                            let v = self.vtx(h.p)?;
+                            self.split_on_edges(&[*a, *b, c], v);
                         }
                     }
                 }
             }
         }
-        for (a, b, br, ex, _) in pending {
+        self.pending = pending;
+        Ok(())
+    }
+
+    /// Cut the branches found by `sections` into pieces (after the edges are cut, so a
+    /// piece along an edge is that edge's piece).
+    fn branches(&mut self) -> R<()> {
+        for (a, b, br, ex, _) in core::mem::take(&mut self.pending) {
             self.branch(a, b, br, ex)?;
         }
         Ok(())
+    }
+
+    /// A vertex made where sections cross lies on an edge of one of `fs` when the
+    /// crossing is on that face's boundary (sections running along the edge): the edge
+    /// is split there too, so its pieces and the sections' pieces end at the same
+    /// vertices and are one piece each.
+    fn split_on_edges(&mut self, fs: &[usize], v: u32) {
+        let p = self.st.v[v as usize].p;
+        let r = self.tol + self.st.v[v as usize].tol;
+        for &x in fs {
+            for e in self.st.explore(self.faces[x].f, Kind::Edge) {
+                let slot = self.slot(e);
+                let ed = self.st.e[e.i()];
+                if slot == NONE || ed.c == NONE || ed.v.contains(&v) {
+                    continue;
+                }
+                let (t, d) = eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], p);
+                if d <= r + ed.tol {
+                    self.add_split(slot, t, v);
+                }
+            }
+        }
     }
 
     /// Cut one intersection branch of faces a, b into section edges.
@@ -1023,16 +1055,6 @@ impl<'a> B<'a> {
                 in_face(st, &faces[x], [u, v], m, 10.0 * tol) != 0
             };
             if !ok(a, self.st, &self.faces) || !ok(b, self.st, &self.faces) {
-                continue;
-            }
-            // a piece along boundary edges of both faces (surfaces meeting tangentially
-            // where one face ends, as a fillet's straight and arc tools do): that edge
-            // already bounds it (imprinted on the other face when it lies in its surface)
-            let along = [a, b].iter().all(|&x| {
-                let f = self.faces[x].f;
-                [0.25, 0.5, 0.75].iter().all(|k| boundary_dist(self.st, f, eval::curve(&self.st.g, br.c, ta + (tb - ta) * k).p) <= 10.0 * tol)
-            });
-            if along {
                 continue;
             }
 #[cfg(feature = "debug")]
@@ -1467,8 +1489,9 @@ impl<'a> B<'a> {
         unsafe {
             SPLITS = self.edges.iter().zip(self.splits.iter()).map(|((e, o), sp)| (e.idx(), *o, sp.iter().map(|x| self.st.v[x.1 as usize].p).collect())).collect();
         }
+        self.sections()?;
         self.cut_edges()?;
-        self.face_face()?;
+        self.branches()?;
         self.imprints()?;
         if op == Op::Section {
             let mut es: Vec<S> = self.sections.iter().map(|x| self.pieces[x.0 as usize].e).collect();
@@ -1831,6 +1854,7 @@ pub fn boolean(st: &mut Store, op: Op, args: &[S], fuzzy: f64) -> R<S> {
         splits: Vec::new(),
         epieces: Vec::new(),
         pieces: Vec::new(),
+        pending: Vec::new(),
         pkeys: Vec::new(),
         hits: Vec::new(),
         on: Vec::new(),

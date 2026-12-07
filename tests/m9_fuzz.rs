@@ -511,3 +511,25 @@ fn chamfer_distance_on_a_sphere_is_a_chord() {
     println!("removed {:.9}", d);
     assert!((d - 30.801393799).abs() < 1e-6);
 }
+
+/// A part fused with its mirror image across one of its faces: a tilted cone cut through
+/// the mirror face meets its own mirror image in two conics, one of them on the mirror
+/// plane, along the edge the cone already has there. Where the conics cross, that edge
+/// is split too, so the section along it and the edge are the same pieces
+/// (before: a slit of section pieces beside the edge, Topology). Volume = 2 x the half.
+#[test]
+fn fuse_with_mirror_image_through_a_tilted_cone() {
+    for (o, z) in [([5.2898, 30.9173, 6.474], [-0.23827396, -0.37304194, -0.89669685]), ([10., 10., 4.], [0.3, -0.2, -0.93])] {
+        let mut st = Store::new();
+        let b = make_box(&mut st, fr([0., 0., 0.], [0., 0., 1.]), 20., 36., 12.).unwrap();
+        let c = cone(&mut st, fr(o, unit(z, 1e-12).unwrap()), 3.5578, 2.0, 14.0).unwrap();
+        let a = boolean(&mut st, Op::Cut, &[b, c], 0.0).unwrap();
+        let va = mass::props(&st, a).unwrap().volume;
+        let m = nano_kernel::xform::shape(&mut st, a, &nano_kernel::xform::Tr::mirror([0.; 3], [0., 0., 1.])).unwrap();
+        let r = boolean(&mut st, Op::Fuse, &[a, m], 0.0).unwrap();
+        assert!(nano_kernel::valid::check(&st, r).ok());
+        let v = mass::props(&st, r).unwrap().volume;
+        println!("half {:.9} whole {:.9}", va, v);
+        assert!((v - 2.0 * va).abs() < 1e-7 * va);
+    }
+}
