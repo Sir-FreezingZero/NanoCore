@@ -409,3 +409,14 @@ Fuzz state at this commit: CSG seeds 1-5 (780 parts) 771 match OCCT, 7 OCCT-side
 errors (f5_26, f5_146: torus triple tangencies); blend seeds 11-12 (200 parts) 133 match,
 60 without an OCCT reference, 4 gaps (Unsupported), 2 clean errors (mirror fuses where
 plane and tools share one curve or line), 0 invalid results anywhere.
+
+### Meshing speed (tori benchmark)
+
+Profiled (callgrind): a third of the time on curved faces went to the interior grid's
+point-in-face test (every loop edge per point) and boundary clearance test (every boundary
+segment per point). Both now go row by row: the loops' crossings of each grid row, sorted,
+give the winding number by a sweep (the same half-open rule as mass::inside_uv; identical
+grids, 22,464 triangles before and after), and each row tests only the boundary segments
+within the clearance of it. 10 tori: ~16.5 ms (target 25; ~30 ms before, alternating
+builds on the same machine); 1000-face model A ~12 ms. All parts' meshes within 2x the
+deflection of their faces (tools/mesh_check.mjs); screenshots unchanged.

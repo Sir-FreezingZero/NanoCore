@@ -635,14 +635,56 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
             ls
         };
         let clear = 0.3 * min(h[0] * mu, h[1] * mv);
-        for i in 1..nu as usize {
-            for j in 1..nv as usize {
-                let q = [r[0] + h[0] * i as f64, r[2] + h[1] * j as f64];
-                if !mass::inside_uv(&loops, q) {
+        // row by row: the loops' crossings of the row (winding number as mass::inside_uv
+        // counts it: the signed crossings right of the point) and the boundary segments
+        // within the clearance of the row, instead of every segment for every point
+        let (nur, nvr) = (nu as usize, nv as usize);
+        // (no interior grid point at all: nothing to set up)
+        let (nur, nvr) = if nur < 2 || nvr < 2 { (0, 0) } else { (nur, nvr) };
+        let mut rows: Vec<Vec<u32>> = alloc::vec![Vec::new(); nvr + 1];
+        let cv = clear / mv;
+        for (k, sg) in segs.iter().enumerate() {
+            let (a, b) = (uv[sg[0] as usize], uv[sg[1] as usize]);
+            let (lo, hi) = (min(a[1], b[1]) - cv, max(a[1], b[1]) + cv);
+            let j0 = max(1.0, ceil((lo - r[2]) / h[1])) as usize;
+            let j1 = min(nvr as f64 - 1.0, floor((hi - r[2]) / h[1]));
+            if j1 < 1.0 || nvr == 0 {
+                continue;
+            }
+            for j in j0..=j1 as usize {
+                rows[j].push(k as u32);
+            }
+        }
+        let mut xs: Vec<(f64, i32)> = Vec::new();
+        for j in 1..nvr {
+            let v = r[2] + h[1] * j as f64;
+            xs.clear();
+            for l in &loops {
+                for i in 0..l.len() {
+                    let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                    let up = a[1] <= v && b[1] > v;
+                    let down = a[1] > v && b[1] <= v;
+                    if up || down {
+                        let x = a[0] + (b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]);
+                        xs.push((x, if up { 1 } else { -1 }));
+                    }
+                }
+            }
+            xs.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+            let total: i32 = xs.iter().map(|c| c.1).sum();
+            let (mut k, mut left) = (0usize, 0i32);
+            for i in 1..nur {
+                let q = [r[0] + h[0] * i as f64, v];
+                while k < xs.len() && xs[k].0 <= q[0] {
+                    left += xs[k].1;
+                    k += 1;
+                }
+                if total - left == 0 {
                     continue;
                 }
                 // keep away from the boundary to avoid slivers
-                let near = segs.iter().any(|sg| {
+                let near = rows[j].iter().any(|&sk| {
+                    let sg = segs[sk as usize];
                     let (a, b) = (uv[sg[0] as usize], uv[sg[1] as usize]);
                     seg_dist([(q[0] - a[0]) * mu, (q[1] - a[1]) * mv], [(b[0] - a[0]) * mu, (b[1] - a[1]) * mv]) < clear
                 });
