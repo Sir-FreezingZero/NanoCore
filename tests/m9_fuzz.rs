@@ -383,3 +383,30 @@ fn everyday_selections_and_slot_rim() {
     assert!(nano_kernel::valid::check(&st, r).ok());
     assert!((mass::props(&st, r).unwrap().volume - 15883.066383980).abs() < 1e-6);
 }
+
+/// Every edge of a pocket, of a box boss, of a notch filleted: mixed corners (a convex
+/// and two concave edges, or the reverse) are rounded in two stages, the odd kind first,
+/// so the others follow the rounded outline as the rolling ball does. OCCT: 24029.517324969
+/// (31 faces), 18035.615416259 (31 faces), 13913.949851631.
+#[test]
+fn fillet_every_edge_of_pocket_boss_and_notch() {
+    let inb = |bb: [f64; 6], q: [f64; 6]| (0..3).all(|k| bb[k] >= q[k] - 1e-6 && bb[k + 3] <= q[k + 3] + 1e-6);
+    let cases: [(fn(&mut Store) -> S, [f64; 6], f64, f64); 3] = [
+        (|st| { let a = make_box(st, fr([0.; 3], [0., 0., 1.]), 50., 40., 15.).unwrap(); let b = make_box(st, fr([10., 10., 5.], [0., 0., 1.]), 30., 20., 10.).unwrap(); boolean(st, Op::Cut, &[a, b], 0.0).unwrap() }, [9.9, 9.9, 4.9, 40.1, 30.1, 15.1], 2.0, 24029.517324969),
+        (|st| { let a = make_box(st, fr([0.; 3], [0., 0., 1.]), 50., 50., 6.).unwrap(); let b = make_box(st, fr([17., 17., 6.], [0., 0., 1.]), 16., 16., 12.).unwrap(); boolean(st, Op::Fuse, &[a, b], 0.0).unwrap() }, [16.9, 16.9, 5.9, 33.1, 33.1, 18.1], 2.0, 18035.615416259),
+        (|st| { let a = make_box(st, fr([0.; 3], [0., 0., 1.]), 50., 30., 10.).unwrap(); let b = make_box(st, fr([19., -5., 4.], [0., 0., 1.]), 12., 20., 20.).unwrap(); boolean(st, Op::Cut, &[a, b], 0.0).unwrap() }, [18.9, -0.1, 3.9, 31.1, 15.1, 10.1], 1.5, 13913.949851631),
+    ];
+    for (make, q, r, want) in cases {
+        let mut st = Store::new();
+        let a = make(&mut st);
+        let mut e: Vec<S> = st.explore(a, Kind::Edge).into_iter().filter(|e| inb(mass::bbox(&st, *e).unwrap(), q)).collect();
+        if want == 24029.517324969 {
+            e.retain(|e| { let bb = mass::bbox(&st, *e).unwrap(); (0..3).map(|k| bb[k + 3] - bb[k]).fold(0.0, f64::max) <= 30.1 });
+        }
+        let s = nano_kernel::blend::blend(&mut st, a, &e, nano_kernel::blend::Blend::Fillet(r), &[]).unwrap();
+        let v = mass::props(&st, s).unwrap().volume;
+        println!("every edge: {:.9} (OCCT {:.9})", v, want);
+        assert!(nano_kernel::valid::check(&st, s).ok());
+        assert!((v - want).abs() / want < 1e-9);
+    }
+}

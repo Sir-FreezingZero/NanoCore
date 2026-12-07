@@ -487,3 +487,17 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
   meeting tangentially on the circle where both end: a slot's line and half-circle) is no
   new edge; with only one face's boundary it still is (that broke CSG seeds).
 - Pocket corners with three concave fillets: spherical corner.
+
+### Fillet every edge (mixed corners)
+
+- Where a convex and two concave treated edges meet (or the reverse) at a vertex of three
+  edges, the blend runs in two stages: every treated edge of the odd kind first (a
+  pocket's concave edges, a boss's convex ones), then the rest, found again in the result
+  as the edges along them; tangent chains pick up the new arcs. Pocket, box boss and notch
+  with every edge filleted match OCCT to 1e-10 (same face counts).
+- Edges are taken in walk order along their chains; a cut with many tools flush in one
+  face that fails (an imprint missed, the face dropped) is retried with the tools in the
+  other order.
+- A vertex's degree leaves out seams and edges between coplanar faces.
+- Battery now: 32 of 37 match OCCT, 3 OCCT-side, 2 gaps (tee saddle; a selection taking
+  part of a straight edge), 0 failures.

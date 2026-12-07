@@ -456,11 +456,98 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     }
     let (edges, refs) = (&es[..], &rs[..]);
     let mark = st.mark();
-    let r = run(st, solid, edges, b, refs, rad);
+    let r = match stages(st, solid, edges, refs) {
+        Some(first) => staged(st, solid, edges, &first, b, rad),
+        None => run(st, solid, edges, b, refs, rad),
+    };
     if r.is_err() && !cfg!(feature = "debug") {
         let _ = st.rollback(mark);
     }
     r
+}
+
+/// Mixed corners: where a convex and concave treated edges meet at a vertex of three
+/// edges, two of one kind and one of the other, the odd one is rounded first (a pocket's
+/// vertical edge before its rim, a boss's before its base); the others then follow the
+/// rounded outline, a tangent chain of lines and arcs, as the rolling ball does. Returns
+/// the edges to round first (every treated edge of the odd ones' kind), if any vertex is
+/// mixed and all mixed vertices agree.
+fn stages(st: &Store, solid: S, edges: &[S], refs: &[S]) -> Option<Vec<S>> {
+    if !refs.is_empty() {
+        return None;
+    }
+    let mut conv: Vec<(S, bool)> = Vec::new();
+    for &e in edges {
+        let uses = edge_faces(st, solid, e).ok()?;
+        conv.push((e, section(st, e.fwd(), &uses).ok()?.convex));
+    }
+    let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| !not_an_edge(st, solid, *e)).collect();
+    let mut odd_kind: Option<bool> = None;
+    let mut vs: Vec<u32> = conv.iter().flat_map(|(e, _)| st.e[e.i()].v).collect();
+    vs.sort_unstable();
+    vs.dedup();
+    for v in vs {
+        let at: Vec<&(S, bool)> = conv.iter().filter(|(e, _)| st.e[e.i()].v.contains(&v)).collect();
+        let cx = at.iter().filter(|x| x.1).count();
+        if cx == 0 || cx == at.len() {
+            continue;
+        }
+        let degree = all.iter().filter(|e| st.e[e.i()].v.contains(&v)).count();
+        if degree != 3 || at.len() != 3 {
+            return None;
+        }
+        // the odd one's kind (convex when one convex edge meets two concave ones)
+        let kind = cx == 1;
+        match odd_kind {
+            None => odd_kind = Some(kind),
+            Some(k) if k != kind => return None,
+            _ => {}
+        }
+    }
+    // the whole kind first (all a pocket's concave edges, all a boss's convex ones), so the
+    // stages agree at every corner
+    let k = odd_kind?;
+    let first: Vec<S> = conv.iter().filter(|x| x.1 == k).map(|x| x.0).collect();
+    if first.is_empty() || first.len() == edges.len() {
+        None
+    } else {
+        Some(first)
+    }
+}
+
+/// Round `first`, then the rest: each remaining edge is found again in the result as the
+/// edges lying along it (trimmed by the first blends); tangent chains add the new arcs.
+fn staged(st: &mut Store, solid: S, edges: &[S], first: &[S], b: Blend, rad: f64) -> R<S> {
+    let rest: Vec<(u32, [f64; 2], [V3; 2])> = edges
+        .iter()
+        .filter(|e| !first.iter().any(|x| x.idx() == e.idx()))
+        .map(|e| {
+            let ed = st.e[e.i()];
+            (ed.c, ed.t, [st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p])
+        })
+        .collect();
+    let r1 = run(st, solid, first, b, &[], rad)?;
+    let tol = 1e-7 * (1.0 + rad);
+    let mut next: Vec<S> = Vec::new();
+    for e in st.explore(r1, Kind::Edge) {
+        let ed = st.e[e.i()];
+        if ed.c == NONE {
+            continue;
+        }
+        let ps = [0.2, 0.5, 0.8].map(|k| eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * k).p);
+        let on = rest.iter().any(|(c, t, _)| ps.iter().all(|p| {
+            let (u, d) = eval::project_curve(&st.g, *c, t[0], t[1], *p);
+            d <= tol && u >= min(t[0], t[1]) - 1e-9 && u <= max(t[0], t[1]) + 1e-9
+        }));
+        if on {
+            next.push(e);
+        }
+    }
+    if next.is_empty() {
+        return fail(Code::Unsupported, solid.0, 5.0);
+    }
+
+    run(st, r1, &next, b, &[], rad)
 }
 
 /// Not an edge between two faces to round: a seam (between a face and itself), a
@@ -526,6 +613,17 @@ fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
 
 fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) -> R<S> {
     let grown = tangent_chains(st, solid, edges)?;
+    // in walk order along the chains (each next edge sharing a vertex with the last when
+    // one does): the tools' Boolean is then built up along the outline
+    let mut left = grown.clone();
+    let mut grown: Vec<S> = Vec::new();
+    while !left.is_empty() {
+        let k = grown.last().and_then(|l: &S| {
+            let lv = st.e[l.i()].v;
+            left.iter().position(|e| st.e[e.i()].v.iter().any(|v| lv.contains(v)))
+        });
+        grown.push(left.remove(k.unwrap_or(0)));
+    }
     let edges = &grown[..];
     // per edge: its faces (reference face first) and its section
     let mut info: Vec<(S, [EUse; 2], Sec)> = Vec::new();
@@ -556,8 +654,10 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             }
         }
     }
-    let all_edges: Vec<S> = st.explore(solid, Kind::Edge);
-    let degree = |st: &Store, v: u32| all_edges.iter().filter(|e| st.e[e.i()].v.contains(&v) && st.e[e.i()].c != NONE).count() as u32;
+    // edges between faces that meet at an angle (a vertex's degree leaves out seams and
+    // edges between coplanar faces a Boolean left apart)
+    let all_edges: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| !not_an_edge(st, solid, *e)).collect();
+    let degree = |st: &Store, v: u32| all_edges.iter().filter(|e| st.e[e.i()].v.contains(&v)).count() as u32;
     let mut cut_tools: Vec<S> = Vec::new();
     let mut fuse_tools: Vec<S> = Vec::new();
     let mut gen: Vec<(u32, usize)> = Vec::new(); // (edge tag, tool index in its list) per fillet face
@@ -743,7 +843,30 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
     if !cut_tools.is_empty() {
         let mut args = alloc::vec![cur];
         args.extend_from_slice(&cut_tools);
-        cur = boolean(st, Op::Cut, &args, 0.0)?;
+        let m = st.mark();
+        let first = boolean(st, Op::Cut, &args, 0.0);
+        // the Boolean's imprints of many tools lying flush in one face can depend on the
+        // tools' order (a face left unsplit and dropped): the other order is tried
+        let good = match first {
+            Ok(c) if st.check(c).ok() => Some(c),
+            Err(e) if cut_tools.len() <= 2 => return Err(e),
+            Ok(c) if cut_tools.len() <= 2 => Some(c),
+            _ => None,
+        };
+        if let Some(c) = good {
+            cur = c;
+        } else {
+            let _ = st.rollback(m);
+            args[1..].reverse();
+            cut_tools.reverse();
+            let n = cut_tools.len();
+            for g in gen.iter_mut() {
+                if g.0 & 0x8000_0000 == 0 {
+                    g.1 = n - 1 - g.1;
+                }
+            }
+            cur = boolean(st, Op::Cut, &args, 0.0)?;
+        }
         ops.push((st.ops.len() as u32 - 1, cut_tools.clone(), false));
     }
     // faces merged after the last Boolean: (tag before, tag of the merged face)
