@@ -469,3 +469,21 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
 - Known, clean errors: shelling a dome centred on a side face (sphere poles on the
   boundary circle move off it: a topology change), a cup with a radial through-hole
   (OCCT's result is invalid too).
+
+### Everyday parts battery (tools/everyday_defs.json)
+
+30 parts built the way a CAD user builds them (filleted and chamfered boxes and cylinders,
+plates with holes, L brackets, counterbores, countersinks, slots, bosses, shells, tee
+pipes, ribs, pockets, a stepped shaft, a flange, an enclosure), compared with OCCT:
+`node tools/fuzz_run.mjs tools/everyday_defs.json DIR; python3 tools/occt_fuzz.py
+tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
+(a fillet along a tee's saddle curve; convex and concave fillets meeting at a vertex).
+
+- Blend selections skip what is not an edge between two faces: seams, poles, and edges
+  between faces tangent along them (coplanar faces a Boolean left apart); tangent-chain
+  growth skips them too (a cylinder's both ends; every edge of an L bracket; a half-round
+  end's whole top).
+- Boolean: a section piece lying along boundary edges of both faces (two fillet tools
+  meeting tangentially on the circle where both end: a slot's line and half-circle) is no
+  new edge; with only one face's boundary it still is (that broke CSG seeds).
+- Pocket corners with three concave fillets: spherical corner.

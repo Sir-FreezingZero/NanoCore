@@ -439,12 +439,55 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     if !(rad > 0.0) || rad > size {
         return fail(Code::InvalidArg, NONE, rad);
     }
+    // a selection's seams (an edge between a face and itself) and degenerate edges (a
+    // sphere's or cone's pole) are not edges between faces: skipped (with their references)
+    let mut es: Vec<S> = Vec::new();
+    let mut rs: Vec<S> = Vec::new();
+    for (i, &e) in edges.iter().enumerate() {
+        if !not_an_edge(st, solid, e) {
+            es.push(e);
+            if let Some(r) = refs.get(i) {
+                rs.push(*r);
+            }
+        }
+    }
+    if es.is_empty() {
+        return fail(Code::InvalidArg, edges[0].0, 0.0);
+    }
+    let (edges, refs) = (&es[..], &rs[..]);
     let mark = st.mark();
     let r = run(st, solid, edges, b, refs, rad);
     if r.is_err() && !cfg!(feature = "debug") {
         let _ = st.rollback(mark);
     }
     r
+}
+
+/// Not an edge between two faces to round: a seam (between a face and itself), a
+/// degenerate edge (a pole), or an edge between faces tangent along it (coplanar faces a
+/// Boolean left apart, a fillet's own edges).
+fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
+    if st.e[e.i()].c == NONE {
+        return true;
+    }
+    let mut fs: Vec<u32> = Vec::new();
+    for f in mass::face_uses(st, solid) {
+        if st.explore(f, Kind::Edge).iter().any(|x| x.idx() == e.idx()) {
+            fs.push(f.idx());
+        }
+    }
+    if fs.len() == 1 || (fs.len() == 2 && fs[0] == fs[1]) {
+        return true;
+    }
+    let Ok(u) = edge_faces(st, solid, e) else { return false };
+    let ed = st.e[e.i()];
+    [0.25, 0.5, 0.75].iter().all(|k| {
+        let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k;
+        match (frame_at(st, &u[0], e, t), frame_at(st, &u[1], e, t)) {
+            (Ok(a), Ok(b)) => dot(a.0, b.0) > 1.0 - 1e-10,
+            _ => false,
+        }
+    })
 }
 
 /// The selection grown along tangent chains (as OCCT does): an edge that continues a
@@ -463,7 +506,7 @@ fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
             let d = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300).unwrap_or([0.0; 3]);
             for &o in &all {
                 let od = st.e[o.i()];
-                if sel.iter().any(|x| x.idx() == o.idx()) || !od.v.contains(&end) {
+                if sel.iter().any(|x| x.idx() == o.idx()) || !od.v.contains(&end) || not_an_edge(st, solid, o) {
                     continue;
                 }
                 let to = if od.v[0] == end { od.t[0] } else { od.t[1] };

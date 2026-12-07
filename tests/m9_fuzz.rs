@@ -344,3 +344,42 @@ fn pocket_corner_with_three_fillets() {
         assert!((dv - want).abs() < 1e-6);
     }
 }
+
+/// Everyday selections that take in edges that are not edges between faces (a
+/// cylinder's seam, coplanar faces a fuse left apart): skipped, as OCCT does. And a slot's
+/// rim (two lines, two half circles): the line's and the arc's tools meet tangentially on a
+/// circle both end on, which is no new section edge. OCCT: 21048.763407822,
+/// 9692.057504117, 15883.066383980.
+#[test]
+fn everyday_selections_and_slot_rim() {
+    let all = |st: &Store, s: S, f: &dyn Fn([f64; 6]) -> bool| -> Vec<S> { st.explore(s, Kind::Edge).into_iter().filter(|e| f(mass::bbox(st, *e).unwrap())).collect() };
+    // a cylinder, both ends (the selection includes the seam)
+    let mut st = Store::new();
+    let c = cylinder(&mut st, fr([0.; 3], [0., 0., 1.]), 15., 30.).unwrap();
+    let e = all(&st, c, &|_| true);
+    let r = nano_kernel::blend::blend(&mut st, c, &e, nano_kernel::blend::Blend::Fillet(2.0), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((mass::props(&st, r).unwrap().volume - 21048.763407822).abs() < 1e-6);
+    // an L bracket, every edge along y (some between coplanar faces)
+    let mut st = Store::new();
+    let a = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 40., 30., 5.).unwrap();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 5., 30., 30.).unwrap();
+    let l = boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap();
+    let e = all(&st, l, &|bb| (bb[4] - bb[1] - 30.).abs() < 1e-9);
+    let r = nano_kernel::blend::blend(&mut st, l, &e, nano_kernel::blend::Blend::Fillet(1.5), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((mass::props(&st, r).unwrap().volume - 9692.057504117).abs() < 1e-6);
+    // a through slot's top rim
+    let mut st = Store::new();
+    let mut p = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 60., 30., 10.).unwrap();
+    let t = make_box(&mut st, fr([20., 11., -5.], [0., 0., 1.]), 20., 8., 20.).unwrap();
+    p = boolean(&mut st, Op::Cut, &[p, t], 0.0).unwrap();
+    for x in [20., 40.] {
+        let c = cylinder(&mut st, fr([x, 15., -5.], [0., 0., 1.]), 4., 20.).unwrap();
+        p = boolean(&mut st, Op::Cut, &[p, c], 0.0).unwrap();
+    }
+    let e = all(&st, p, &|bb| bb[2] > 9.9 && bb[0] > 15. && bb[3] < 45. && bb[1] > 10. && bb[4] < 20.);
+    let r = nano_kernel::blend::blend(&mut st, p, &e, nano_kernel::blend::Blend::Fillet(1.0), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((mass::props(&st, r).unwrap().volume - 15883.066383980).abs() < 1e-6);
+}

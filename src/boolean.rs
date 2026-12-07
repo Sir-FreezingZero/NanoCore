@@ -967,6 +967,16 @@ impl<'a> B<'a> {
             if !ok(a, self.st, &self.faces) || !ok(b, self.st, &self.faces) {
                 continue;
             }
+            // a piece along boundary edges of both faces (surfaces meeting tangentially
+            // where one face ends, as a fillet's straight and arc tools do): that edge
+            // already bounds it (imprinted on the other face when it lies in its surface)
+            let along = [a, b].iter().all(|&x| {
+                let f = self.faces[x].f;
+                [0.25, 0.5, 0.75].iter().all(|k| boundary_dist(self.st, f, eval::curve(&self.st.g, br.c, ta + (tb - ta) * k).p) <= 10.0 * tol)
+            });
+            if along {
+                continue;
+            }
 #[cfg(feature = "debug")]
             unsafe {
                 SRC = 4;
