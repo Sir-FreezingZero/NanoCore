@@ -121,6 +121,9 @@ pub fn value(kn: &[f64], p: usize, c: &[f64], dim: usize, t: f64, out: &mut [f64
 /// Normalised chord-length parameters of points (dim each), strictly increasing.
 pub fn chord_params(pts: &[f64], dim: usize) -> R<Vec<f64>> {
     let n = pts.len() / dim;
+    if n < 2 {
+        return fail(Code::InvalidArg, NONE, n as f64);
+    }
     let mut t = alloc::vec![0.0; n];
     for i in 1..n {
         let d2: f64 = (0..dim).map(|d| pts[i * dim + d] - pts[(i - 1) * dim + d]).map(|x| x * x).sum();

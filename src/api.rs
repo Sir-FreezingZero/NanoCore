@@ -277,6 +277,9 @@ fn geom(t: u32, a: &[f64]) -> R<u32> {
             let h = 1 + approx as usize + if t >= 32 { 2 } else { 0 };
             need(a, h)?;
             let pts: Vec<V3> = a[h..].chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+            if !(a[0] >= 1.0 && a[0] <= 25.0) || (t >= 32 && !(a[h - 2] >= 2.0 && a[h - 1] >= 2.0 && a[h - 2] * a[h - 1] <= pts.len() as f64)) {
+                return Err(Error::new(Code::InvalidArg, NONE, a[0]));
+            }
             let deg = a[0] as usize;
             let (id, err) = match t {
                 30 => (crate::fit::interp_curve(g, &pts, deg)?, 0.0),
@@ -441,16 +444,36 @@ fn out_f64(v: &[f64]) {
     }
 }
 
-/// Refuse heavy work when the heap is within 1/8 of the memory cap.
+/// Refuse heavy work when the heap is near the memory cap: at least 1/8 of the cap must
+/// be free, and room for the largest of the store's arrays to double (its growth is one
+/// allocation of twice its size; running out inside an operation would stop the module).
 fn guard() -> R<()> {
     #[cfg(target_arch = "wasm32")]
     {
         let (u, c) = (crate::rt::used(), crate::rt::cap());
-        if u > c - c / 8 {
+        let st = k();
+        let big = [
+            st.g.reals.capacity() * 8,
+            st.g.curves.capacity() * core::mem::size_of::<crate::geom::Curve>(),
+            st.g.curves2.capacity() * core::mem::size_of::<crate::geom::Curve2>(),
+            st.g.surfs.capacity() * core::mem::size_of::<crate::geom::Surf>(),
+            st.e.capacity() * core::mem::size_of::<crate::topo::Edge>(),
+            st.pc.capacity() * core::mem::size_of::<crate::topo::Pc>(),
+            st.refs.capacity() * 4,
+            st.bytes.capacity(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        if u + max_usize(c / 8, 2 * big) > c {
             return Err(Error::new(Code::OutOfMemory, NONE, u as f64));
         }
     }
     Ok(())
+}
+#[cfg(target_arch = "wasm32")]
+fn max_usize(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
 }
 
 /// Primitive solids. Buffer: frame (origin, axis, x dir) then parameters.
@@ -692,6 +715,11 @@ static mut BLOB: Vec<u8> = Vec::new();
 pub extern "C" fn nk_blob(n: u32) -> u32 {
     unsafe {
         BLOB = Vec::new();
+        // more than memory allows: an error (0), not a stop inside the allocator
+        if n > 0 && BLOB.try_reserve_exact(n as usize).is_err() {
+            set_err(Error::new(Code::OutOfMemory, NONE, n as f64));
+            return 0;
+        }
         BLOB.resize(n as usize, 0);
         BLOB.as_ptr() as u32
     }
@@ -760,6 +788,12 @@ pub extern "C" fn nk_bool(op: u32, n: u32, fuzzy: f64) -> u32 {
 #[no_mangle]
 pub extern "C" fn nk_classify(root: u32, x: f64, y: f64, z: f64, tol: f64) -> u32 {
     let st = k();
+    if let Err(e) = st.chk(S(root), None) {
+        return ret_u(Err(e));
+    }
+    if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+        return ret_u(Err(Error::new(Code::InvalidArg, NONE, 0.0)));
+    }
     ret_u(crate::boolean::classify(st, S(root), [x, y, z], tol.max(st.tol.lin)).map(|c| c as u32))
 }
 /// Curve/surface intersection: hits (t, x, y, z, u, v) to the buffer; returns the

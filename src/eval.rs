@@ -605,7 +605,22 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
             bt = t;
         }
     }
-    let mut t = bt;
+    // over a whole turn of a circle or ellipse, Newton wraps around instead of stopping
+    // at the range's ends (a point just before 2*PI is near t = 0 too)
+    let full = matches!(g.curves[c as usize], Curve::Conic { .. }) && t1 - t0 >= TAU * (1.0 - 1e-12);
+    let (mut t, d) = newton_curve(g, c, t0, t1, q, bt, full);
+    // a closed curve met at its start/end: the foot may lie just inside the other end
+    if !full && (t == t0 || t == t1) && dist(curve(g, c, t0).p, curve(g, c, t1).p) <= 1e-9 * (1.0 + bd) {
+        let (u, e) = newton_curve(g, c, t0, t1, q, t0 + t1 - t, false);
+        if e < d {
+            t = u;
+        }
+    }
+    let d = dist(curve(g, c, t).p, q);
+    if d < bd { (t, d) } else { (bt, bd) }
+}
+
+fn newton_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3, mut t: f64, full: bool) -> (f64, f64) {
     for _ in 0..30 {
         let k = curve(g, c, t);
         let r = sub(k.p, q);
@@ -614,15 +629,14 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
         if df.abs() < 1e-300 {
             break;
         }
-        let nt = clamp(t - f / df, t0, t1);
+        let nt = if full { let w = t - f / df - t0; t0 + w - TAU * floor(w / TAU) } else { clamp(t - f / df, t0, t1) };
         if (nt - t).abs() < 1e-15 * (1.0 + t.abs()) {
             t = nt;
             break;
         }
         t = nt;
     }
-    let d = dist(curve(g, c, t).p, q);
-    if d < bd { (t, d) } else { (bt, bd) }
+    (t, dist(curve(g, c, t).p, q))
 }
 
 /// Closest (u, v) on surface s within the box `r` = [u0, u1, v0, v1] to q: (u, v, dist).

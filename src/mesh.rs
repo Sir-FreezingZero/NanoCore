@@ -34,6 +34,9 @@ pub struct Mesh {
 }
 
 pub const MAX_FACE_POINTS: usize = 200_000;
+/// Boundary points of one face, and edge points of one mesh, at most.
+pub const MAX_FACE_BOUNDARY: usize = 50_000;
+pub const MAX_EDGE_POINTS: usize = 1_000_000;
 
 // ------------------------------------------------------------------ edges
 
@@ -510,6 +513,9 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
     for e in &edges {
         let ed = &st.e[e.i()];
         let ts = edge_params(st, *e, defl, ang);
+        if next_gid as usize + ts.len() > MAX_EDGE_POINTS {
+            return fail(Code::Limit, e.0, ts.len() as f64);
+        }
         let mut gid = Vec::with_capacity(ts.len());
         let mut ps = Vec::with_capacity(ts.len());
         for (k, &t) in ts.iter().enumerate() {
@@ -589,6 +595,11 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
                 }
             }
         }
+        // a boundary this fine (a deflection tiny against the part) is refused before the
+        // interior grid, whose clearance test runs over every boundary segment
+        if segs.len() > MAX_FACE_BOUNDARY {
+            return fail(Code::Limit, f.0, segs.len() as f64);
+        }
         // interior grid; a straight direction still gets rows at most 6x the curved
         // direction's step apart (metric), so no triangle fans across a curved face
         let mid = eval::surf(g, s, 0.5 * (r[0] + r[1]), 0.5 * (r[2] + r[3]));
@@ -602,9 +613,14 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
         let (mut nu, mut nv) = (ceil((r[1] - r[0]) / h[0]), ceil((r[3] - r[2]) / h[1]));
         nu = if nu.is_finite() { nu.max(1.0) } else { 1.0 };
         nv = if nv.is_finite() { nv.max(1.0) } else { 1.0 };
+        // over the point budget: thin out the denser direction first (a long straight
+        // direction gives way before the curved one loses its resolution)
         while nu * nv > MAX_FACE_POINTS as f64 {
-            nu = ceil(nu * 0.7);
-            nv = ceil(nv * 0.7);
+            if nu >= nv {
+                nu = ceil(nu * 0.7);
+            } else {
+                nv = ceil(nv * 0.7);
+            }
         }
         h = [(r[1] - r[0]) / nu, (r[3] - r[2]) / nv];
         let loops = {

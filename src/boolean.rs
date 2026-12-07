@@ -95,12 +95,89 @@ fn boundary_dist(st: &Store, f: S, p: V3) -> f64 {
     d
 }
 
+/// Side of the face's nearest boundary use that (u, v) lies on (material is left of a
+/// use's traversal), or None where that is not decided by one use: nearest at a corner,
+/// or on a seam (both sides of it are the face).
+fn exact_side(st: &Store, fi: &FInfo, uv: V2, p: V3) -> Option<bool> {
+    let us = mass::uses(st, fi.f).ok()?;
+    let mut best: Option<(f64, usize, f64)> = None;
+    for (k, u) in us.iter().enumerate() {
+        let ed = &st.e[u.e.i()];
+        if ed.c == NONE {
+            continue;
+        }
+        let (t, d) = eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], p);
+        if best.map_or(true, |b| d < b.0) {
+            best = Some((d, k, t));
+        }
+    }
+    let (_, k, t) = best?;
+    let u = us[k];
+    if us.iter().filter(|x| x.e.idx() == u.e.idx()).count() > 1 {
+        return None;
+    }
+    let span = abs(u.t1 - u.t0);
+    if abs(t - u.t0) <= 1e-6 * span || abs(t - u.t1) <= 1e-6 * span {
+        return None;
+    }
+    let [q, d1, _] = eval::curve2(&st.g, u.c2, t);
+    let sg = if u.t1 >= u.t0 { 1.0 } else { -1.0 };
+    let mut w = [uv[0] - q[0], uv[1] - q[1]];
+    for k in 0..2 {
+        if fi.per[k] > 0.0 {
+            w[k] -= fi.per[k] * round(w[k] / fi.per[k]);
+        }
+    }
+    let side = sg * (d1[0] * w[1] - d1[1] * w[0]);
+    if side == 0.0 {
+        return None;
+    }
+    // which side the material is on: the sampled loops, probed well clear of their
+    // chord error on both sides of the curve (no assumption on loop orientation)
+    let l = [-sg * d1[1], sg * d1[0]];
+    let e = eval::surf(&st.g, fi.s, q[0], q[1]);
+    let l3 = len(add(scale(e.su, l[0]), scale(e.sv, l[1])));
+    if !(l3 > 1e-300) {
+        return None;
+    }
+    let diag = dist([fi.b3[0], fi.b3[1], fi.b3[2]], [fi.b3[3], fi.b3[4], fi.b3[5]]);
+    let k = 1e-2 * diag / l3;
+    let probe = |sgn: f64| {
+        let x = [q[0] + sgn * k * l[0], q[1] + sgn * k * l[1]];
+        (-1i32..=1).any(|a| (-1i32..=1).any(|b| {
+            if (a != 0 && fi.per[0] == 0.0) || (b != 0 && fi.per[1] == 0.0) {
+                return false;
+            }
+            mass::inside_uv(&fi.loops, [x[0] + a as f64 * fi.per[0], x[1] + b as f64 * fi.per[1]])
+        }))
+    };
+    let (pl, pr) = (probe(1.0), probe(-1.0));
+    if pl == pr {
+        return None;
+    }
+    Some((side > 0.0) == pl)
+}
+
 /// 0 outside, 1 inside, 2 on the boundary (within tol) for a point p on the face's
 /// surface with parameters uv (any period).
 pub fn in_face(st: &Store, fi: &FInfo, uv: V2, p: V3, tol: f64) -> u8 {
-    if boundary_dist(st, fi.f, p) <= tol {
+    let d = boundary_dist(st, fi.f, p);
+    if d <= tol {
         return 2;
     }
+    // close to a curved boundary the sampled loops cut chords off it: the side of the
+    // nearest boundary use, on the true 2D curve, decides there
+    let diag = dist([fi.b3[0], fi.b3[1], fi.b3[2]], [fi.b3[3], fi.b3[4], fi.b3[5]]);
+    if d < 2e-3 * diag {
+        if let Some(inside) = exact_side(st, fi, uv, p) {
+            return inside as u8;
+        }
+    }
+    in_poly(fi, uv) as u8
+}
+
+/// uv inside the face's sampled loops (any period).
+fn in_poly(fi: &FInfo, uv: V2) -> bool {
     for ku in -2i32..=2 {
         for kv in -2i32..=2 {
             if (ku != 0 && fi.per[0] == 0.0) || (kv != 0 && fi.per[1] == 0.0) {
@@ -111,17 +188,18 @@ pub fn in_face(st: &Store, fi: &FInfo, uv: V2, p: V3, tol: f64) -> u8 {
                 continue;
             }
             if mass::inside_uv(&fi.loops, q) {
-                return 1;
+                return true;
             }
         }
     }
-    0
+    false
 }
 
 /// A point well inside the face: candidates at the middle of the inside intervals of
 /// several scanlines through its uv loops; the one farthest from the boundary wins.
-fn interior_uv(fi: &FInfo) -> Option<V2> {
-    let mut best: Option<(f64, V2)> = None;
+/// Interior points of a face (uv), deepest first: (distance to the boundary, uv).
+fn interior_uvs(fi: &FInfo) -> Vec<(f64, V2)> {
+    let mut all: Vec<(f64, V2)> = Vec::new();
     let segdist = |p: V2| -> f64 {
         let mut d = INF;
         for l in &fi.loops {
@@ -155,13 +233,23 @@ fn interior_uv(fi: &FInfo) -> Option<V2> {
             if w[1] - w[0] <= 0.0 || !mass::inside_uv(&fi.loops, m) {
                 continue;
             }
-            let d = segdist(m);
-            if best.map_or(true, |b| d > b.0) {
-                best = Some((d, m));
+            all.push((segdist(m), m));
+            // off-centre points too (alternatives when the centre line is special)
+            for f in [0.3, 0.7] {
+                let q = [w[0] + f * (w[1] - w[0]), v];
+                if mass::inside_uv(&fi.loops, q) {
+                    // marked by a negative depth: never the first choice
+                    all.push((-segdist(q), q));
+                }
             }
         }
     }
-    best.map(|b| b.1)
+    // centres deepest first, then the off-centre points deepest first
+    all.sort_by(|a, b| {
+        let k = |x: f64| if x >= 0.0 { (0, -x) } else { (1, x) };
+        k(a.0).partial_cmp(&k(b.0)).unwrap_or(core::cmp::Ordering::Equal)
+    });
+    all
 }
 
 // ------------------------------------------------------------------ point in solid
@@ -195,7 +283,9 @@ fn classify_in(st: &Store, faces: &[FInfo], p: V3, tol: f64) -> (u8, usize) {
         let mut h = None;
         if abs(isect::fval(&st.g, fi.s, p, &mut h).0) <= tol {
             let (u, v, _) = eval::invert(&st.g, fi.s, p, h, [-1e9, 1e9, -1e9, 1e9]);
-            if in_face(st, fi, [u, v], p, tol) != 0 {
+            // lenient: coincident faces agree only to within their loops' sampling, so
+            // the sampled loops count here too
+            if in_face(st, fi, [u, v], p, tol) != 0 || in_poly(fi, [u, v]) {
                 return (2, i);
             }
         }
@@ -575,6 +665,9 @@ impl<'a> B<'a> {
                         Some(r) => r,
                         None => {
                             let x = self.st.edge(ed.c, ta, tb, S::new(Kind::Vertex, va), S::new(Kind::Vertex, vb), ed.tol)?;
+                            for v in [va, vb] {
+                                crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), ed.tol);
+                            }
                             // pcurves: same parameter, so the original 2D curves serve
                             let mut i = ed.pc;
                             while i != NONE {
@@ -757,6 +850,34 @@ impl<'a> B<'a> {
                 ps.push((t, v));
             }
         }
+        // an open branch ending at a tangential contact (where arms of the curve cross,
+        // e.g. a lobe through the contact and back to it): the end is a vertex, at each
+        // end it meets, even when the projection found the vertex at the other end only
+        if !br.closed {
+            for te in br.t {
+                let pe = eval::curve(&self.st.g, br.c, te).p;
+                let g = &self.st.g;
+                // the same point again only if the curve goes away in between
+                let near = |x: &(f64, u32)| dist(self.st.v[x.1 as usize].p, pe) <= 10.0 * tol + self.st.v[x.1 as usize].tol;
+                let away = |x: &(f64, u32)| dist(eval::curve(g, br.c, 0.5 * (x.0 + te)).p, pe) > 10.0 * tol + self.st.v[x.1 as usize].tol;
+                if ps.iter().any(|x| near(x) && !away(x)) {
+                    continue;
+                }
+                if let Some(&(_, v)) = ps.iter().find(|x| near(x) && away(x)) {
+                    ps.push((te, v));
+                    continue;
+                }
+                let inside = |x: usize| {
+                    let fi = &self.faces[x];
+                    let (u, w, _) = eval::invert(&self.st.g, fi.s, pe, None, [-1e9, 1e9, -1e9, 1e9]);
+                    in_face(self.st, fi, [u, w], pe, 10.0 * tol) == 1
+                };
+                if inside(a) && inside(b) {
+                    let v = self.vtx(pe)?;
+                    ps.push((te, v));
+                }
+            }
+        }
         // a traced closed branch is a B-spline over one period, not periodic: fitted again
         // to start at its first vertex, so no piece runs past its end
         let mut br = br;
@@ -855,6 +976,9 @@ impl<'a> B<'a> {
                         0.0
                     };
                     let x = self.st.edge(br.c, ta, tb, S::new(Kind::Vertex, va), S::new(Kind::Vertex, vb), etol)?;
+                    for v in [va, vb] {
+                        crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), etol);
+                    }
                     let (pid, _) = self.piece(x, [va, vb], m, NONE);
                     let (ta_, tb_) = (self.st.f[self.faces[a].f.i()].tag, self.st.f[self.faces[b].f.i()].tag);
                     let et = self.st.e[x.i()].tag;
@@ -1026,7 +1150,7 @@ impl<'a> B<'a> {
 
     /// Internal half-edges ending on a pole (inside a degenerate boundary edge's 2D
     /// span) split that degenerate edge there.
-    fn split_poles(&mut self, hs: &mut Vec<Half>, nb: usize, s: u32) -> R<()> {
+    fn split_poles(&mut self, hs: &mut Vec<Half>, mut nb: usize, s: u32) -> R<()> {
         let ends: Vec<(u32, V2)> = hs[nb..].iter().flat_map(|h| [(h.va, h.a), (h.vb, h.b)]).collect();
         for (v, p) in ends {
             if hs[..nb].iter().any(|h| h.va == v && d2(h.a, p) < 1e-14) {
@@ -1059,6 +1183,7 @@ impl<'a> B<'a> {
             let r = h.t[0] > h.t[1];
             hs[k] = self.half(e1.xor(r), h.c2, [h.t[0], tm], v, v);
             hs.insert(k + 1, self.half(e2.xor(r), h.c2, [tm, h.t[1]], v, v));
+            nb += 1;
         }
         Ok(())
     }
@@ -1067,6 +1192,34 @@ impl<'a> B<'a> {
     fn loops(&mut self, fi: usize, hs: Vec<Half>) -> R<Vec<S>> {
         let f = self.faces[fi].f;
         let s = self.faces[fi].s;
+        // dangling slits: an edge lying in the face in both directions along the same 2D
+        // path (a tangent contact line that ends inside the face) bounds nothing here;
+        // pruned from its free end, repeatedly (a seam has its two uses at different u)
+        let mut hs = hs;
+        {
+            let b = self.faces[fi].uvb;
+            let cap = [1e-6 * (b[1] - b[0]).max(1e-9), 1e-6 * (b[3] - b[2]).max(1e-9)];
+            let near = |x: V2, y: V2| abs(x[0] - y[0]) <= cap[0] && abs(x[1] - y[1]) <= cap[1];
+            loop {
+                let deg = |v: u32, hs: &[Half]| hs.iter().filter(|h| h.va == v).count() + hs.iter().filter(|h| h.vb == v).count();
+                let mut cut = None;
+                'find: for i in 0..hs.len() {
+                    if hs[i].va == hs[i].vb {
+                        continue;
+                    }
+                    for j in i + 1..hs.len() {
+                        let (x, y) = (&hs[i], &hs[j]);
+                        if x.e.i() == y.e.i() && x.va == y.vb && x.vb == y.va && near(x.a, y.b) && near(x.b, y.a) && (deg(x.va, &hs) == 2 || deg(x.vb, &hs) == 2) {
+                            cut = Some((i, j));
+                            break 'find;
+                        }
+                    }
+                }
+                let Some((i, j)) = cut else { break };
+                hs.remove(j);
+                hs.remove(i);
+            }
+        }
         let n = hs.len();
         let g = &self.st.g;
         // departure and arrival directions: chords the same short 2D length along every
@@ -1083,7 +1236,7 @@ impl<'a> B<'a> {
             atan2(q[1] - p[1], q[0] - p[0])
         };
         let dep: Vec<(f64, f64)> = hs.iter().map(|h| (dir(h, false, 1e-5), dir(h, false, 0.01))).collect();
-        let arr: Vec<f64> = hs.iter().map(|h| dir(h, true, 1e-5)).collect();
+        let arr: Vec<(f64, f64)> = hs.iter().map(|h| (dir(h, true, 1e-5), dir(h, true, 0.01))).collect();
         // nodes: same vertex and within the vertex's tolerance mapped to (u, v)
         let b = self.faces[fi].uvb;
         let cap = [1e-4 * (b[1] - b[0]).max(1e-9), 1e-4 * (b[3] - b[2]).max(1e-9)];
@@ -1107,7 +1260,7 @@ impl<'a> B<'a> {
             for _ in 0..n {
                 let h = hs[cur];
                 // candidates leaving the end node
-                let back = arr[cur]; // direction pointing back along h at its end
+                let (back, back2) = arr[cur]; // direction pointing back along h at its end
                 let mut best: Option<(f64, f64, usize)> = None;
                 for c in 0..n {
                     let x = hs[c];
@@ -1119,8 +1272,14 @@ impl<'a> B<'a> {
                         continue;
                     }
                     let mut cw = rem(back - dep[c].0, TAU);
-                    if cw < 1e-12 {
-                        cw = TAU;
+                    if cw < 1e-3 || cw > TAU - 1e-3 {
+                        // leaving along the arrival's own tangent (to within the position
+                        // error of a tangential vertex): told apart by how the two bend
+                        // away from each other (longer chords)
+                        cw = rem(back2 - dep[c].1, TAU);
+                        if cw < 1e-12 || cw > TAU - 1e-12 {
+                            cw = TAU;
+                        }
                     }
                     let cw2 = rem(back - dep[c].1, TAU);
                     if best.map_or(true, |b| cw < b.0 - 1e-9 || (abs(cw - b.0) <= 1e-9 && cw2 < b.1)) {
@@ -1255,7 +1414,8 @@ impl<'a> B<'a> {
         }
         for &(nf, fi) in &rf {
             let info = finfo(self.st, nf, 0, self.tol)?;
-            let uv = interior_uv(&info).ok_or(Error::new(Code::Topology, nf.0, 0.0))?;
+            let cands = interior_uvs(&info);
+            let uv = cands.first().ok_or(Error::new(Code::Topology, nf.0, 0.0))?.1;
             let e = eval::surf(&self.st.g, info.s, uv[0], uv[1]);
             let nn = scale(unit(eval::normal(&e), 1e-300).unwrap_or([0.0; 3]), if nf.rev() { -1.0 } else { 1.0 });
             let mut row = alloc::vec![0u8; nargs];
@@ -1267,7 +1427,22 @@ impl<'a> B<'a> {
                     continue;
                 }
                 let owned = &self.faces[rng[k].0..rng[k].1];
-                let (c, idx) = classify_in(self.st, owned, e.p, self.tol * 10.0);
+                let (mut c, mut idx) = classify_in(self.st, owned, e.p, self.tol * 10.0);
+                // on the other argument's boundary: a face only touching it (along a line
+                // through the sample point) is told apart from a coincident one by other
+                // interior points, well away from the first
+                if c == 2 {
+                    let sep = 0.25 * cands[0].0;
+                    let alt = cands.iter().filter(|x| x.0 < 0.0).take(6).chain(cands.iter().skip(1).filter(|x| x.0 > 0.0).take(2));
+                    for &(_, w) in alt.filter(|x| d2(x.1, uv) > sep * sep && abs(x.0) > 0.05 * cands[0].0) {
+                        let q = eval::surf(&self.st.g, info.s, w[0], w[1]).p;
+                        let (c2, i2) = classify_in(self.st, owned, q, self.tol * 10.0);
+                        if c2 != 2 {
+                            (c, idx) = (c2, i2);
+                            break;
+                        }
+                    }
+                }
                 row[k] = if c == 2 {
                     let of = &owned[idx];
                     let (u, v, _) = eval::invert(&self.st.g, of.s, e.p, None, [-1e9, 1e9, -1e9, 1e9]);

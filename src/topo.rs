@@ -637,6 +637,9 @@ impl Store {
                         r.note(Code::Orientation, e.0, 0.0);
                     }
                 }
+                // a pinch: two sides of the solid touching along the edge (a hole tangent
+                // to a wall), two uses each way; closed and oriented (OCCT keeps the same)
+                4 if a == 2 => {}
                 _ => {
                     r.nonmanifold_edges += 1;
                     r.note(Code::NotManifold, e.0, (a + b) as f64);

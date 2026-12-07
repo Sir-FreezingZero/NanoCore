@@ -416,6 +416,9 @@ pub fn blend(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     if edges.is_empty() {
         return fail(Code::InvalidArg, NONE, 0.0);
     }
+    for &e in edges.iter().chain(refs) {
+        st.chk(e, Some(if refs.contains(&e) && !edges.contains(&e) { Kind::Face } else { Kind::Edge }))?;
+    }
     let size = {
         let bb = mass::bbox(st, solid)?;
         dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]])

@@ -38,7 +38,26 @@ export async function init(source) {
 const frame = (f = {}) => [...(f.origin || [0, 0, 0]), ...(f.axis || [0, 0, 1]), ...(f.xDir || [0, 0, 0])];
 
 export class Kernel {
-  constructor(x) { this.x = x; }
+  constructor(raw) {
+    // every export behind a guard: a trap (the module stopped inside a call: memory ran
+    // out mid-operation, or a kernel bug) leaves its state unknown, so it raises a
+    // NanoError and every later call does too, until reset()
+    const x = { memory: raw.memory };
+    for (const [n, f] of Object.entries(raw)) {
+      if (typeof f !== 'function') continue;
+      x[n] = (...a) => {
+        if (this.stopped && n !== 'nk_reset') throw this._stop();
+        try { return f(...a); } catch (e) {
+          if (!(e instanceof WebAssembly.RuntimeError)) throw e;
+          this.stopped = raw.nk_mem(2) > 0.5 * raw.nk_mem(3) ? 10 : 17;
+          throw this._stop();
+        }
+      };
+    }
+    this.x = x;
+    this.stopped = 0;
+  }
+  _stop() { const e = new NanoError(this.stopped, NONE, 0); e.message += ': the kernel stopped inside a call; call reset() (or compact() beforehand to keep memory low)'; return e; }
 
   // ---- low level
   _err() { const x = this.x; return new NanoError(x.nk_err_code(), x.nk_err_entity() >>> 0, x.nk_err_info()); }
@@ -51,7 +70,15 @@ export class Kernel {
 
   // ---- kernel state
   get version() { const v = this.x.nk_version(); return `${v >> 16}.${(v >> 8) & 255}.${v & 255}`; }
-  reset() { this.x.nk_reset(); }
+  reset() { this.x.nk_reset(); this.stopped = 0; }
+  /** Frees everything except the given shapes, which come back as new handles (same
+   * geometry, tolerances, lineage tags, names and colours); keeps the tolerance model. */
+  compact(keep) {
+    const t = this.tolerance, blobs = keep.map((s) => this.save(s));
+    this.reset();
+    this.setTolerance(t);
+    return blobs.map((b) => this.load(b));
+  }
   get tolerance() { const g = this.x.nk_tol_get; return { lin: g(0), ang: g(1), par: g(2), approx: g(3) }; }
   setTolerance(t) { const c = { ...this.tolerance, ...t }; this._st(this.x.nk_tol_set(c.lin, c.ang, c.par, c.approx)); }
   memory() { const m = this.x.nk_mem; return { used: m(0), peak: m(1), footprint: m(2), cap: m(3) }; }
@@ -300,7 +327,8 @@ export class Kernel {
   /** Native binary file of a shape (exact geometry, tolerances, lineage tags). */
   save(s) { return this._blob(this.x.nk_io(0, s, 0, 0)); }
   /** Read a native file; returns the root shape. */
-  load(data) { const b = new Uint8Array(data); new Uint8Array(this.x.memory.buffer, this.x.nk_blob(b.length), b.length).set(b); return this._h(this.x.nk_io(1, 0, 0, 0)); }
+  _in(b) { const p = this.x.nk_blob(b.length); if (!p && b.length) throw this._err(); new Uint8Array(this.x.memory.buffer, p, b.length).set(b); }
+  load(data) { this._in(new Uint8Array(data)); return this._h(this.x.nk_io(1, 0, 0, 0)); }
   /** STL of a shape: binary (Uint8Array) or ASCII (string). */
   exportStl(s, { deflection = 0.01, angle = 0.3, ascii = false } = {}) {
     const b = this._blob(this.x.nk_io(ascii ? 3 : 2, s, deflection, angle));
@@ -314,7 +342,7 @@ export class Kernel {
 
   // ---- attributes (names and colours; kept by transforms, STEP, native files, glTF/OBJ)
   /** Name a shape (product / part name in STEP). */
-  setName(s, name) { const b = new TextEncoder().encode(name); new Uint8Array(this.x.memory.buffer, this.x.nk_blob(b.length), b.length).set(b); this._st(this.x.nk_attr(0, s)); }
+  setName(s, name) { this._in(new TextEncoder().encode(name)); this._st(this.x.nk_attr(0, s)); }
   /** A shape's name, or null. */
   name(s) { const n = this.x.nk_attr(1, s) >>> 0; return n === NONE ? null : new TextDecoder().decode(this._blob(n)); }
   /** Colour a shape: [r, g, b] or [r, g, b, a], components in 0..1. */
@@ -325,9 +353,7 @@ export class Kernel {
   // ---- STEP (AP203 / AP214)
   /** Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. */
   importStep(data) {
-    const b = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
-    const p = this.x.nk_blob(b.length);
-    new Uint8Array(this.x.memory.buffer, p, b.length).set(b);
+    this._in(typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data));
     return this._h(this.x.nk_step_read());
   }
   /** Export a shape as STEP text; schema 'AP214' (default) or 'AP203'. */

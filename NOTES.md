@@ -337,3 +337,39 @@ Milestone 1 is small and was always going to fit. The hard parts are ahead and s
 5. Mass properties by Gauss integration over trimmed faces (divergence theorem) and bounding boxes; compare to OCCT references for the synthetic primitives.
 6. Geometric validity checks (vertex-on-curve, pcurve consistency) to move "validity checking" toward Done.
 7. Browser demo page (dist/demo.html, not shipped) once there is geometry to tessellate.
+
+## Fuzzing against OCCT (differential) and API robustness fuzzing
+
+Tools: `tools/fuzz_gen.py SEED N OUT [--blends] [--no-torus]` (random CSG parts: grid mode
+puts features on a 2.5 grid for coincidences and tangencies, free mode is generic),
+`tools/fuzz_run.mjs`, `tools/occt_fuzz.py` (classes ok / empty / occt-bad / gap / FAIL;
+an invalid kernel result is always FAIL; OCCT results with an odd edge, or an empty or
+mismatched volume that an independent Monte Carlo estimate (point membership against the
+primitives, no Booleans) refutes, are occt-bad), `tools/fuzz_shrink.mjs` (step removal),
+`tools/api_fuzz.mjs SEED CALLS` (every public method with NaN, infinities, bad sizes, stale
+and wrong-kind handles, wrong JS types, random file bytes).
+
+State at this commit: seeds 1-5 (780 parts): 774 match OCCT (volume and area to 1e-6,
+solid count), 4 where OCCT's own result is wrong (Monte Carlo / closed form side with
+the kernel), 2 FAIL (f5_26, f5_146: a torus tangent to a face along a circle with the
+contact passing a second tangency or a box edge at the same point - triple degeneracies).
+API fuzz seeds 1-8 x 20,000 calls: no traps, no hangs.
+
+Kernel faults fixed (regressions in tests/m9_fuzz.rs, 15 cases):
+- projection onto a closed B-spline stuck at its start (Newton retried from the other end)
+- split_poles lost later degenerate edges (index not advanced after inserts)
+- tracer reversing at a tangential contact (legs now end at the critical point of G,
+  found by Newton on grad G = 0); open branches ending on a contact get the vertex at
+  both ends
+- two crossings within one sample interval reported as one tangent root (signed valley
+  search); tangent roots before the second / after the last sample
+- loop walk: a departure along the arrival's own tangent (within 1e-3 rad, the position
+  error of a tangential vertex) ordered by bending
+- faces sampled on a contact line classified ON (other interior points confirm);
+  exact near-boundary point-in-face test on the true pcurve; lenient ON test for
+  coincidence
+- vertex tolerances raised to their edges' when Boolean splits create edges
+- tracer steps capped at a quarter of the box (long steps jumped across thin boxes)
+API: blob allocation failure is OutOfMemory (not a trap); fitting validates degree and
+point count; classify and blend validate handles; meshing has per-face boundary and
+per-mesh edge point budgets (Limit) and thins the denser grid direction first.

@@ -72,6 +72,42 @@ unsafe fn note(delta: isize) {
     }
 }
 
+/// A freed large block: merged with free neighbours; given back to the bump region when
+/// it ends at the top, else kept in the best-fit list (so a growing array's old blocks
+/// combine into room for the next size instead of fragmenting memory).
+unsafe fn free_large(p: usize, bs: usize) {
+    let (mut p, mut bs) = (p, bs);
+    loop {
+        let (mut prev, mut cur, mut hit) = (0usize, LARGE, 0usize);
+        while cur != 0 {
+            let csz = *((cur + 4) as *const usize);
+            if cur + csz == p || p + bs == cur {
+                hit = cur;
+                break;
+            }
+            prev = cur;
+            cur = *(cur as *const usize);
+        }
+        if hit == 0 {
+            break;
+        }
+        let next = *(hit as *const usize);
+        if prev == 0 { LARGE = next } else { *(prev as *mut usize) = next }
+        let hsz = *((hit + 4) as *const usize);
+        if hit < p {
+            p = hit;
+        }
+        bs += hsz;
+    }
+    if p + bs == TOP {
+        TOP = p;
+    } else {
+        *(p as *mut usize) = LARGE;
+        *((p + 4) as *mut usize) = bs;
+        LARGE = p;
+    }
+}
+
 pub struct Alloc;
 
 unsafe impl GlobalAlloc for Alloc {
@@ -151,10 +187,8 @@ unsafe impl GlobalAlloc for Alloc {
             return;
         }
         let bs = round_large(sz);
-        *(p as *mut usize) = LARGE;
-        *((p as usize + 4) as *mut usize) = bs;
-        LARGE = p as usize;
         note(-(bs as isize));
+        free_large(p as usize, bs);
     }
 
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
@@ -163,6 +197,24 @@ unsafe impl GlobalAlloc for Alloc {
             return p;
         }
         if l.align() <= 16 && old > PAGE && new > PAGE && round_large(old) == round_large(new) {
+            return p;
+        }
+        // the topmost large block grows in place (a growing array is often the last one)
+        if l.align() <= 16 && old > PAGE && new > old && p as usize + round_large(old) == TOP {
+            let (ob, nb) = (round_large(old), round_large(new));
+            let need = p as usize + nb;
+            if need > END {
+                if need - BASE > CAP {
+                    return core::ptr::null_mut();
+                }
+                let pages = (need - END + PAGE - 1) / PAGE;
+                if wasm32::memory_grow(0, pages) == usize::MAX {
+                    return core::ptr::null_mut();
+                }
+                END += pages * PAGE;
+            }
+            TOP = need;
+            note((nb - ob) as isize);
             return p;
         }
         let q = self.alloc(Layout::from_size_align_unchecked(new, l.align()));

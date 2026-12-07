@@ -88,6 +88,35 @@ pub fn fval(g: &Geo, s: u32, p: V3, hint: &mut Option<V2>) -> (f64, V3) {
 // ------------------------------------------------------------------ 1D roots
 
 /// Roots of a scalar function on [t0, t1] from `n` samples: sign changes refined by
+/// Root of h in [a, b] with h(a) = fa, h(b) = fb of opposite signs: Illinois regula falsi
+/// with a bisection fallback.
+fn bracket(h: &mut dyn FnMut(f64) -> f64, mut a: f64, mut b: f64, mut fa: f64, mut fb: f64, eps: f64) -> f64 {
+    let mut side = 0i32;
+    for _ in 0..100 {
+        let mut m = (a * fb - b * fa) / (fb - fa);
+        if !(m > a && m < b) && !(m > b && m < a) {
+            m = 0.5 * (a + b);
+        }
+        let fm = h(m);
+        if fm * fb < 0.0 {
+            a = b;
+            fa = fb;
+            side = 0;
+        } else {
+            if side == 1 {
+                fa *= 0.5;
+            }
+            side = 1;
+        }
+        b = m;
+        fb = fm;
+        if fm == 0.0 || abs(b - a) < eps {
+            break;
+        }
+    }
+    b
+}
+
 /// safeguarded secant/bisection, plus tangential (double) roots where a local minimum of
 /// |h| reaches `tol`. Returns (t, tangent).
 pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64) -> Vec<(f64, bool)> {
@@ -97,91 +126,94 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
     let mut out: Vec<(f64, bool)> = Vec::new();
     let eps = 1e-15 * (1.0 + abs(t0) + abs(t1));
     for i in 0..n {
-        let (mut a, mut b, mut fa, mut fb) = (ts[i], ts[i + 1], hs[i], hs[i + 1]);
+        let (a, fa, fb) = (ts[i], hs[i], hs[i + 1]);
         if fa == 0.0 {
             // an exact zero sample: tangential if the neighbours agree in sign
             out.push((a, i > 0 && hs[i - 1] * hs[i + 1] > 0.0));
             continue;
         }
         if fa * fb < 0.0 {
-            // Illinois regula falsi with bisection fallback
-            let mut side = 0i32;
-            for _ in 0..100 {
-                let mut m = (a * fb - b * fa) / (fb - fa);
-                if !(m > a && m < b) {
-                    m = 0.5 * (a + b);
-                }
-                let fm = h(m);
-                if fm * fb < 0.0 {
-                    a = b;
-                    fa = fb;
-                    side = 0;
-                } else {
-                    if side == 1 {
-                        fa *= 0.5;
-                    }
-                    side = 1;
-                }
-                b = m;
-                fb = fm;
-                if fm == 0.0 || abs(b - a) < eps {
-                    break;
-                }
+            out.push((bracket(h, ts[i], ts[i + 1], fa, fb, eps), false));
+        }
+    }
+    // valleys of |h| without a sign change (end samples too: a contact can lie before
+    // the second sample): golden-section on h towards zero (signed: a valley dipping
+    // through zero between two samples is two simple crossings)
+    for i in 0..=n {
+        let (il, ir) = (i.saturating_sub(1), (i + 1).min(n));
+        if hs[i] == 0.0 || abs(hs[i]) > abs(hs[il]) || abs(hs[i]) > abs(hs[ir]) || hs[il] * hs[i] <= 0.0 || hs[ir] * hs[i] <= 0.0 {
+            continue;
+        }
+        let sg = if hs[i] < 0.0 { -1.0 } else { 1.0 };
+        // at an end sample: only where |h| still falls going inwards
+        if (i == 0 || i == n) && {
+            let dt = 1e-6 * (ts[ir] - ts[il]);
+            sg * h(if i == 0 { t0 + dt } else { t1 - dt }) >= sg * hs[i]
+        } {
+            continue;
+        }
+        let (mut a, mut b) = (ts[il], ts[ir]);
+        const R: f64 = 0.618_033_988_749_894_8;
+        let (mut c, mut d) = (b - R * (b - a), a + R * (b - a));
+        let (mut fc, mut fd) = (sg * h(c), sg * h(d));
+        for _ in 0..120 {
+            if fc < fd {
+                b = d;
+                d = c;
+                fd = fc;
+                c = b - R * (b - a);
+                fc = sg * h(c);
+            } else {
+                a = c;
+                c = d;
+                fc = fd;
+                d = a + R * (b - a);
+                fd = sg * h(d);
             }
-            out.push((b, false));
-        } else if i > 0 && abs(hs[i]) <= abs(hs[i - 1]) && abs(hs[i]) <= abs(hs[i + 1]) && hs[i - 1] * hs[i] > 0.0 && hs[i + 1] * hs[i] > 0.0 {
-            // a valley without a sign change: golden-section on |h|
-            let (mut a, mut b) = (ts[i - 1], ts[i + 1]);
-            const R: f64 = 0.618_033_988_749_894_8;
-            let (mut c, mut d) = (b - R * (b - a), a + R * (b - a));
-            let (mut fc, mut fd) = (abs(h(c)), abs(h(d)));
-            for _ in 0..120 {
-                if fc < fd {
-                    b = d;
-                    d = c;
-                    fd = fc;
-                    c = b - R * (b - a);
-                    fc = abs(h(c));
-                } else {
-                    a = c;
-                    c = d;
-                    fc = fd;
-                    d = a + R * (b - a);
-                    fd = abs(h(d));
-                }
-                if b - a < eps {
-                    break;
-                }
+            if b - a < eps {
+                break;
             }
-            let mut m = 0.5 * (a + b);
-            // |h| is flat at a double root: polish with Newton on h' (central differences
-            // are exact for the local quadratic)
-            let dl = 1e-4 * (ts[i + 1] - ts[i - 1]);
-            for _ in 0..6 {
-                let (hp, h0, hm) = (h(m + dl), h(m), h(m - dl));
-                let d1 = (hp - hm) / (2.0 * dl);
-                let d2 = (hp - 2.0 * h0 + hm) / (dl * dl);
-                if abs(d2) < 1e-300 {
-                    break;
-                }
-                let step = d1 / d2;
-                // only while it helps (one side may be a kink, e.g. a bounded surface's edge)
-                if !(abs(step) < 2.0 * dl.max(abs(b - a))) || abs(h(m - step)) > abs(h0).max(1e-6 * tol) {
-                    break;
-                }
-                m -= step;
-                if abs(step) < 1e-15 * (1.0 + abs(m)) {
-                    break;
-                }
+        }
+        let mut m = 0.5 * (a + b);
+        // at an end sample, only a contact strictly inside the range
+        let span = ts[ir] - ts[il];
+        if (i == 0 && m - t0 <= 1e-9 * span) || (i == n && t1 - m <= 1e-9 * span) {
+            continue;
+        }
+        let hm = h(m);
+        if sg * hm < -tol {
+            out.push((bracket(h, ts[il], m, hs[il], hm, eps), false));
+            out.push((bracket(h, m, ts[ir], hm, hs[ir], eps), false));
+            continue;
+        }
+        // |h| is flat at a double root: polish with Newton on h' (central differences
+        // are exact for the local quadratic)
+        let dl = 1e-4 * span;
+        for _ in 0..6 {
+            let (hp, h0, hm) = (h(m + dl), h(m), h(m - dl));
+            let d1 = (hp - hm) / (2.0 * dl);
+            let d2 = (hp - 2.0 * h0 + hm) / (dl * dl);
+            if abs(d2) < 1e-300 {
+                break;
             }
-            if abs(h(m)) <= tol {
-                out.push((m, true));
+            let step = d1 / d2;
+            // only while it helps (one side may be a kink, e.g. a bounded surface's edge)
+            if !(abs(step) < 2.0 * dl.max(abs(b - a))) || abs(h(m - step)) > abs(h0).max(1e-6 * tol) {
+                break;
             }
+            m -= step;
+            if abs(step) < 1e-15 * (1.0 + abs(m)) {
+                break;
+            }
+        }
+        if abs(h(m)) <= tol && m >= t0 && m <= t1 {
+            out.push((m, true));
         }
     }
     if hs[n] == 0.0 {
         out.push((ts[n], false));
     }
+    out.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
     // a root found twice (on a sample boundary) or a tangent root next to a crossing
     let mut res: Vec<(f64, bool)> = Vec::new();
     for r in out {
@@ -871,6 +903,41 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
     let inbox = |x: V2| -> bool {
         (per[0] > 0.0 || (x[0] >= bp[0] - 1e-12 && x[0] <= bp[1] + 1e-12)) && (per[1] > 0.0 || (x[1] >= bp[2] - 1e-12 && x[1] <= bp[3] + 1e-12))
     };
+    // near a tangential contact (normals within ~11 degrees): Newton on grad G = 0 from
+    // x; the contact if it converges onto the curve (G = 0 there)
+    let crit = |x: V2, hint: &mut Option<V2>| -> Option<V2> {
+        let (_, g0, e) = gv(x[0], x[1], hint);
+        let np = unit(cross(e.su, e.sv), 1e-300)?;
+        let (_, nq) = fval(gr, q, e.p, hint);
+        if len(cross(np, nq)) > 0.2 * len(nq) {
+            return None;
+        }
+        let (ku, kv) = (1e-6 * hu, 1e-6 * hv);
+        let mut y = x;
+        let mut g = g0;
+        for _ in 0..30 {
+            let (a, b) = (gv(y[0] + ku, y[1], hint).1, gv(y[0] - ku, y[1], hint).1);
+            let (c, d) = (gv(y[0], y[1] + kv, hint).1, gv(y[0], y[1] - kv, hint).1);
+            let h = [(a[0] - b[0]) / (2.0 * ku), (a[1] - b[1]) / (2.0 * ku), (c[0] - d[0]) / (2.0 * kv), (c[1] - d[1]) / (2.0 * kv)];
+            let det = h[0] * h[3] - h[2] * h[1];
+            if abs(det) < 1e-300 {
+                return None;
+            }
+            // solve [h0 h2; h1 h3] s = -g
+            let su = -(g[0] * h[3] - g[1] * h[2]) / det;
+            let sv = -(h[0] * g[1] - h[1] * g[0]) / det;
+            y = [y[0] + su, y[1] + sv];
+            if abs(su) > 4.0 * hu || abs(sv) > 4.0 * hv {
+                return None;
+            }
+            let (f, g2, _) = gv(y[0], y[1], hint);
+            g = g2;
+            if abs(su) <= 1e-13 * (1.0 + abs(y[0])) && abs(sv) <= 1e-13 * (1.0 + abs(y[1])) {
+                return if abs(f) <= 10.0 * tol { Some(y) } else { None };
+            }
+        }
+        None
+    };
     let mut branches: Vec<Vec<V2>> = Vec::new();
     let mut closed_flags: Vec<bool> = Vec::new();
     let near = |a: V2, b: V2| -> f64 {
@@ -882,6 +949,7 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
         }
         sqrt(d[0] * d[0] / (hu * hu) + d[1] * d[1] / (hv * hv))
     };
+    let hmax = (0.25 * dist([b3[0], b3[1], b3[2]], [b3[3], b3[4], b3[5]])).max(1e-9);
     let mut used = alloc::vec![false; seeds.len()];
     for si in 0..seeds.len() {
         if used[si] {
@@ -937,7 +1005,9 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
                     if ang > 0.99985 && chord < 2.0 * h3 {
                         ok = Some(y);
                         if ang > 0.999_99 {
-                            h3 *= 1.5;
+                            // (no longer than a quarter of the box: a nearly straight
+                            // curve must still leave points inside a box it crosses)
+                            h3 = min(h3 * 1.5, hmax);
                         }
                         break;
                     }
@@ -945,6 +1015,16 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64) -> 
                 }
                 let Some(mut y) = ok else { break };
                 prev_t = Some(t3);
+                // a tangential contact on the way (the two surfaces' normals parallel, G
+                // and its gradient both zero there: arms of the curve cross): the leg ends
+                // exactly on it, as the arms through it are branches of their own
+                if let Some(c) = crit(y, &mut hint) {
+                    let pc = eval::surf(gr, p, c[0], c[1]).p;
+                    if dot(sub(pc, e.p), t3) > 0.0 && dist(pc, eval::surf(gr, p, y[0], y[1]).p) <= 2.0 * h3 && inbox(c) {
+                        pts.push(c);
+                        break;
+                    }
+                }
                 // leaving the box (non-periodic directions): stop on the boundary
                 if !inbox(y) {
                     let (mut a, mut c) = (x, y);

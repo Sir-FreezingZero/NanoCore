@@ -1,0 +1,135 @@
+//! Regression cases found by the differential fuzzer (tools/fuzz_gen.py,
+//! tools/fuzz_run.mjs, tools/occt_fuzz.py), each shrunk to the fewest steps that still
+//! failed (tools/fuzz_shrink.mjs). Every case must give a valid solid with the reference
+//! solid count and volume. References are OCCT's results (adaptive integration), a
+//! closed form, or, where OCCT's own Boolean fails, OCCT on an equivalent sequence
+//! (inclusion-exclusion) - noted per case.
+use nano_kernel::boolean::{boolean, Op};
+use nano_kernel::build::*;
+use nano_kernel::mass;
+use nano_kernel::math::*;
+use nano_kernel::topo::{Kind, Store, S};
+
+fn fr(o: V3, z: V3) -> Frame {
+    // the same x direction as tests/parts/parts.mjs (seams land where the fuzzer had them)
+    let x = if z[2].abs() < 0.9 {
+        let n = (z[0] * z[0] + z[1] * z[1]).sqrt();
+        [-z[1] / n, z[0] / n, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    Frame::new(o, z, Some(x)).unwrap()
+}
+
+#[derive(Clone, Copy)]
+enum T {
+    Bx(f64, f64, f64, V3),
+    Cy(f64, f64, V3, V3),
+    Co(f64, f64, f64, V3, V3),
+    Sp(f64, V3),
+    To(f64, f64, V3, V3),
+}
+
+fn mk(st: &mut Store, t: T) -> S {
+    match t {
+        T::Bx(a, b, c, o) => make_box(st, fr(o, [0., 0., 1.]), a, b, c).unwrap(),
+        T::Cy(r, h, o, z) => cylinder(st, fr(o, z), r, h).unwrap(),
+        T::Co(r1, r2, h, o, z) => cone(st, fr(o, z), r1, r2, h).unwrap(),
+        T::Sp(r, o) => sphere(st, fr(o, [0., 0., 1.]), r).unwrap(),
+        T::To(r1, r2, o, z) => torus(st, fr(o, z), r1, r2).unwrap(),
+    }
+}
+
+struct Case {
+    name: &'static str,
+    base: T,
+    steps: Vec<(Op, T)>,
+    solids: usize,
+    volume: f64,
+    what: &'static str,
+}
+
+fn run(c: &Case) -> Result<(usize, f64, String), String> {
+    let mut st = Store::new();
+    let mut a = mk(&mut st, c.base);
+    for &(op, t) in &c.steps {
+        let b = mk(&mut st, t);
+        a = boolean(&mut st, op, &[a, b], 0.0).map_err(|e| std::format!("{:?}", e))?;
+    }
+    let chk = nano_kernel::valid::check(&st, a);
+    if !chk.ok() {
+        return Err(std::format!("invalid: {:?}", chk.first));
+    }
+    let n = st.explore(a, Kind::Solid).len();
+    Ok((n, mass::props(&st, a).unwrap().volume, std::format!("F/E/V {}/{}/{}", st.explore(a, Kind::Face).len(), st.explore(a, Kind::Edge).len(), st.explore(a, Kind::Vertex).len())))
+}
+
+#[test]
+fn fuzz_regressions() {
+    let (x, y, z) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    let cases = vec![
+        Case { name: "f3_147 box - cone - oblique cylinder (closed curve start on a face boundary)", base: T::Bx(11.9158, 32.9177, 17.5044, [0.; 3]),
+            steps: vec![(Op::Cut, T::Co(3.067, 7.7785, 17.8218, [2.4104, 1.7596, 0.2043], z)), (Op::Cut, T::Cy(7.1367, 31.7756, [4.7536, 2.0908, 1.5733], [0.422527, 0.866289, 0.266484]))],
+            solids: 2, volume: 3944.757228, what: "OCCT" },
+        Case { name: "f3_65 two oblique cylinders, a cap circle grazing the other (two close crossings)", base: T::Bx(20.5186, 17.132, 31.9805, [0.; 3]),
+            steps: vec![(Op::Cut, T::Bx(7.3089, 19.3914, 6.8849, [12.4268, -0.0034, 10.3993])), (Op::Fuse, T::Cy(7.0077, 44.1325, [16.0401, -7.9872, 17.4716], [-0.708979, 0.70411, -0.039724])), (Op::Cut, T::Cy(8.6341, 47.0921, [16.519, 10.011, 17.3761], [-0.822787, -0.079001, 0.562832]))],
+            solids: 1, volume: 11278.538609186, what: "OCCT" },
+        Case { name: "f3_180 sphere tangent inside a slot's end circle (double point of the section)", base: T::Bx(15., 32.5, 12.5, [0.; 3]),
+            steps: vec![(Op::Cut, T::Cy(2.5, 20., [5., 5., 2.5], x)), (Op::Fuse, T::Sp(10., [15., -2.5, 2.5]))],
+            solids: 1, volume: 9744.551560710, what: "OCCT" },
+        Case { name: "f3_186 sphere poles on box edges (pole split twice)", base: T::Bx(20., 37.5, 25., [0.; 3]),
+            steps: vec![(Op::Cut, T::Sp(7.5, [20., 7.5, 7.5]))],
+            solids: 1, volume: 18750.0 - 2.0 / 3.0 * PI * 7.5 * 7.5 * 7.5, what: "closed form" },
+        Case { name: "f3_192 sphere fused at a box edge", base: T::Bx(12.5, 30., 37.5, [0.; 3]),
+            steps: vec![(Op::Fuse, T::Sp(10., [12.5, 7.5, 27.5]))],
+            solids: 1, volume: 16246.888641952, what: "OCCT" },
+        Case { name: "f2_10 torus tangent to the top along a circle, side plane at distance R (sliver solid)", base: T::Bx(30., 20., 20., [0.; 3]),
+            steps: vec![(Op::Cut, T::To(10., 2.5, [10., 17.5, 17.5], z))],
+            solids: 2, volume: 11352.772278867, what: "OCCT" },
+        Case { name: "f2_118 the same about y", base: T::Bx(15., 25., 30., [0.; 3]),
+            steps: vec![(Op::Cut, T::To(5., 2.5, [10., 22.5, 27.5], y))],
+            solids: 2, volume: 10893.595917084, what: "OCCT" },
+        Case { name: "f2_64 sphere then torus tangent to the floor", base: T::Bx(32.5, 22.5, 12.5, [0.; 3]),
+            steps: vec![(Op::Cut, T::Sp(12.5, [12.5, 5., 7.5])), (Op::Cut, T::To(7.5, 2.5, [15., 5., 2.5], z))],
+            solids: 1, volume: 4875.945323478, what: "OCCT" },
+        Case { name: "f2_115 vertex tolerance below a split edge's", base: T::Bx(35.0779, 26.5366, 37.0518, [0.; 3]),
+            steps: vec![(Op::Cut, T::Sp(8.3625, [25.4023, 0.4437, 28.4312])), (Op::Common, T::Bx(28.0623, 23.8829, 44.4622, [3.5078, -2.6537, -3.7052]))],
+            solids: 1, volume: 20816.316796407, what: "OCCT" },
+        Case { name: "f2_85 the same, sphere and cylinder", base: T::Bx(35.7017, 11.0744, 12.5318, [0.; 3]),
+            steps: vec![(Op::Fuse, T::Sp(8.8459, [19.3887, 10.6522, 10.5116])), (Op::Cut, T::Cy(7.4256, 12.183, [33.6515, 9.0277, 4.1911], [-1., 0., 0.]))],
+            solids: 1, volume: 5483.029332360, what: "OCCT" },
+        Case { name: "f2_107 the same, sphere and box", base: T::Bx(37.3762, 33.9825, 38.9101, [0.; 3]),
+            steps: vec![(Op::Cut, T::Sp(12.3985, [16.4087, 33.4167, 27.3008])), (Op::Cut, T::Bx(24.8904, 5.6856, 23.7727, [27.3953, 30.8617, 7.6603]))],
+            solids: 1, volume: 44460.292438684, what: "OCCT" },
+        Case { name: "f4_1 plane parallel to a cone's axis in a thin box (long traced steps)", base: T::Bx(12.6804, 38.0377, 35.9645, [0.; 3]),
+            steps: vec![(Op::Cut, T::Co(9.8292, 5.3097, 24.7867, [5.4658, 6.1363, 10.9732], y)), (Op::Fuse, T::Bx(4.7645, 15.4224, 30.3596, [4.2916, 25.3883, 11.0313]))],
+            solids: 1, volume: 14212.268888321, what: "OCCT" },
+        Case { name: "f4_101 cylinder 3e-5 inside a box corner edge (near-boundary point in face)", base: T::Bx(25.641, 31.0229, 21.8023, [0.; 3]),
+            steps: vec![(Op::Cut, T::Cy(6.3008, 25.1163, [2.9286, 5.5788, 6.7835], z))],
+            solids: 1, volume: 15915.477837308, what: "OCCT" },
+        Case { name: "f4_138 blind hole touching three box faces (face sampled on its contact line)", base: T::Bx(20., 15., 35., [0.; 3]),
+            steps: vec![(Op::Cut, T::Cy(7.5, 37.5, [12.5, 7.5, -5.], z))],
+            solids: 1, volume: 10500.0 - PI * 7.5 * 7.5 * 32.5, what: "closed form" },
+        Case { name: "f5_142 torus tangent to the floor along a circle that touches two box edges", base: T::Bx(30., 27.5, 15., [0.; 3]),
+            steps: vec![(Op::Fuse, T::To(12.5, 2.5, [12.5, 15., 2.5], z))],
+            solids: 1, volume: 12575.608684584, what: "box + torus - OCCT common (OCCT's fuse returns the torus alone)" },
+    ];
+    let mut bad = Vec::new();
+    for c in &cases {
+        match run(c) {
+            Ok((n, v, topo)) => {
+                let rel = (v - c.volume).abs() / c.volume;
+                let ok = n == c.solids && rel < 1e-7;
+                println!("{} {:80} solids {} (want {}) vol {:.9} (want {:.9}, {}, rel {:.1e}) {}", if ok { "PASS" } else { "FAIL" }, c.name, n, c.solids, v, c.volume, c.what, rel, topo);
+                if !ok {
+                    bad.push(c.name);
+                }
+            }
+            Err(e) => {
+                println!("FAIL {:80} {}", c.name, e);
+                bad.push(c.name);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "failed: {:?}", bad);
+}
