@@ -1322,21 +1322,32 @@ impl<'a> B<'a> {
         }
         let n = hs.len();
         let g = &self.st.g;
-        // departure and arrival directions: chords the same short 2D length along every
-        // curve, so curves leaving a node tangentially are told apart by their bending
-        // (equal parameter fractions would turn equal angles on any two circles)
-        let ub = self.faces[fi].uvb;
-        let size = max(ub[1] - ub[0], ub[3] - ub[2]).max(1e-12);
-        let dir = |h: &Half, at_end: bool, dl: f64| -> f64 {
-            let (t0, t1) = if at_end { (h.t[1], h.t[0]) } else { (h.t[0], h.t[1]) };
-            let [p, d1, _] = eval::curve2(g, h.c2, t0);
-            let sp = sqrt(d1[0] * d1[0] + d1[1] * d1[1]);
-            let dt = if sp > 1e-300 { min(dl * size / sp, 0.45 * abs(t1 - t0)) } else { 1e-4 * abs(t1 - t0) };
-            let q = eval::curve2(g, h.c2, t0 + dt * if t1 >= t0 { 1.0 } else { -1.0 })[0];
-            atan2(q[1] - p[1], q[0] - p[0])
+        // where a half leaves the disc of radius rho (in units of the node's tolerance,
+        // per parameter direction) around p, walking from its start (or from its end):
+        // the point and whether the half ended inside the disc
+        let exit = |h: &Half, from_end: bool, p: V2, un: V2, rho: f64| -> (V2, bool) {
+            let (t0, t1) = if from_end { (h.t[1], h.t[0]) } else { (h.t[0], h.t[1]) };
+            let at = |t: f64| eval::curve2(g, h.c2, t)[0];
+            let f = |q: V2| { let (x, y) = ((q[0] - p[0]) / un[0], (q[1] - p[1]) / un[1]); sqrt(x * x + y * y) };
+            // outward in halving steps from the node, then bisection to the crossing
+            let mut lo = t0;
+            for k in (0..=52).rev() {
+                let t = t0 + (t1 - t0) * f64::from_bits((1023 - k as u64) << 52);
+                if f(at(t)) >= rho {
+                    let mut hi = t;
+                    for _ in 0..60 {
+                        let m = 0.5 * (lo + hi);
+                        if m == lo || m == hi {
+                            break;
+                        }
+                        if f(at(m)) >= rho { hi = m } else { lo = m }
+                    }
+                    return (at(hi), false);
+                }
+                lo = t;
+            }
+            (at(t1), true)
         };
-        let dep: Vec<(f64, f64)> = hs.iter().map(|h| (dir(h, false, 1e-5), dir(h, false, 0.01))).collect();
-        let arr: Vec<(f64, f64)> = hs.iter().map(|h| (dir(h, true, 1e-5), dir(h, true, 0.01))).collect();
         // nodes: same vertex and within the vertex's tolerance mapped to (u, v)
         let b = self.faces[fi].uvb;
         let cap = [1e-4 * (b[1] - b[0]).max(1e-9), 1e-4 * (b[3] - b[2]).max(1e-9)];
@@ -1360,38 +1371,54 @@ impl<'a> B<'a> {
             for _ in 0..n {
                 let h = hs[cur];
                 // candidates leaving the end node
-                let (back, back2) = arr[cur]; // direction pointing back along h at its end
-                let mut best: Option<(f64, f64, usize)> = None;
-                for c in 0..n {
+                let cs: Vec<usize> = (0..n).filter(|&c| {
                     let x = hs[c];
-                    if x.va != h.vb || !same_node(x.a, h.b, c) {
-                        continue;
-                    }
                     let twin = x.e.idx() == h.e.idx() && x.e.rev() != h.e.rev() && x.c2 == h.c2;
-                    if twin && n > 1 {
-                        continue;
+                    x.va == h.vb && same_node(x.a, h.b, c) && !(twin && n > 1)
+                }).collect();
+                if cs.is_empty() {
+                    break;
+                }
+                // the turn from the arrival to each departure, clockwise, ordered where the
+                // curves are told apart: they (and the arrival) are compared where they
+                // leave a disc around the node grown until every two exits are more than
+                // their tolerances apart (curves meeting tangentially, or fitted ones that
+                // run within their tolerance of each other near the node, part further
+                // out); curves that never part are the same within tolerance
+                let p = h.b;
+                let mut un = [1e-300f64; 2];
+                let mut et = self.st.e[h.e.i()].tol;
+                for &c in &cs {
+                    un = [un[0].max(tuv[c][0]), un[1].max(tuv[c][1])];
+                    et = et.max(self.st.e[hs[c].e.i()].tol);
+                }
+                let vt = self.st.v[h.vb as usize].tol.max(self.tol);
+                // node units are the vertex tolerance; the curves' own tolerances in them
+                let sep = 2.0 * (1.0 + et / vt) + 2.0;
+                let mut rho = sep;
+                let mut ex: Vec<(V2, bool)>;
+                loop {
+                    ex = core::iter::once(exit(&h, true, p, un, rho)).chain(cs.iter().map(|&c| exit(&hs[c], false, p, un, rho))).collect();
+                    let d = |a: V2, b: V2| { let (x, y) = ((a[0] - b[0]) / un[0], (a[1] - b[1]) / un[1]); sqrt(x * x + y * y) };
+                    let open = (0..ex.len()).any(|i| (i + 1..ex.len()).any(|j| d(ex[i].0, ex[j].0) <= sep && !(ex[i].1 && ex[j].1)));
+                    if !open || rho > 1e300 {
+                        break;
                     }
-                    let mut cw = rem(back - dep[c].0, TAU);
-                    if cw < 1e-3 || cw > TAU - 1e-3 {
-                        // leaving along the arrival's own tangent (to within the position
-                        // error of a tangential vertex): told apart by how the two bend
-                        // away from each other (longer chords)
-                        cw = rem(back2 - dep[c].1, TAU);
-                        if cw < 1e-12 || cw > TAU - 1e-12 {
-                            cw = TAU;
-                        }
+                    rho *= 2.0;
+                }
+                let ang = |q: V2| atan2((q[1] - p[1]) / un[1], (q[0] - p[0]) / un[0]);
+                let back = ang(ex[0].0);
+                let mut best: Option<(f64, usize)> = None;
+                for (k, &c) in cs.iter().enumerate() {
+                    let mut cw = rem(back - ang(ex[k + 1].0), TAU);
+                    if cw <= 0.0 {
+                        cw = TAU;
                     }
-                    let cw2 = rem(back - dep[c].1, TAU);
-                    // departures in the same direction (to within a fitted curve's error at
-                    // a tangential junction) are told apart by the longer chords
-                    // (wider, 1e-3, for arms continuing straight on through a tangential junction, where
-                    // a curve fitted up to the junction can leave it a little to the wrong side)
-                    let tie = |x: f64| if abs(cw - PI) < 1e-3 && abs(x - PI) < 1e-3 { 1e-3 } else { 1e-4 };
-                    if best.map_or(true, |b| cw < b.0 - tie(b.0) || (abs(cw - b.0) <= tie(b.0) && cw2 < b.1)) {
-                        best = Some((cw, cw2, c));
+                    if best.map_or(true, |b| cw < b.0) {
+                        best = Some((cw, c));
                     }
                 }
-                let Some((_, _, nx)) = best else { break };
+                let Some((_, nx)) = best else { break };
                 if nx == st {
                     ok = true;
                     break;

@@ -492,6 +492,12 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
   tools; a part fused with its mirror image through a tilted cone, where the two cones'
   section conics cross on the mirror plane). No result changed on any seed or battery;
   test `fuse_with_mirror_image_through_a_tilted_cone` fails without the split.
+- Loop walk: curves leaving a node are ordered where they leave a disc around it, grown
+  (doubling, from the node's tolerance) until every two exits, the arrival's included,
+  are further apart than the curves' and vertex's tolerances; curves that never part are
+  the same within tolerance. This replaced chord directions at two fixed lengths with
+  1e-4/1e-3 angle tie windows. Fixes CSG seed 1 part 114 (torus groove, sphere, drill:
+  was NotClosed, now OCCT's volume); no other result changed.
 - Pocket corners with three concave fillets: spherical corner.
 
 ### Fillet every edge (mixed corners)

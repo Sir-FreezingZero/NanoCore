@@ -533,3 +533,25 @@ fn fuse_with_mirror_image_through_a_tilted_cone() {
         assert!((v - 2.0 * va).abs() < 1e-7 * va);
     }
 }
+
+/// Curves leaving a loop node are ordered where they part by more than their
+/// tolerances (exits from a disc around the node grown until they do), not by angle
+/// windows: a sphere fused over a box corner already cut by a torus and a cylinder, then
+/// drilled (CSG seed 1, part 114; before: NotClosed). OCCT 37449.67.
+#[test]
+fn loop_walk_orders_curves_where_they_part() {
+    let mut st = Store::new();
+    let mut a = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 35., 32.5, 32.5).unwrap();
+    let t = torus(&mut st, fr([32.5, 20., 22.5], [-1., 0., 0.]), 5., 2.5).unwrap();
+    a = boolean(&mut st, Op::Cut, &[a, t], 0.0).unwrap();
+    let c = cylinder(&mut st, fr([35., 25., -12.5], [0., 0., 1.]), 5., 50.).unwrap();
+    a = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    let s = sphere(&mut st, fr([15., 5., 32.5], [0., 0., 1.]), 10.).unwrap();
+    a = boolean(&mut st, Op::Fuse, &[a, s], 0.0).unwrap();
+    let c = cylinder(&mut st, fr([12.5, 15., 25.], [0., -1., 0.]), 2.5, 35.).unwrap();
+    let r = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    println!("volume {:.9}", v);
+    assert!((v - 37449.674745796).abs() < 1e-5);
+}
