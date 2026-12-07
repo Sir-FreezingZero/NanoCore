@@ -119,6 +119,9 @@ fn fuzz_regressions() {
         Case { name: "f5_96 torus tangent to a face along a circle, then common", base: T::Bx(17.5, 15., 27.5, [0.; 3]),
             steps: vec![(Op::Fuse, T::To(10., 2.5, [12.5, 7.5, 0.], [0., -1., 0.])), (Op::Common, T::Bx(15., 12.5, 32.5, [2.5, -2.5, -2.5]))],
             solids: 1, volume: 4151.194806822, what: "OCCT" },
+        Case { name: "f6_68 cone apex near a traced section (non-finite refinement points)", base: T::Bx(20., 35., 15., [0.; 3]),
+            steps: vec![(Op::Fuse, T::Co(5., 0., 7.5, [17.5, 2.5, 15.], [0., 1., 0.])), (Op::Cut, T::Co(2.5, 5., 32.5, [17.5, 5., 12.5], [1., 0., 0.]))],
+            solids: 1, volume: 10546.417865762, what: "OCCT" },
     ];
     let mut bad = Vec::new();
     for c in &cases {
@@ -202,4 +205,24 @@ fn fillet_on_an_edge_standing_out_of_a_face() {
     assert!(nano_kernel::valid::check(&st, r).ok());
     assert!((v - want).abs() / want < 1e-9);
     assert_eq!(st.explore(r, Kind::Face).len(), 13);
+}
+
+/// f6_160: a torus cutting a box and a diamond prism; on the torus face four sections meet
+/// at one point, two of them leaving in the same direction (to within 1e-6, fitted curves):
+/// the loop walk tells them apart by the longer chords.
+#[test]
+fn torus_with_two_sections_leaving_together() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 35., 20., 17.5).unwrap();
+    let w = polygon(&mut st, &[[22.5, 20., 12.5], [12.5, 20., 22.5], [2.5, 20., 12.5], [12.5, 20., 2.5]], true).unwrap();
+    let f = planar_face(&mut st, &[w]).unwrap();
+    let pr = extrude(&mut st, f, [0., 27.5, 0.]).unwrap();
+    let a = boolean(&mut st, Op::Fuse, &[b, pr], 0.0).unwrap();
+    let t = torus(&mut st, fr([15., 17.5, 5.], [-1., 0., 0.]), 5., 2.5).unwrap();
+    let r = boolean(&mut st, Op::Cut, &[a, t], 0.0).unwrap();
+    let v = mass::props(&st, r).unwrap().volume;
+    let want = 17291.782846127; // OCCT
+    println!("torus, two sections leaving together: vol {:.9} (OCCT {:.9}, rel {:.1e})", v, want, (v - want).abs() / want);
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((v - want).abs() / want < 1e-9);
 }

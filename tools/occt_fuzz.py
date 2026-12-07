@@ -125,12 +125,18 @@ def csg_volume(steps, n=40000):
 def referee(steps, kvol, ovol):
     """When the kernel and OCCT disagree on volume: True if the Monte Carlo estimate
     sides with the kernel (OCCT's result is then the wrong one)."""
-    r = csg_volume(steps)
-    if r is None:
-        return None, None
-    est, se = r
-    band = 4.0 * se
-    return abs(kvol - est) <= band and abs(ovol - est) > band, est
+    for n in (40000, 400000):
+        r = csg_volume(steps, n)
+        if r is None:
+            return None, None
+        est, se = r
+        band = 4.0 * se
+        kin, oin = abs(kvol - est) <= band, abs(ovol - est) <= band
+        if kin != oin:
+            break
+    # (undecided at the first size - both inside or both outside the band - once more
+    # with ten times the points)
+    return kin and not oin, est
 
 
 def main():
@@ -173,7 +179,7 @@ def main():
                 cls, why = "occt-bad", f"{why}; OCCT's shell has an odd edge"
             # a volume disagreement with a valid kernel result: an independent estimate
             # decides whose volume is wrong
-            if cls == "FAIL" and "error" not in kv and kv.get("valid") and (o.get("empty") or ("volume" in o and "OCCT" not in why and why.startswith("volume"))):
+            if cls == "FAIL" and "error" not in kv and kv.get("valid") and (o.get("empty") or ("volume" in o and "OCCT" not in why and why.startswith("volume")) or ("volume" in o and why.startswith("solids") and abs(kv["volume"] - o["volume"]) > 1e-6 * abs(o["volume"]))):
                 # (in a worker: the main process never loads OCCT, so the pool's forks stay safe)
                 try:
                     side, est = pool.apply_async(referee, (c["steps"], kv["volume"], 0.0 if o.get("empty") else o["volume"])).get(timeout=600)

@@ -1236,7 +1236,12 @@ fn onto_both(g: &Geo, s1: u32, s2: u32, x: V3) -> V3 {
 /// every interval whose fitted midpoint is off either surface gets the exact
 /// intersection point there, until within 1e-9 relative or 4 rounds.
 fn fit_refined(g: &mut Geo, s1: u32, s2: u32, pts: Vec<V3>, tol: f64) -> R<(u32, [f64; 2])> {
-    let mut pts = pts;
+    // finite points, no two in a row the same (chord-length parameters must increase)
+    let mut pts: Vec<V3> = pts.into_iter().filter(|x| x.iter().all(|c| c.is_finite())).collect();
+    pts.dedup_by(|a, b| dist(*a, *b) <= 1e-12 * (1.0 + len(*b)));
+    if pts.len() < 2 {
+        return Err(crate::err::Error::new(crate::err::Code::NotConverged, u32::MAX, pts.len() as f64));
+    }
     let scale_ = pts.iter().map(|x| len(*x)).fold(1.0, max);
     let target = min(1e-9 * scale_, 0.1 * tol);
     let mut last = None;
@@ -1260,7 +1265,13 @@ fn fit_refined(g: &mut Geo, s1: u32, s2: u32, pts: Vec<V3>, tol: f64) -> R<(u32,
             let m = eval::curve(gr, c, 0.5 * (ts[k] + ts[k + 1])).p;
             let e = abs(fval(gr, s1, m, &mut h1).0).max(abs(fval(gr, s2, m, &mut h2).0));
             if e > target {
-                add_.push((k + 1, onto_both(gr, s1, s2, m)));
+                // (the solve can fail where a surface is singular, e.g. at a cone's apex:
+                // a non-finite point, or one thrown far from the interval, is no refinement)
+                let x = onto_both(gr, s1, s2, m);
+                let span = dist(pts[k], pts[k + 1]);
+                if x.iter().all(|c| c.is_finite()) && dist(x, m) <= span && dist(x, pts[k]) > 1e-9 * scale_ && dist(x, pts[k + 1]) > 1e-9 * scale_ {
+                    add_.push((k + 1, x));
+                }
             }
         }
         if add_.is_empty() {

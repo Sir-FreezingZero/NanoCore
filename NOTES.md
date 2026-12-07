@@ -420,3 +420,22 @@ grids, 22,464 triangles before and after), and each row tests only the boundary 
 within the clearance of it. 10 tori: ~16.5 ms (target 25; ~30 ms before, alternating
 builds on the same machine); 1000-face model A ~12 ms. All parts' meshes within 2x the
 deflection of their faces (tools/mesh_check.mjs); screenshots unchanged.
+
+### CSG seed 6 and follow-ups
+
+- Traced sections near a cone's apex (f6_68): the refinement's exact points can be
+  non-finite there; fit_refined drops non-finite and repeated points.
+- Loop walk: departures in the same direction to within 1e-4 rad (fitted curves leaving a
+  tangential junction together; f6_160, where four sections meet on a torus) are ordered
+  by the longer chords; before only within 1e-9. This also fixed f5_26 and the mirror fuse
+  f11_97.
+- Comparator: the Monte Carlo referee takes ten times the points when undecided; solid
+  count disagreements with different volumes are refereed too (f6_150: OCCT's cut removed
+  nothing and split the part in 3; ours removes the cylinder's 417 and gives 2 solids,
+  Monte Carlo agreeing). f6_112 stays flagged: OCCT's second step is off by 21 (Monte Carlo
+  with 1.6M points: 5141.6 +- 1.3, ours 5143.0, OCCT 5122.0), but the final volumes are
+  too close for the referee's box.
+
+Fuzz state: CSG seeds 1-6 (980 parts) 967 match OCCT, 11 OCCT-side, 1 OCCT-wrong-but-
+unrefereed (f6_112), 1 clean error (f5_146); blend seeds 11-12 134 match, 4 gaps, 1 clean
+error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhere.
