@@ -20,7 +20,7 @@
 - **Mesher meshed a face as its own hole** (manifold block: the X-hole wall, cut by the Y-hole, showed as a dark patch through the Y-hole): a 1e-7 boundary segment could not be recovered by flips, and the inside/outside flood leaked through it and inverted the face. Points within 1e-8 of the face's size are merged, and if a constraint is still missing each triangle is classified by its own ray parity. Plus a refinement step: triangles more than 1.5x the deflection off the surface along the normal get a point (3 rounds, each kept only if it lowers the worst deviation; a first version measured the full distance to the surface point at the uv centroid, which includes a tangential offset, and made a cone worse).
 
 ### Open
-- Tessellation benchmark "10 tori" stays over its host threshold (about 28 ms vs 25; it was over before this work too); the refinement check costs a few percent there (no points are added on tori).
+- (fixed, see "Meshing speed") Tessellation benchmark "10 tori" was over its host threshold (about 28 ms vs 25); now ~16.5 ms.
 - Traced intersection curves keep many poles (409 for a 4 mm loop) because the fit targets 1e-9 relative.
 - Demo: edges on curved faces (the pillow block's oil-hole rim) looked dashed where the tessellated face rose above the line: fixed with a polygon offset on the face pass (screenshot reports/demo-pillow_block.png).
 
