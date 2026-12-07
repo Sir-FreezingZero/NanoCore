@@ -1294,7 +1294,10 @@ impl<'a> B<'a> {
                     let cw2 = rem(back - dep[c].1, TAU);
                     // departures in the same direction (to within a fitted curve's error at
                     // a tangential junction) are told apart by the longer chords
-                    if best.map_or(true, |b| cw < b.0 - 1e-4 || (abs(cw - b.0) <= 1e-4 && cw2 < b.1)) {
+                    // (wider, 1e-3, for arms continuing straight on through a tangential junction, where
+                    // a curve fitted up to the junction can leave it a little to the wrong side)
+                    let tie = |x: f64| if abs(cw - PI) < 1e-3 && abs(x - PI) < 1e-3 { 1e-3 } else { 1e-4 };
+                    if best.map_or(true, |b| cw < b.0 - tie(b.0) || (abs(cw - b.0) <= tie(b.0) && cw2 < b.1)) {
                         best = Some((cw, cw2, c));
                     }
                 }

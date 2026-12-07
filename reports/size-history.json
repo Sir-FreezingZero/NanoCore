@@ -478,5 +478,35 @@
    "io": 19825,
    "reserve": 0
   }
+ },
+ {
+  "label": "seed7",
+  "files": {
+   "dist/nano.wasm": 591517,
+   "dist/nano.js": 13268
+  },
+  "total": 604785,
+  "gzip": 258620,
+  "modules": {
+   "js_glue": 13268,
+   "runtime": 29485,
+   "math": 3024,
+   "core_types": 509,
+   "topo": 26708,
+   "lineage": 6243,
+   "api": 4611,
+   "geom": 55493,
+   "build": 42348,
+   "isect": 44125,
+   "bool": 64752,
+   "blend": 43057,
+   "offset": 60425,
+   "heal": 23719,
+   "mesh": 22182,
+   "query": 26752,
+   "step": 118256,
+   "io": 19827,
+   "reserve": 0
+  }
  }
 ]

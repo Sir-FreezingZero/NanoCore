@@ -439,3 +439,13 @@ deflection of their faces (tools/mesh_check.mjs); screenshots unchanged.
 Fuzz state: CSG seeds 1-6 (980 parts) 967 match OCCT, 11 OCCT-side, 1 OCCT-wrong-but-
 unrefereed (f6_112), 1 clean error (f5_146); blend seeds 11-12 134 match, 4 gaps, 1 clean
 error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhere.
+
+### CSG seed 7
+
+- Loop walk: arms continuing straight on through a tangential junction (a torus touching
+  a box face along a circle that also touches the face's edge, f7_168) are tied within
+  1e-3 rad and ordered by the longer chords: the fitted section up to the junction left
+  it 1.2e-4 rad to the wrong side. Elsewhere the tie stays 1e-4.
+- Check: two edges bounding a lens (meeting tangentially at both ends, f7_118) - the
+  crossing near one end is judged against the nearer shared vertex.
+- Open: f3_20, f3_160 (tori; also failing before these changes), f7_90.

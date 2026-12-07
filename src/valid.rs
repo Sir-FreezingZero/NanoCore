@@ -292,11 +292,12 @@ fn coincide(st: &Store, a: &mass::Use, ta: f64, b: &mass::Use, tb: f64) -> bool 
     if ea.c == NONE || eb.c == NONE {
         return false;
     }
-    // the shared vertex and the parameter of each edge there
-    let mut at = None;
+    // the shared vertex and the parameter of each edge there (of two shared vertices,
+    // a lens's ends, the one nearer the crossing)
+    let mut at: Option<(u32, f64, f64)> = None;
     for (ka, va) in ea.v.iter().enumerate() {
         for (kb, vb) in eb.v.iter().enumerate() {
-            if va == vb {
+            if va == vb && at.map_or(true, |x| abs(ea.t[ka] - ta) < abs(x.1 - ta)) {
                 at = Some((*va, ea.t[ka], eb.t[kb]));
             }
         }
