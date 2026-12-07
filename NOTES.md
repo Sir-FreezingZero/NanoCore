@@ -459,11 +459,13 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   (before: silently wrong, then Unsupported). Matches OCCT to 1e-10 for leans both ways.
 - Concave fillets meeting at a corner (boss bases, pocket floors): inside corners are the
   union of the fills, outside corners the common part of their extensions (mitre); both
-  match OCCT and the closed forms. Three treated edges at a corner stay Unsupported.
+  match OCCT and the closed forms. Three concave fillets at a pocket's inside corner: the
+  corner cell less the ball touching the three faces (OCCT to 1e-10, same face counts);
+  three concave chamfers there stay Unsupported.
   Offsets' arc-join gap fills keep refusing such corners (OCCT rounds them otherwise).
 - Hollow: the search box of a re-intersected edge is sized from eight projected samples
   of the old edge (a hole's offset curve is larger than the old one); the chosen branch
   must pass near all of them.
 - Known, clean errors: shelling a dome centred on a side face (sphere poles on the
   boundary circle move off it: a topology change), a cup with a radial through-hole
-  (OCCT's result is invalid too), three concave fillets at a corner.
+  (OCCT's result is invalid too).

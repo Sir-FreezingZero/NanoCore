@@ -316,3 +316,31 @@ fn concave_fillets_meeting_at_corners() {
         assert!((dv - want).abs() < 1e-6);
     }
 }
+
+/// A pocket's inside corners with all three concave edges filleted: the corner is the cell
+/// less the ball touching the three faces (OCCT: one corner 5.412243466, floor and four
+/// verticals 13.064900401; closed form for one corner 23(1 - pi/4) + 1 - pi/6).
+#[test]
+fn pocket_corner_with_three_fillets() {
+    let a_ = 1.0 - core::f64::consts::FRAC_PI_4;
+    for (all, want) in [(false, 23.0 * a_ + 1.0 - core::f64::consts::PI / 6.0), (true, 13.064900401)] {
+        let mut st = Store::new();
+        let p = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 40., 40., 10.).unwrap();
+        let b = make_box(&mut st, fr([15., 15., 4.], [0., 0., 1.]), 10., 10., 6.).unwrap();
+        let a = boolean(&mut st, Op::Cut, &[p, b], 0.0).unwrap();
+        let v0 = mass::props(&st, a).unwrap().volume;
+        let e: Vec<S> = st.explore(a, Kind::Edge).into_iter().filter(|e| {
+            let bb = mass::bbox(&st, *e).unwrap();
+            let floor = (bb[2] - 4.).abs() < 1e-9 && (bb[5] - 4.).abs() < 1e-9;
+            let vert = (bb[0] - bb[3]).abs() < 1e-9 && (bb[1] - bb[4]).abs() < 1e-9 && bb[5] - bb[2] > 5.9;
+            let inside = bb[0] > 14.9 && bb[3] < 25.1 && bb[1] > 14.9 && bb[4] < 25.1;
+            inside && (floor || vert) && (all || bb[0] < 15.1 && bb[1] < 15.1)
+        }).collect();
+        assert_eq!(e.len(), if all { 8 } else { 3 });
+        let r = nano_kernel::blend::blend(&mut st, a, &e, nano_kernel::blend::Blend::Fillet(1.0), &[]).unwrap();
+        let dv = mass::props(&st, r).unwrap().volume - v0;
+        println!("pocket corner(s), {} edges: added {:.9} (want {:.9})", e.len(), dv, want);
+        assert!(nano_kernel::valid::check(&st, r).ok());
+        assert!((dv - want).abs() < 1e-6);
+    }
+}

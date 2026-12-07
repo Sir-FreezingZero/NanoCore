@@ -600,7 +600,22 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                         continue;
                     }
                     let others: Vec<usize> = (0..info.len()).filter(|&j| j != k && st.e[info[j].0.i()].v.contains(&v)).collect();
-                    if !CONCAVE_CORNERS.load(core::sync::atomic::Ordering::Relaxed) || cnt != 2 || degree(st, v) != 3 || others.len() != 1 || info[others[0]].2.convex || info[others[0]].2.revolved {
+                    let on = CONCAVE_CORNERS.load(core::sync::atomic::Ordering::Relaxed);
+                    if on && cnt == 3 && degree(st, v) == 3 && matches!(b, Blend::Fillet(_)) {
+                        // three concave edges (a pocket's inside corner): the corner cell less
+                        // the ball touching all three faces; the fills end at the vertex
+                        let at: Vec<&(S, [EUse; 2], Sec)> = info.iter().filter(|x| st.e[x.0.i()].v.contains(&v)).collect();
+                        if at.len() != 3 || at.iter().any(|x| x.2.convex || x.2.revolved) {
+                            return fail(Code::Unsupported, v, 1.0);
+                        }
+                        if !corner_done.contains(&v) {
+                            let t = concave_corner(st, v, &at, rad)?;
+                            fuse_tools.push(t);
+                            corner_done.push(v);
+                        }
+                        continue;
+                    }
+                    if !on || cnt != 2 || degree(st, v) != 3 || others.len() != 1 || info[others[0]].2.convex || info[others[0]].2.revolved {
                         return fail(Code::Unsupported, v, 1.0);
                     }
                     let out = if k0 == 0 { scale(d, -1.0) } else { d };
@@ -802,6 +817,43 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
 }
 
 /// Corner tool at vertex v where three treated convex edges between planar faces meet.
+/// A pocket's inside corner of three concave fillets of radius r: the cell between the
+/// three face planes and the planes r away from them (into the void), less the ball of
+/// radius r touching the three faces. With the fills (each ending at the vertex) it is the
+/// rolling ball's corner: inside the cell the fills lie in it.
+fn concave_corner(st: &mut Store, v: u32, es: &[&(S, [EUse; 2], Sec)], r: f64) -> R<S> {
+    let mut planes: Vec<(V3, f64)> = Vec::new();
+    for (e, uses, _) in es {
+        for u in uses.iter() {
+            let Surf::Plane { f } = st.g.surfs[st.f[u.f.i()].s as usize] else { return fail(Code::Unsupported, e.0, 3.0) };
+            let n = if u.f.rev() { scale(f.z, -1.0) } else { f.z };
+            if !planes.iter().any(|p| dot(p.0, n) > 1.0 - 1e-12 && abs(p.1 - dot(n, f.o)) < 1e-9 * (1.0 + abs(p.1))) {
+                planes.push((n, dot(n, f.o)));
+            }
+        }
+    }
+    if planes.len() != 3 {
+        return fail(Code::Unsupported, v, planes.len() as f64);
+    }
+    let (a, b_, c3) = (planes[0].0, planes[1].0, planes[2].0);
+    let det = dot(a, cross(b_, c3));
+    if abs(det) < 1e-9 {
+        return fail(Code::Degenerate, v, 0.0);
+    }
+    let d: Vec<f64> = planes.iter().map(|p| p.1 + r).collect();
+    let c = scale(add(add(scale(cross(b_, c3), d[0]), scale(cross(c3, a), d[1])), scale(cross(a, b_), d[2])), 1.0 / det);
+    // the cell: outside each face (n.p >= d) and within r of it
+    let mut hs: Vec<(V3, f64)> = Vec::new();
+    for p in &planes {
+        hs.push((scale(p.0, -1.0), -p.1));
+        hs.push((p.0, p.1 + r));
+    }
+    let _ = st.v[v as usize].p;
+    let cell = polyhedron(st, &hs)?;
+    let ball = build::sphere(st, Frame::new(c, [0.0, 0.0, 1.0], None).unwrap(), r)?;
+    boolean(st, Op::Cut, &[cell, ball], 0.0)
+}
+
 fn corner(st: &mut Store, solid: S, v: u32, es: &[&(S, [EUse; 2], Sec)], b: Blend) -> R<S> {
     let vp = st.v[v as usize].p;
     // the three faces (planes) around the corner, outward
