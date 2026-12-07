@@ -22,6 +22,7 @@ pub mod mesh;
 pub mod offset;
 pub mod pcurve;
 pub mod query;
+pub mod rollball;
 pub mod math;
 pub mod serial;
 pub mod step;

@@ -3,7 +3,8 @@
 part in OCCT with the step builder of tools/occt_parts.py (in worker processes, 120 s
 each) and sorts the kernel's results (DIR/values.json from tools/fuzz_run.mjs):
 
-  ok        both valid, same solid count, volume and area within 1e-6 relative
+  ok        both valid, same solid count, volume and area within 1e-6 relative (2e-5
+            where OCCT's result has a fillet's B-spline faces: its approximation)
   empty     both empty (a common or cut that leaves nothing)
   occt-bad  OCCT fails, times out or gives an invalid shape (BRepCheck): no reference (not
             counted); also a disagreement where OCCT's shell has an edge with an odd
@@ -65,7 +66,13 @@ def occt_case(steps):
         if n == 0:
             return {"empty": True}
         v, a = op.props(p)
-        return {"valid": bool(BRepCheck_Analyzer(p).IsValid()), "closed": closed(p), "solids": n, "volume": v, "area": a, "faces": op.counts(p)[0]}
+        # OCCT's fillets along free-form edges are B-spline approximations of the
+        # rolling-ball surface (about 1e-3 off: tools/NOTES "free-form fillets")
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_BSplineSurface
+        from OCP.TopoDS import TopoDS
+        approx = any(s_[0] == "fillet" for s_ in steps) and any(BRepAdaptor_Surface(TopoDS.Face(f)).GetType() == GeomAbs_BSplineSurface for f in op.subshapes(p, TopAbs_FACE))
+        return {"valid": bool(BRepCheck_Analyzer(p).IsValid()), "closed": closed(p), "solids": n, "volume": v, "area": a, "faces": op.counts(p)[0], "approx": approx}
     except Exception as e:
         return {"error": str(e)}
 
@@ -173,6 +180,9 @@ def main():
             else:
                 dv, da = abs(kv["volume"] - o["volume"]) / o["volume"], abs(kv["area"] - o["area"]) / o["area"]
                 cls, why = ("ok", "") if dv < 1e-6 and da < 1e-6 else ("FAIL", f"volume {kv['volume']:.6f} vs {o['volume']:.6f} ({dv:.1e}), area rel {da:.1e}")
+                # within OCCT's own approximation of a free-form fillet
+                if cls == "FAIL" and o.get("approx") and dv < 2e-5 and da < 2e-5:
+                    cls, why = "ok", f"(OCCT fillet approximated: {dv:.1e})"
             # a disagreement where OCCT's own result has an edge with an odd number of face
             # uses (a hole in its shell, which BRepCheck lets through): no reference
             if cls == "FAIL" and "error" not in kv and kv.get("valid") and not o.get("empty") and "error" not in o and not o.get("closed", True):

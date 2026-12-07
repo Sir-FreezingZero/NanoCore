@@ -71,10 +71,10 @@ fn dt2(a: V2, b: V2) -> f64 {
 
 /// One use of an edge by a face of the solid.
 #[derive(Clone, Copy)]
-struct EUse {
-    f: S,
+pub(crate) struct EUse {
+    pub(crate) f: S,
     /// intrinsic traversal direction of the edge in the face's loop
-    rev: bool,
+    pub(crate) rev: bool,
 }
 
 /// The two faces of each edge in `solid` (oriented as in the solid).
@@ -97,7 +97,7 @@ fn edge_faces(st: &Store, solid: S, e: S) -> R<[EUse; 2]> {
 
 /// Outward normal and unit direction into the face (perpendicular to the edge, in the
 /// face's tangent plane) at parameter t of the edge.
-fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
+pub(crate) fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
     let s = st.f[u.f.i()].s;
     let pc = st.pcurve(e, s).ok_or(Error::new(Code::Geometry, e.0, s as f64))?;
     let c2 = if u.rev && pc[1] != NONE { pc[1] } else { pc[0] };
@@ -456,6 +456,14 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     }
     let (edges, refs) = (&es[..], &rs[..]);
     let mark = st.mark();
+    if let (Blend::Fillet(fr), true) = (b, refs.is_empty()) {
+        if let Some(r) = free_form(st, solid, edges, fr) {
+            if r.is_err() && !cfg!(feature = "debug") {
+                let _ = st.rollback(mark);
+            }
+            return r;
+        }
+    }
     let r = match stages(st, solid, edges, refs) {
         Some(first) => staged(st, solid, edges, &first, b, rad),
         None => run(st, solid, edges, b, refs, rad),
@@ -464,6 +472,56 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
         let _ = st.rollback(mark);
     }
     r
+}
+
+/// Fillets along free-form edges (neither straight nor circles with a constant section):
+/// when every treated edge is one, each closed chain of them between two faces is rounded
+/// by the rolling ball (crate::rollball). None when the selection is not of that kind.
+fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64) -> Option<R<S>> {
+    let grown = tangent_chains(st, solid, edges).ok()?;
+    let free = |st: &Store, sol: S, e: S| edge_faces(st, sol, e).and_then(|u| section(st, e.fwd(), &u)).map_or(true, |_| false);
+    if !crate::rollball::FORCE.load(core::sync::atomic::Ordering::Relaxed) && !grown.iter().all(|e| free(st, solid, *e)) {
+        return None;
+    }
+    // chains: connected components
+    let mut comps: Vec<Vec<S>> = Vec::new();
+    let mut left = grown.clone();
+    while let Some(e) = left.pop() {
+        let mut comp = alloc::vec![e];
+        let mut k = 0;
+        while k < comp.len() {
+            let v = st.e[comp[k].i()].v;
+            let mut j = 0;
+            while j < left.len() {
+                if st.e[left[j].i()].v.iter().any(|x| v.contains(x)) {
+                    comp.push(left.remove(j));
+                } else {
+                    j += 1;
+                }
+            }
+            k += 1;
+        }
+        comps.push(comp);
+    }
+    let mut cur = solid;
+    for comp in comps {
+        let r_ = (|| {
+            let uses = edge_faces(st, cur, comp[0])?;
+            for e in &comp {
+                let u = edge_faces(st, cur, *e)?;
+                let same = |a: &EUse| uses.iter().any(|b| b.f.idx() == a.f.idx());
+                if !(same(&u[0]) && same(&u[1])) {
+                    return fail(Code::Unsupported, e.0, 21.0);
+                }
+            }
+            crate::rollball::fillet_loop(st, cur, &comp, r, uses)
+        })();
+        match r_ {
+            Ok(s) => cur = s,
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    Some(Ok(cur))
 }
 
 /// Mixed corners: where a convex and concave treated edges meet at a vertex of three

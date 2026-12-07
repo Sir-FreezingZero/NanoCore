@@ -538,5 +538,35 @@
    "io": 19827,
    "reserve": 0
   }
+ },
+ {
+  "label": "rollball",
+  "files": {
+   "dist/nano.wasm": 634309,
+   "dist/nano.js": 13268
+  },
+  "total": 647577,
+  "gzip": 277763,
+  "modules": {
+   "js_glue": 13268,
+   "runtime": 43830,
+   "math": 3013,
+   "core_types": 510,
+   "topo": 28571,
+   "lineage": 6248,
+   "api": 4615,
+   "geom": 55409,
+   "build": 42346,
+   "isect": 44180,
+   "bool": 64948,
+   "blend": 69564,
+   "offset": 60467,
+   "heal": 23510,
+   "mesh": 22188,
+   "query": 26759,
+   "step": 118311,
+   "io": 19839,
+   "reserve": 0
+  }
  }
 ]

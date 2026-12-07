@@ -501,3 +501,19 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
 - A vertex's degree leaves out seams and edges between coplanar faces.
 - Battery now: 32 of 37 match OCCT, 3 OCCT-side, 2 gaps (tee saddle; a selection taking
   part of a straight edge), 0 failures.
+
+### Free-form fillets (src/rollball.rs)
+
+- Fillets along edges that are neither straight nor circles of constant section (a tee's
+  saddle, a boss on a shaft, a hole through a pipe wall, angled holes and bosses: closed
+  chains between two faces) by the rolling ball: sections solved by Newton on both
+  surfaces (centre in the edge's normal plane; at a vertex on a face's seam, the contact
+  on the seam so it can be cut back), a rational surface through the sections (exact arcs
+  at the stations, stations doubled until the midway sections are within 1e-6 of the
+  part's size), then the two faces trimmed to the contact curves and the fillet faces
+  inserted (no Boolean: the tangential contacts are never intersected). The stations run
+  along the whole chain's parameter between the vertex sections' own positions.
+- Checked against the exact ball-centre curve of a tee: within 5e-7; OCCT's B-spline
+  fillet there is up to 6e-4 off (mean -1.8e-4: its volume 2e-3 relative of the fillet
+  larger). The comparator takes OCCT results with fillet B-spline faces within 2e-5.
+- tools/freeform_defs.json: 8 free-form parts, 8 match OCCT within its approximation.

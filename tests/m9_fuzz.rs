@@ -410,3 +410,45 @@ fn fillet_every_edge_of_pocket_boss_and_notch() {
         assert!((v - want).abs() / want < 1e-9);
     }
 }
+
+/// Rolling-ball fillets along free-form edges (crate::rollball): a tee's saddle junction
+/// (concave), checked against the exact ball-centre curve (at 11.5 from the main pipe's
+/// axis and 7.5 from the branch's: every fillet point 1.5 from it; OCCT's own B-spline
+/// fillet is up to 6e-4 off it), and an angled hole's rim (convex, elliptical) against
+/// OCCT within its approximation.
+#[test]
+fn rolling_ball_fillets_on_free_form_edges() {
+    let mut st = Store::new();
+    let a = cylinder(&mut st, fr([-30., 0., 0.], [1., 0., 0.]), 10., 60.).unwrap();
+    let b = cylinder(&mut st, fr([0., 0., 0.], [0., 0., 1.]), 6., 25.).unwrap();
+    let t = boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap();
+    let e: Vec<S> = st.explore(t, Kind::Edge).into_iter().filter(|e| { let bb = mass::bbox(&st, *e).unwrap(); bb[0] > -9. && bb[3] < 9. && bb[5] < 10.1 && bb[2] > 0. }).collect();
+    let r = nano_kernel::blend::blend(&mut st, t, &e, nano_kernel::blend::Blend::Fillet(1.5), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let spine: Vec<V3> = (0..=20000).map(|k| { let th = k as f64 / 20000.0 * core::f64::consts::TAU; [7.5 * th.cos(), 7.5 * th.sin(), (11.5f64.powi(2) - (7.5 * th.sin()).powi(2)).sqrt()] }).collect();
+    let mut worst: f64 = 0.0;
+    for f in st.explore(r, Kind::Face) {
+        let s = st.f[f.i()].s;
+        if !matches!(st.g.surfs[s as usize], nano_kernel::geom::Surf::Nurbs(_)) { continue; }
+        for i in 0..20 { for j in 1..10 {
+            let p = nano_kernel::eval::surf(&st.g, s, i as f64 / 20.0, j as f64 / 10.0).p;
+            let d = spine.iter().map(|q| dist(*q, p)).fold(f64::INFINITY, f64::min);
+            worst = worst.max((d - 1.5).abs());
+        } }
+    }
+    println!("tee fillet: worst distance from the ball's surface {:.1e}", worst);
+    assert!(worst < 1e-5);
+    // an angled hole's rim: OCCT 15277.084373 (its fillet within ~1e-3 of the true one)
+    let mut st = Store::new();
+    let p = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 40., 40., 10.).unwrap();
+    let h = 0.5f64.sqrt();
+    let c1 = cylinder(&mut st, fr([20., 20., 5.], [h, 0., h]), 4., 40.).unwrap();
+    let c2 = cylinder(&mut st, fr([20., 20., 5.], [-h, 0., -h]), 4., 40.).unwrap();
+    let a = boolean(&mut st, Op::Cut, &[p, c1, c2], 0.0).unwrap();
+    let e: Vec<S> = st.explore(a, Kind::Edge).into_iter().filter(|e| { let bb = mass::bbox(&st, *e).unwrap(); bb[2] > 9.9 && bb[0] > 0.1 && bb[3] < 39.9 && bb[1] > 0.1 && bb[4] < 39.9 }).collect();
+    let r = nano_kernel::blend::blend(&mut st, a, &e, nano_kernel::blend::Blend::Fillet(1.0), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    println!("angled hole rim: {:.6}", v);
+    assert!((v - 15277.084373167).abs() / v < 2e-5);
+}
