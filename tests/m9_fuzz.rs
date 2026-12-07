@@ -452,3 +452,19 @@ fn rolling_ball_fillets_on_free_form_edges() {
     println!("angled hole rim: {:.6}", v);
     assert!((v - 15277.084373167).abs() / v < 2e-5);
 }
+
+/// f1_143: a box cut by a blind hole tilted nearly parallel to a face it grazes: the
+/// face cuts the cylinder in an ellipse 815 long and 6 wide whose ends the projection
+/// (32 samples, then Newton) missed; the face's long thin opening was lost. OCCT
+/// 36333.088282326.
+#[test]
+fn hole_nearly_parallel_to_a_face() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 35.8168, 34.3854, 32.2825).unwrap();
+    let v = [-0.00767f64, 0.546281, -0.837567];
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let c = cylinder(&mut st, fr([29.6186, 14.8243, 23.6821], [v[0] / l, v[1] / l, v[2] / l]), 6.2567, 36.3534).unwrap();
+    let r = boolean(&mut st, Op::Cut, &[b, c], 0.0).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((mass::props(&st, r).unwrap().volume - 36333.088282326).abs() < 1e-5);
+}

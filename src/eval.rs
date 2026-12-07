@@ -595,10 +595,16 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
         let t = clamp(dot(sub(q, *o), *d), t0, t1);
         return (t, dist(madd(*o, *d, t), q));
     }
-    const N: usize = 32;
+    // a long thin ellipse (a plane nearly along a cylinder) needs its samples as dense as
+    // its ends are sharp: Newton from a coarse sample at an end climbs to the end's maximum
+    let n_: usize = match &g.curves[c as usize] {
+        Curve::Conic { a, b, .. } if a.min(*b) > 0.0 => (32.0 * (a.max(*b) / a.min(*b)).min(128.0)) as usize,
+        _ => 32,
+    }
+    .max(32);
     let (mut bt, mut bd) = (t0, f64::MAX);
-    for i in 0..=N {
-        let t = t0 + (t1 - t0) * i as f64 / N as f64;
+    for i in 0..=n_ {
+        let t = t0 + (t1 - t0) * i as f64 / n_ as f64;
         let d = dist(curve(g, c, t).p, q);
         if d < bd {
             bd = d;

@@ -517,3 +517,11 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
   fillet there is up to 6e-4 off (mean -1.8e-4: its volume 2e-3 relative of the fillet
   larger). The comparator takes OCCT results with fillet B-spline faces within 2e-5.
 - tools/freeform_defs.json: 8 free-form parts, 8 match OCCT within its approximation.
+
+### Long thin ellipses
+
+- A plane nearly along a cylinder (a hole tilted almost parallel to a face it grazes)
+  cuts it in an ellipse hundreds of times longer than wide. Projection onto it (32
+  samples, then Newton) started at an end, where the distance has a maximum, and stayed:
+  the hit vertices were not found on the branch and the face's opening was lost. Samples
+  now scale with the ratio of the axes (up to 128 x 32). Fixed f1_143 and f2_191.
