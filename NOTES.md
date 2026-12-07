@@ -525,3 +525,14 @@ tools/everyday_defs.json DIR`. Now 26 match OCCT, 2 OCCT-side failures, 2 gaps
   samples, then Newton) started at an end, where the distance has a maximum, and stayed:
   the hit vertices were not found on the branch and the face's opening was lost. Samples
   now scale with the ratio of the axes (up to 128 x 32). Fixed f1_143 and f2_191.
+
+### Planes through a cone's apex (CSG seed 23)
+
+- Exact: the generators in the plane (two, one tangent, or the apex alone), each ending
+  at the apex on the cone's own nappe. Tangency is judged by how near |C/R| is to 1 (a
+  chamfer plane meeting its cone along a generator: acos near 1 turned rounding into two
+  lines 1e-8 apart, which broke the mounting plate's chamfer). Two line branches' crossing
+  is solved exactly (the general search left a second vertex beside the apex: f6_68).
+- f23_164: OCCT's area is 200 pi too large (the hole's two disc faces kept inside a box
+  whose faces the hole is tangent to); the volume agrees and ours is the closed form.
+- CSG seed 23 (no tori): 199/200, the other OCCT's.

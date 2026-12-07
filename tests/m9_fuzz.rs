@@ -468,3 +468,29 @@ fn hole_nearly_parallel_to_a_face() {
     assert!(nano_kernel::valid::check(&st, r).ok());
     assert!((mass::props(&st, r).unwrap().volume - 36333.088282326).abs() < 1e-5);
 }
+
+/// Planes through a cone's apex (f23_178: a box face through a cone void's axis and apex;
+/// f6_68: a cone along a box's edge): the generators in the plane, exactly, ending at the
+/// apex (a box-clipped end just past it made a second apex vertex); two lines' crossing
+/// solved exactly. OCCT 21494.786561759, 7514.112430705.
+#[test]
+fn planes_through_a_cone_apex() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 37.5, 27.5, 20.).unwrap();
+    let c = cone(&mut st, fr([25., 12.5, 17.5], [0., 0., -1.]), 5., 0., 7.5).unwrap();
+    let a = boolean(&mut st, Op::Cut, &[b, c], 0.0).unwrap();
+    let t = make_box(&mut st, fr([25., 0., -2.5], [0., 0., 1.]), 10., 30., 15.).unwrap();
+    let r = boolean(&mut st, Op::Fuse, &[a, t], 0.0).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((mass::props(&st, r).unwrap().volume - 21494.786561759).abs() < 1e-5);
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 20., 35., 15.).unwrap();
+    let c = make_box(&mut st, fr([2.5, -2.5, -2.5], [0., 0., 1.]), 15., 32.5, 17.5).unwrap();
+    let a = boolean(&mut st, Op::Common, &[b, c], 0.0).unwrap();
+    let t = torus(&mut st, fr([20., 10., 0.], [1., 0., 0.]), 5., 2.5).unwrap();
+    let a = boolean(&mut st, Op::Fuse, &[a, t], 0.0).unwrap();
+    let k = cone(&mut st, fr([17.5, 2.5, 15.], [0., 1., 0.]), 5., 0., 7.5).unwrap();
+    let r = boolean(&mut st, Op::Fuse, &[a, k], 0.0).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((mass::props(&st, r).unwrap().volume - 7514.112430705).abs() < 1e-5);
+}

@@ -689,6 +689,52 @@ fn exact(g: &mut Geo, s1: u32, s2: u32, b: &[f64; 6], tol: f64) -> R<Option<Ss>>
             }
         }
     }
+    // plane through a cone's apex: the generators in the plane (two lines, one tangent
+    // line, or the apex alone); traced, the contour pinches there and is lost
+    for (pl, co) in [(a1, a2), (a2, a1)] {
+        if let (Surf::Plane { f: fp }, Surf::Cone { f: fc, r, a }) = (pl, co) {
+            let (sa, ca) = (sin(a), cos(a));
+            if abs(sa) < 1e-12 {
+                continue;
+            }
+            let apex = madd(fc.o, fc.z, -r * ca / sa);
+            if abs(fp.to_local(apex)[2]) > tol || abs(abs(dot(fp.z, fc.z)) - 1.0) < 1e-12 {
+                continue;
+            }
+            let y = cross(fc.z, fc.x);
+            let (aa, bb, cc) = (sa * dot(fp.z, fc.x), sa * dot(fp.z, y), -ca * dot(fp.z, fc.z));
+            let rr = sqrt(aa * aa + bb * bb);
+            if rr < 1e-300 || abs(cc) > rr * (1.0 + 1e-12) {
+                return Ok(Some(Ss::Curves(out)));
+            }
+            let ph = atan2(bb, aa);
+            let dl = acos((cc / rr).clamp(-1.0, 1.0));
+            let dir = |th: f64| add(scale(fc.z, ca), scale(add(scale(fc.x, cos(th)), scale(y, sin(th))), sa));
+            // tangent along a generator (a chamfer's plane meeting its cone): acos near 1
+            // turns rounding into an angle of 1e-8, two lines where there is one
+            // the half on the cone's own nappe (radius sa * t >= 0), ending at the apex
+            // itself: past it lies the other nappe, and a box-clipped end just beyond the
+            // apex would make a vertex beside the cone's own
+            let mut half = |d: V3, tg: bool| -> R<()> {
+                let d = unit(d, 1e-300).unwrap_or(fc.z);
+                if let Some(t) = clip(apex, d, b) {
+                    let t = if sa > 0.0 { [max(t[0], 0.0), t[1]] } else { [t[0], min(t[1], 0.0)] };
+                    if t[1] - t[0] > 0.0 {
+                        let c = g.line(apex, d)?;
+                        out.push(Branch { c, t, closed: false, tangent: tg });
+                    }
+                }
+                Ok(())
+            };
+            if 1.0 - abs(cc / rr) < 1e-10 {
+                half(dir(ph), true)?;
+            } else {
+                half(dir(ph + dl), false)?;
+                half(dir(ph - dl), false)?;
+            }
+            return Ok(Some(Ss::Curves(out)));
+        }
+    }
     // equal cylinders with intersecting axes: two ellipses in the planes through the
     // axes' crossing point with normals z1 - z2 and z1 + z2
     if let (Surf::Cyl { f: f1, r: r1 }, Surf::Cyl { f: f2, r: r2 }) = (a1, a2) {

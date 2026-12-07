@@ -763,7 +763,25 @@ impl<'a> B<'a> {
                         let (ci, cj) = (brs[i].c, brs[j].c);
                         let fa_ = |t: f64| { let d = eval::curve(g, ci, t); (d.p, d.d1) };
                         let fb_ = |t: f64| { let d = eval::curve(g, cj, t); (d.p, d.d1) };
-                        let xs = isect::curve_curve(&fa_, brs[i].t, &fb_, brs[j].t, tol);
+                        // two lines: their closest points, exactly (the general search
+                        // is approximate where they meet at their ends, as at a cone's apex)
+                        let xs = match (g.curves[ci as usize], g.curves[cj as usize]) {
+                            (crate::geom::Curve::Line { o: o1, d: d1 }, crate::geom::Curve::Line { o: o2, d: d2 }) => {
+                                let w = sub(o1, o2);
+                                let (bb, dd, ee) = (dot(d1, d2), dot(d1, w), dot(d2, w));
+                                let den = 1.0 - bb * bb;
+                                let mut v = Vec::new();
+                                if den > 1e-12 {
+                                    let (s1, s2) = ((bb * ee - dd) / den, (ee - bb * dd) / den);
+                                    let inr = |t: f64, r: [f64; 2]| t >= r[0] - tol && t <= r[1] + tol;
+                                    if dist(madd(o1, d1, s1), madd(o2, d2, s2)) <= tol && inr(s1, brs[i].t) && inr(s2, brs[j].t) {
+                                        v.push((s1.clamp(brs[i].t[0], brs[i].t[1]), s2.clamp(brs[j].t[0], brs[j].t[1]), 0.0));
+                                    }
+                                }
+                                v
+                            }
+                            _ => isect::curve_curve(&fa_, brs[i].t, &fb_, brs[j].t, tol),
+                        };
                         for (ti, tj, _) in xs {
                             let p = eval::curve(&self.st.g, ci, ti).p;
 #[cfg(feature = "debug")]
