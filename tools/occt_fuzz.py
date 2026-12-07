@@ -50,8 +50,11 @@ def occt_case(steps):
     from OCP.TopAbs import TopAbs_SOLID
     try:
         p = None
-        for s in steps:
+        for i, s in enumerate(steps):
             p = op.step(p, s)
+            # an invalid intermediate result poisons every later step: no reference
+            if i < len(steps) - 1 and len(op.subshapes(p, TopAbs_SOLID)) and not BRepCheck_Analyzer(p).IsValid():
+                return {"error": f"OCCT step {i} ({s[0]}) invalid"}
         n = len(op.subshapes(p, TopAbs_SOLID))
         if n == 0:
             return {"empty": True}

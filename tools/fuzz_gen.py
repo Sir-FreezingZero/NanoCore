@@ -93,10 +93,10 @@ def gen(rng, grid, blends):
                 c = point()
                 w = [qs(2.5, (hi[i] - lo[i])) for i in range(3)]
                 region = [q(c[i] - w[i] / 2) for i in range(3)] + [q(c[i] + w[i] / 2) for i in range(3)]
-                steps.append([kind, {"in": region}, rng.choice([0.5, 1, 1.5, 2])])
+                steps.append([kind, {"in": region, "optional": True}, rng.choice([0.5, 1, 1.5, 2])])
             elif kind == "hollow":
                 z = hi[2] if rng.random() < 0.5 else lo[2]
-                steps.append(["hollow", {"in": [lo[0] - 1, lo[1] - 1, z - 0.01, hi[0] + 1, hi[1] + 1, z + 0.01]}, rng.choice([0.5, 1])])
+                steps.append(["hollow", {"in": [lo[0] - 1, lo[1] - 1, z - 0.01, hi[0] + 1, hi[1] + 1, z + 0.01], "optional": True}, rng.choice([0.5, 1])])
             else:
                 steps.append(["mirror", [0, 0, 0], list(rng.choice(AX[::2]))])
     return steps

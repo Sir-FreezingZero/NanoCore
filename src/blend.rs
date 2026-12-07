@@ -412,6 +412,10 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
 /// Fillet or chamfer `edges` of `solid`. `refs` optionally names, per edge, the face that
 /// the first distance is measured on (chamfers). Returns the new solid.
 pub fn blend(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S> {
+    st.closed_op(|st| blend_raw(st, solid, edges, b, refs))
+}
+
+fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S> {
     st.chk(solid, None)?;
     if edges.is_empty() {
         return fail(Code::InvalidArg, NONE, 0.0);
@@ -822,6 +826,10 @@ pub enum Law {
 /// cubic in s). The tool between the edge and that patch is built from its faces and
 /// removed by one Boolean cut.
 pub fn fillet_var(st: &mut Store, solid: S, e: S, r0: f64, r1: f64, law: Law) -> R<S> {
+    st.closed_op(|st| fillet_var_raw(st, solid, e, r0, r1, law))
+}
+
+fn fillet_var_raw(st: &mut Store, solid: S, e: S, r0: f64, r1: f64, law: Law) -> R<S> {
     st.chk(solid, None)?;
     st.chk(e, Some(Kind::Edge))?;
     if !(r0 > 0.0 && r1 > 0.0) {

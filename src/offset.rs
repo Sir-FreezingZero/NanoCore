@@ -484,6 +484,8 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
                     }
                 }
             } else if tb <= ta {
+                #[cfg(feature = "debug")]
+                std::println!("geom4 edge {} old {:?}..{:?} new p0 {:?} p1 {:?} ta {} tb {} br {:?} closed {}", e, eval::curve(&st.g, ed.c, ed.t[0]).p, eval::curve(&st.g, ed.c, ed.t[1]).p, p0, p1, ta, tb, [r0, r1], br.closed);
                 return fail(Code::Geometry, *e, 4.0);
             }
             (c, ta, tb, false, false)
@@ -507,7 +509,19 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
             let pc = if keep_pc {
                 st.pcurve(es, so).ok_or(Error::new(Code::Geometry, *e, 5.0))?
             } else {
-                [pcurve::compute(st, ne, sn)?, NONE]
+                let mut c2 = pcurve::compute(st, ne, sn)?;
+                // on a periodic surface, in the period the old pcurve was in (an offset
+                // surface keeps its parameters): next to a seam the face's loop needs it
+                let per = eval::periods(&st.g, sn);
+                if per != [0.0, 0.0] {
+                    if let Some(old) = st.pcurve(es, so) {
+                        let qo = eval::curve2(&st.g, old[0], 0.5 * (ed.t[0] + ed.t[1]))[0];
+                        let qn = eval::curve2(&st.g, c2, 0.5 * (t0 + t1))[0];
+                        let k = |i: usize| if per[i] > 0.0 { per[i] * round((qo[i] - qn[i]) / per[i]) } else { 0.0 };
+                        c2 = pcurve::shifted(&mut st.g, c2, [k(0), k(1)])?;
+                    }
+                }
+                [c2, NONE]
             };
             st.add_pcurve(ne, sn, pc)?;
         }
@@ -654,6 +668,10 @@ pub fn offset(st: &mut Store, shape: S, d: f64, join: Join) -> R<S> {
 /// Hollow solid (MakeThickSolid): walls of thickness t inside the solid (t > 0) or
 /// outside it (t < 0), open at the `removed` faces.
 pub fn hollow(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<S> {
+    st.closed_op(|st| hollow_raw(st, solid, removed, t, join))
+}
+
+fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<S> {
     st.chk(solid, Some(Kind::Solid))?;
     if !t.is_finite() || t == 0.0 {
         return fail(Code::InvalidArg, NONE, t);
@@ -668,9 +686,11 @@ pub fn hollow(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
         let mut prm = alloc::vec![t, (join == Join::Arc) as u8 as f64];
         prm.extend(rm.iter().map(|x| *x as f64));
         let op = st.op_begin(51, &bytes(&prm), &[solid]);
-        // the other side of the wall: faces moved by -t, removed faces by +|t| so the
-        // cavity (t > 0) or the outer body (t < 0) passes through them
-        let dist_of = |f: u32| if rm.contains(&f) { t } else { -t };
+        // the other side of the wall: faces moved by -t; removed faces stay (t > 0), so the
+        // cavity meets the solid there (coplanar faces, which the Boolean opens; moving
+        // them by +t can turn short edges inside out); for outward walls (t < 0) they move
+        // by t so the outer body passes through them
+        let dist_of = |f: u32| if rm.contains(&f) { if t > 0.0 { 0.0 } else { t } } else { -t };
         let (other, gap) = offset_faces(st, solid, &dist_of, op, join)?;
         st.op_end(op, other);
         let other = valid_or(st, other)?;
@@ -689,6 +709,10 @@ pub fn hollow(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
 /// Thicken a face or an open shell (smooth across its internal edges) by t along its
 /// normals (t < 0: the other side) into a solid.
 pub fn thicken(st: &mut Store, shape: S, t: f64) -> R<S> {
+    st.closed_op(|st| thicken_raw(st, shape, t))
+}
+
+fn thicken_raw(st: &mut Store, shape: S, t: f64) -> R<S> {
     st.chk(shape, None)?;
     if !t.is_finite() || t == 0.0 || !matches!(shape.kind(), Kind::Face | Kind::Shell) {
         return fail(Code::InvalidArg, NONE, t);

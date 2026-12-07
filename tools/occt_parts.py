@@ -128,6 +128,9 @@ def step(p, s):
         return ts[0] if len(ts) == 1 else bop(BRepAlgoAPI_Fuse, ts[0], ts[1:])
     if k in ("fuse", "cut", "common"):
         return bop({"fuse": BRepAlgoAPI_Fuse, "cut": BRepAlgoAPI_Cut, "common": BRepAlgoAPI_Common}[k], p, tool(s[1]))
+    if k in ("fillet", "chamfer", "hollow") and isinstance(s[1], dict) and s[1].get("optional") \
+            and not select(p, TopAbs_FACE if k == "hollow" else TopAbs_EDGE, s[1]):
+        return p  # an optional step whose selection is empty: skipped
     if k == "fillet":
         m = BRepFilletAPI_MakeFillet(p)
         es = select(p, TopAbs_EDGE, s[1])

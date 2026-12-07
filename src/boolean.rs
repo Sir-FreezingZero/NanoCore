@@ -1755,7 +1755,16 @@ pub fn boolean(st: &mut Store, op: Op, args: &[S], fuzzy: f64) -> R<S> {
         sections: Vec::new(),
         op: opn,
     };
-    match b.run(op) {
+    // a result whose shells are not closed (free, non-manifold or misoriented edges) is
+    // never handed out: the operation fails cleanly instead
+    let res = b.run(op).and_then(|r| {
+        let rep = st.check(r);
+        if !cfg!(feature = "debug") && (rep.free_edges > 0 || rep.nonmanifold_edges > 0 || rep.bad_orientation > 0) {
+            return Err(rep.first.unwrap_or(Error::new(Code::NotClosed, r.0, 0.0)));
+        }
+        Ok(r)
+    });
+    match res {
         Ok(r) => {
             st.op_end(opn, r);
             Ok(r)

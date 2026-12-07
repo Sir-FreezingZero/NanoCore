@@ -133,3 +133,42 @@ fn fuzz_regressions() {
     }
     assert!(bad.is_empty(), "failed: {:?}", bad);
 }
+
+fn faces_in(st: &Store, s: S, b: [f64; 6]) -> Vec<S> {
+    st.explore(s, Kind::Face).into_iter().filter(|f| {
+        let bb = mass::bbox(st, *f).unwrap();
+        (0..3).all(|i| bb[i] >= b[i] && bb[i + 3] <= b[i + 3])
+    }).collect()
+}
+
+/// f11_56 (blend fuzzing): hollow of a box with a sphere bulging out of one face, the cap
+/// across the sphere's seam. Merging the two seam halves of the cap gave a loop a period
+/// off, and offset pcurves landed in the wrong period: the cavity body was wrong.
+#[test]
+fn hollow_across_a_seam() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 20., 32.5, 25.).unwrap();
+    let sp = sphere(&mut st, fr([17.5, 20., 12.5], [0., 0., 1.]), 5.).unwrap();
+    let a = boolean(&mut st, Op::Fuse, &[b, sp], 0.0).unwrap();
+    let (u, _) = nano_kernel::heal::unify_map(&mut st, a).unwrap();
+    assert!(nano_kernel::valid::check(&st, u).ok(), "unify across a seam: {:?}", nano_kernel::valid::check(&st, u).first);
+    let rm = faces_in(&st, a, [-1., -1., -0.01, 21., 33.5, 0.01]);
+    let h = nano_kernel::offset::hollow(&mut st, a, &rm, 1.0, nano_kernel::offset::Join::Arc).unwrap();
+    let v = mass::props(&st, h).unwrap().volume;
+    let want = 3092.172558415; // OCCT BRepOffsetAPI_MakeThickSolid
+    println!("hollow across a seam: valid {:?} vol {:.9} (OCCT {:.9}, rel {:.1e})", nano_kernel::valid::check(&st, h).first, v, want, (v - want).abs() / want);
+    assert!(nano_kernel::valid::check(&st, h).ok());
+    assert!((v - want).abs() / want < 1e-7);
+}
+
+/// f11_12: a Boolean that cannot close its result fails cleanly (never an open solid).
+#[test]
+fn unclosed_results_are_errors() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 20., 27.5, 22.5).unwrap();
+    let t = torus(&mut st, fr([7.5, 10., 2.5], [0., 0., 1.]), 7.5, 2.5).unwrap();
+    match boolean(&mut st, Op::Cut, &[b, t], 0.0) {
+        Ok(r) => assert!(nano_kernel::valid::check(&st, r).ok(), "an invalid result was returned"),
+        Err(e) => println!("clean error: {:?}", e),
+    }
+}

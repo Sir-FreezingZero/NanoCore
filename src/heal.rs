@@ -421,7 +421,12 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         if j - i == 2 {
             let (a, b) = ((keys[i] & 0xffff_ffff) as usize, (keys[i + 1] & 0xffff_ffff) as usize);
             let pick = only.map_or(true, |o| o.contains(&st.f[faces[a].i()].s) || o.contains(&st.f[faces[b].i()].s));
-            if pick && same(st, faces[a], faces[b]) {
+            // not across a seam (two pcurves on the one surface): the merged loop would
+            // jump a period in the parameter plane
+            let ev = (keys[i] >> 32) as u32;
+            let seam = st.f[faces[a].i()].s == st.f[faces[b].i()].s
+                && st.pcurve(S::new(Kind::Edge, ev), st.f[faces[a].i()].s).is_some_and(|pc| pc[1] != NONE);
+            if pick && !seam && same(st, faces[a], faces[b]) {
                 let (ra, rb) = (root(&mut par, a), root(&mut par, b));
                 par[ra] = rb;
             }

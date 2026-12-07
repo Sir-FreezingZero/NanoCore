@@ -373,3 +373,18 @@ Kernel faults fixed (regressions in tests/m9_fuzz.rs, 15 cases):
 API: blob allocation failure is OutOfMemory (not a trap); fitting validates degree and
 point count; classify and blend validate handles; meshing has per-face boundary and
 per-mesh edge point budgets (Limit) and thins the denser grid direction first.
+
+### Blend fuzzing (seed 11, 100 parts with fillets, chamfers, hollows, mirrors)
+
+Fuzz blend steps now carry `optional` selections (an empty selection skips the step in
+both kernels; before, most cases had no reference). The comparator treats an invalid
+OCCT intermediate step as no reference. Result: 65 match OCCT, 24 OCCT-side failures,
+3 gaps (Unsupported), 7 clean kernel errors where OCCT succeeds, 0 invalid solids.
+Fixed: Booleans, fillets, chamfers, hollow and thicken check their result's shells and
+fail cleanly instead of returning an open or non-manifold solid (Store::closed_op);
+unify no longer merges faces across a seam (the loop jumped a period); offset pcurves
+are placed in the period of the old ones; inward hollows keep the open faces in place
+(moving them by +t turned short edges inside out). Open: hollows whose offset changes
+the topology (a tangency that becomes two crossings, an edge shorter than the wall, a
+section through a pole moving off it) and a mirror fuse of an oblique torus crossing the
+mirror plane (plane and both tori share one traced curve) - all clean errors.

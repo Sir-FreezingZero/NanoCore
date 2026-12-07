@@ -7,6 +7,7 @@
 //   ["fuse" | "cut" | "common", TOOL] p = p op TOOL (TOOL may be a list: one Boolean)
 //   ["fillet", SEL, r]  ["chamfer", SEL, d]       on the edges SEL picks
 //   ["hollow", SEL, t]                 shell inward by t, the faces SEL picks open
+//   (SEL.optional: an empty selection skips the step instead of failing)
 //   ["mirror", point, normal]          p = p fused with its mirror image
 // TOOL:
 //   ["box", dx, dy, dz, origin]  ["cyl", r, h, origin, axis?]  ["cone", r1, r2, h, origin, axis?]
@@ -64,9 +65,9 @@ export function step(k, p, s) {
     case 'fuse': return k.fuse(p, one(tool(k, s[1])));
     case 'cut': return k.cut(p, one(tool(k, s[1])));
     case 'common': return k.common(p, one(tool(k, s[1])));
-    case 'fillet': { const es = select(k, p, 'edge', s[1]); if (!es.length) throw new Error('fillet: no edges selected'); return k.fillet(p, es, s[2]); }
-    case 'chamfer': { const es = select(k, p, 'edge', s[1]); if (!es.length) throw new Error('chamfer: no edges selected'); return k.chamfer(p, es, s[2]); }
-    case 'hollow': { const fs = select(k, p, 'face', s[1]); if (!fs.length) throw new Error('hollow: no faces selected'); return k.hollow(p, fs, s[2]); }
+    case 'fillet': { const es = select(k, p, 'edge', s[1]); if (!es.length) { if (s[1].optional) return p; throw new Error('fillet: no edges selected'); } return k.fillet(p, es, s[2]); }
+    case 'chamfer': { const es = select(k, p, 'edge', s[1]); if (!es.length) { if (s[1].optional) return p; throw new Error('chamfer: no edges selected'); } return k.chamfer(p, es, s[2]); }
+    case 'hollow': { const fs = select(k, p, 'face', s[1]); if (!fs.length) { if (s[1].optional) return p; throw new Error('hollow: no faces selected'); } return k.hollow(p, fs, s[2]); }
     case 'mirror': return k.fuse(p, k.mirror(p, s[1], s[2]));
   }
   throw new Error(`unknown step ${s[0]}`);

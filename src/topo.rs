@@ -657,6 +657,24 @@ impl Store {
 
     // ------------------------------------------------------------ state
 
+    /// Runs a shape-making operation and hands its result out only if its shells are
+    /// closed (no free, non-manifold or misoriented edges); otherwise the store is rolled
+    /// back and the operation fails with the first defect found.
+    pub fn closed_op(&mut self, f: impl FnOnce(&mut Store) -> R<S>) -> R<S> {
+        let m = self.mark();
+        let r = f(self).and_then(|r| {
+            let rep = self.check(r);
+            if !cfg!(feature = "debug") && (rep.free_edges > 0 || rep.nonmanifold_edges > 0 || rep.bad_orientation > 0) {
+                return Err(rep.first.unwrap_or(Error::new(Code::NotClosed, r.0, 0.0)));
+            }
+            Ok(r)
+        });
+        if r.is_err() && !cfg!(feature = "debug") {
+            let _ = self.rollback(m);
+        }
+        r
+    }
+
     pub fn mark(&self) -> Mark {
         let l = [
             self.v.len(),
