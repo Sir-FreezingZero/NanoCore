@@ -22,7 +22,7 @@
 ### Open
 - Tessellation benchmark "10 tori" stays over its host threshold (about 28 ms vs 25; it was over before this work too); the refinement check costs a few percent there (no points are added on tori).
 - Traced intersection curves keep many poles (409 for a 4 mm loop) because the fit targets 1e-9 relative.
-- Demo: edges on curved faces (the pillow block's oil-hole rim) can look dashed where the tessellated face rises above the line; display only.
+- Demo: edges on curved faces (the pillow block's oil-hole rim) looked dashed where the tessellated face rose above the line: fixed with a polygon offset on the face pass (screenshot reports/demo-pillow_block.png).
 
 ## Status after milestone 8 (2026-12-06): final report
 
