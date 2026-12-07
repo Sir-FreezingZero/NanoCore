@@ -898,36 +898,26 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             fuse_tools.push(m);
         }
     }
+    // the tools of a tangent chain as one solid each: consecutive tools meet on a shared
+    // end cap and their curved faces are tangent along its edge; as separate Boolean
+    // arguments they would be intersected there, a singular (tangential) problem.
+    // History per edge goes by the surfaces of its own tool's faces.
+    let gen_s: Vec<(u32, Vec<u32>)> = gen
+        .iter()
+        .map(|(t, i)| {
+            let tool = if t & 0x8000_0000 != 0 { fuse_tools[*i] } else { cut_tools[*i] };
+            (*t, mass::face_uses(st, tool).iter().map(|f| st.f[f.i()].s).collect())
+        })
+        .collect();
+    let cut_tools = merge_chains(st, cut_tools)?;
+    let fuse_tools = merge_chains(st, fuse_tools)?;
     // apply: one cut with every convex tool, one fuse with every concave tool
     let mut cur = solid;
     let mut ops: Vec<(u32, Vec<S>, bool)> = Vec::new();
     if !cut_tools.is_empty() {
         let mut args = alloc::vec![cur];
         args.extend_from_slice(&cut_tools);
-        let m = st.mark();
-        let first = boolean(st, Op::Cut, &args, 0.0);
-        // the Boolean's imprints of many tools lying flush in one face can depend on the
-        // tools' order (a face left unsplit and dropped): the other order is tried
-        let good = match first {
-            Ok(c) if st.check(c).ok() => Some(c),
-            Err(e) if cut_tools.len() <= 2 => return Err(e),
-            Ok(c) if cut_tools.len() <= 2 => Some(c),
-            _ => None,
-        };
-        if let Some(c) = good {
-            cur = c;
-        } else {
-            let _ = st.rollback(m);
-            args[1..].reverse();
-            cut_tools.reverse();
-            let n = cut_tools.len();
-            for g in gen.iter_mut() {
-                if g.0 & 0x8000_0000 == 0 {
-                    g.1 = n - 1 - g.1;
-                }
-            }
-            cur = boolean(st, Op::Cut, &args, 0.0)?;
-        }
+        cur = boolean(st, Op::Cut, &args, 0.0)?;
         ops.push((st.ops.len() as u32 - 1, cut_tools.clone(), false));
     }
     // faces merged after the last Boolean: (tag before, tag of the merged face)
@@ -1016,15 +1006,18 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             }
         }
     }
-    for (etag, ti) in &gen {
+    for (etag, surfs) in &gen_s {
         let concave = etag & 0x8000_0000 != 0;
-        let tool = if concave { fuse_tools[*ti] } else { cut_tools[*ti] };
-        // the tool's curved / slanted face: not coplanar with either adjacent face, i.e.
-        // the face whose image is new and not a trace of the solid's faces
-        for f in mass::face_uses(st, tool) {
-            let t = st.f[f.i()].tag;
-            for x in images(st, t) {
-                recs.push((H::Generated, etag & 0x7fff_ffff, x));
+        // the faces (of the tool, merged or not) on this edge's own tool's surfaces
+        for &tool in if concave { &fuse_tools } else { &cut_tools } {
+            for f in mass::face_uses(st, tool) {
+                if !surfs.contains(&st.f[f.i()].s) {
+                    continue;
+                }
+                let t = st.f[f.i()].tag;
+                for x in images(st, t) {
+                    recs.push((H::Generated, etag & 0x7fff_ffff, x));
+                }
             }
         }
     }
@@ -1041,6 +1034,51 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
     }
     st.op_end(op, cur);
     Ok(cur)
+}
+
+/// Tools sharing an end cap (the same planar face, opposite sides: consecutive tools of a
+/// tangent chain) joined into one solid: both caps dropped, the other faces sewn.
+fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
+    let tol = st.tol.lin;
+    // a planar face's plane (outward), centroid and area
+    let key = |st: &Store, f: S| -> Option<(V3, V3, f64)> {
+        let Surf::Plane { f: pf } = st.g.surfs[st.f[f.i()].s as usize] else { return None };
+        let m = mass::props(st, f).ok()?;
+        let n = if f.rev() { scale(pf.z, -1.0) } else { pf.z };
+        Some((n, m.area_center, m.area))
+    };
+    'outer: loop {
+        for i in 0..tools.len() {
+            for j in i + 1..tools.len() {
+                let (fi, fj) = (mass::face_uses(st, tools[i]), mass::face_uses(st, tools[j]));
+                // every cap the two share (a chain closing into a ring shares two)
+                let mut caps: Vec<u32> = Vec::new();
+                for &a in &fi {
+                    let Some((na, ca, aa)) = key(st, a) else { continue };
+                    for &b in &fj {
+                        let Some((nb, cb, ab)) = key(st, b) else { continue };
+                        if dot(na, nb) < -1.0 + 1e-12 && dist(ca, cb) <= 10.0 * tol && abs(aa - ab) <= 1e-9 * aa.max(1.0) {
+                            caps.push(a.idx());
+                            caps.push(b.idx());
+                        }
+                    }
+                }
+                if caps.is_empty() {
+                    continue;
+                }
+                let rest: Vec<S> = fi.iter().chain(fj.iter()).copied().filter(|f| !caps.contains(&f.idx())).collect();
+                let m = crate::heal::sew(st, &rest, 10.0 * tol)?;
+                if m.kind() != Kind::Solid || !st.check(m).ok() {
+                    return fail(Code::Topology, m.0, 30.0);
+                }
+                tools[i] = m;
+                tools.remove(j);
+                continue 'outer;
+            }
+        }
+        break;
+    }
+    Ok(tools)
 }
 
 /// Corner tool at vertex v where three treated convex edges between planar faces meet.

@@ -477,28 +477,33 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
             }
             let mut ta = 0.5 * (x0 + x1);
             let mut d = f(ta, &mut tb);
-            // tangential meetings are found only to about sqrt(tol): when one curve's end
-            // point lies on the other curve near the meeting, the meeting is that end point
+            // a tangential meeting: the distance grows only quadratically, so its minimum
+            // is found to about sqrt(eps) only; it is where the tangents are parallel, a
+            // simple root (the tangents turn at different rates where the curvatures
+            // differ) of psi(t) = (unit a'(t) - unit b'(foot)).n, n the direction of the
+            // curvature difference; a crossing has no such root nearby
             if d <= tol {
-                let pa = a(ta).0;
-                let la = dist(a(ra[0]).0, a(ra[1]).0).max(dist(a(ra[0]).0, a(0.5 * (ra[0] + ra[1])).0));
-                let near = 0.02 * la.max(1e-12);
-                for ea in ra {
-                    let q = a(ea).0;
-                    let mut tq = proj(q, seed_b(q));
-                    let dq = dist(b(tq).0, q);
-                    if dq <= tol && dist(q, pa) <= near {
-                        ta = ea;
-                        tb = tq;
-                        d = dq;
-                        tq = 0.0;
+                if let Some((pa, pb)) = touching(a, b, &proj, ta, tb, lo, hi, ra) {
+                    let pd = dist(a(pa).0, b(pb).0);
+                    if pd <= tol {
+                        (ta, tb, d) = (pa, pb, pd);
                     }
-                    let _ = tq;
-                }
-                for eb in rb {
-                    let q = b(eb).0;
-                    if dist(q, pa) <= near {
-                        // foot of q on a near ta (golden section on the local bracket)
+                } else {
+                    // no parallel-tangent point on a here: the touching lies beyond an end
+                    // of a curve, and the meeting is that end point (on the other curve)
+                    let near_b = |q: V3| { let t = proj(q, tb); (t, dist(b(t).0, q)) };
+                    let mut best: Option<(f64, f64, f64)> = None;
+                    for ea in ra {
+                        if ea >= lo && ea <= hi {
+                            let (t, dd) = near_b(a(ea).0);
+                            if dd <= tol && best.map_or(true, |x| dd < x.2) {
+                                best = Some((ea, t, dd));
+                            }
+                        }
+                    }
+                    for eb in rb {
+                        let q = b(eb).0;
+                        // foot of b's end on a within the bracket
                         let (mut x0, mut x1) = (lo, hi);
                         for _ in 0..200 {
                             let c = x1 - R * (x1 - x0);
@@ -508,13 +513,14 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
                                 break;
                             }
                         }
-                        let tq = 0.5 * (x0 + x1);
-                        let dq = dist(a(tq).0, q);
-                        if dq <= tol {
-                            ta = tq;
-                            tb = eb;
-                            d = dq;
+                        let t = 0.5 * (x0 + x1);
+                        let dd = dist(a(t).0, q);
+                        if dd <= tol && best.map_or(true, |x| dd < x.2) {
+                            best = Some((t, eb, dd));
                         }
+                    }
+                    if let Some(x) = best {
+                        (ta, tb, d) = x;
                     }
                 }
                 out.push((ta, tb, d));
@@ -524,6 +530,63 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
     }
     out.dedup_by(|x, y| abs(x.0 - y.0) < 1e-9 * (1.0 + abs(x.0)));
     out
+}
+
+/// Refined tangential meeting of a and b near (ta, tb) in the bracket [lo, hi] of a: the
+/// parameter where the unit tangents are parallel (see curve_curve). None when the curves
+/// do not touch there (no sign change: a crossing, or curves of equal curvature).
+fn touching(a: &dyn Fn(f64) -> (V3, V3), b: &dyn Fn(f64) -> (V3, V3), proj: &dyn Fn(V3, f64) -> f64, ta: f64, tb: f64, lo: f64, hi: f64, ra: [f64; 2]) -> Option<(f64, f64)> {
+    let tan = |f: &dyn Fn(f64) -> (V3, V3), t: f64| unit(f(t).1, 1e-300);
+    // curvature difference at the found point, across the common tangent
+    let curv = |f: &dyn Fn(f64) -> (V3, V3), t: f64| -> Option<V3> {
+        let h = 1e-5 * (hi - lo).max(1e-300);
+        let (t0, t1) = (t - h, t + h);
+        let (u0, u1) = (tan(f, t0)?, tan(f, t1)?);
+        let sp = dist(f(t1).0, f(t0).0);
+        if sp <= 0.0 { return None; }
+        Some(scale(sub(u1, u0), 1.0 / sp))
+    };
+    let ua = tan(a, ta)?;
+    let ub = tan(b, tb)?;
+    let u = if dot(ua, ub) < 0.0 { scale(ub, -1.0) } else { ub };
+    let sgn = if dot(ua, ub) < 0.0 { -1.0 } else { 1.0 };
+    let kd = sub(curv(a, ta)?, scale(curv(b, tb)?, 1.0));
+    let kd = sub(kd, scale(ua, dot(kd, ua)));
+    let n = unit(kd, 1e-300)?;
+    let _ = u;
+    let psi = |t: f64, tbh: &mut f64| -> Option<f64> {
+        let q = a(t).0;
+        *tbh = proj(q, *tbh);
+        Some(dot(sub(tan(a, t)?, scale(tan(b, *tbh)?, sgn)), n))
+    };
+    let (lo, hi) = (lo.max(ra[0]), hi.min(ra[1]));
+    let (mut x0, mut x1) = (lo, hi);
+    let (mut t0b, mut t1b) = (tb, tb);
+    let (mut f0, f1) = (psi(x0, &mut t0b)?, psi(x1, &mut t1b)?);
+    if f0 == 0.0 {
+        return Some((x0, t0b));
+    }
+    if (f0 < 0.0) == (f1 < 0.0) {
+        return None;
+    }
+    let mut tm = tb;
+    for _ in 0..200 {
+        let m = 0.5 * (x0 + x1);
+        let fm = psi(m, &mut tm)?;
+        if (fm < 0.0) == (f0 < 0.0) {
+            x0 = m;
+            f0 = fm;
+        } else {
+            x1 = m;
+        }
+        if x1 - x0 <= 1e-15 * (1.0 + abs(x0)) {
+            break;
+        }
+    }
+    let t = 0.5 * (x0 + x1);
+    let mut tq = tm;
+    psi(t, &mut tq)?;
+    Some((t, tq))
 }
 
 // ------------------------------------------------------------------ surface / surface

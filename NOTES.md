@@ -554,3 +554,18 @@ hole, ruled and smooth lofts (frustum, twisted, three sections, a hollow duct), 
 11 match OCCT; on the other two OCCT's offset gives no solid and ours equal the closed
 forms exactly (an L bracket shrunk by 1: 5298.0088514; a plate with two holes grown by 1:
 13105.9137978).
+
+### Root causes instead of workarounds (1): tool order in a blend's cut
+
+The reverse-order retry of a blend's cut is gone. Its causes:
+- Consecutive tools of a tangent chain (a straight edge's cylinder and the next arc's
+  torus) are tangent along the circle where they meet; as separate Boolean arguments that
+  singular intersection was traced near its singular points to ~sqrt(tol), and the
+  vertices it made depended on the order. Now each chain's tools are one solid: the caps
+  they share (two where the chain closes into a ring) are dropped and the rest sewn
+  (blend::merge_chains); history per edge by its own tool's surfaces. Faster too (the
+  notch with every edge filleted: 1.5 s -> 0.13 s) and closer to OCCT (4e-13).
+- Tangential meetings of two curves were located only to ~sqrt(eps) (the distance is
+  quadratic there): now at the root of psi(t) = (unit a' - unit b').n (tangents parallel;
+  a simple root where the curvatures differ), and where that root lies beyond a curve's
+  end, at that end (replaces the snap to an end within 2% of the curve's length).
