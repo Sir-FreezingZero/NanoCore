@@ -499,6 +499,15 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   drafted pocket rims (tools/corners_defs.json k10-k13) match OCCT, except the drafted
   rim chamfer, where ours equals the closed form (the frustum of the chamfer planes'
   hole sides) to 1e-11 and OCCT is off by 6e-7. Fixes f24_99 (now OCCT's volume).
+- Unify merges faces on the same cylinder, cone, sphere or torus held by different
+  surface objects (another frame: origin moved along the axis, another x direction),
+  as it did for planes only. The faces' pcurves are computed on the reference surface;
+  no merge across an edge along either surface's seam (within the edge's tolerance in
+  space); a merged face that fails the face check leaves the faces as they were. Blend
+  results lose the extra face each mitred corner left (the other tool's cut leaves a
+  piece of this fillet's cylinder on its own surface object): oblique/drafted boss bases
+  and pocket rims now have OCCT's face counts. Seeds: only face counts fell (f22_90,
+  f22_120, f24_141, f11_26, f12_27, f12_28), volumes and areas unchanged.
 - Concave fills ending on a face not square to their edge (a plane normal to a straight
   edge; a plane through the axis of a circular one) go on past the end and keep the side
   of that face's surface the edge is on: a half-space for a plane, the bounded primitive

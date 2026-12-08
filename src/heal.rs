@@ -465,6 +465,45 @@ pub fn unify_map(st: &mut Store, shape: S) -> R<(S, Vec<(u32, S)>)> {
 }
 
 /// `unify_map` merging only pairs in which one face lies on a surface of `only`.
+/// Edge e runs along a seam of surface s (an iso-line at a periodic parameter's period
+/// boundary): two faces of one periodic surface meeting there cannot become one face.
+fn on_seam(st: &Store, e: u32, s: u32) -> bool {
+    let ed = st.e[e as usize];
+    if ed.c == NONE {
+        return false;
+    }
+    let per = eval::periods(&st.g, s);
+    let tol = st.tol.lin + ed.tol;
+    // within the edge's tolerance of the period boundary, in space (the parameter
+    // distance times the surface's speed across it)
+    (0..2).any(|k| per[k] > 0.0 && (0..=4).all(|i| {
+        let q = eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 4.0).p;
+        let (u, v, _) = eval::invert(&st.g, s, q, None, [-1e9, 1e9, -1e9, 1e9]);
+        let x = if k == 0 { u } else { v };
+        let r = x - per[k] * floor(x / per[k]);
+        let sd = eval::surf(&st.g, s, u, v);
+        r.min(per[k] - r) * len(if k == 0 { sd.su } else { sd.sv }) <= tol
+    }))
+}
+
+/// Two analytic curved surfaces that are the same point set (cylinder, sphere, torus or
+/// cone in different frames: an origin moved along the axis, another x direction).
+fn same_domain(x: &crate::geom::Surf, y: &crate::geom::Surf, tol: f64) -> bool {
+    use crate::geom::Surf::*;
+    let axis = |p: &Frame, q: &Frame| len(cross(p.z, q.z)) < 1e-12 && len(cross(sub(q.o, p.o), p.z)) <= tol;
+    match (x, y) {
+        (Cyl { f: p, r: a }, Cyl { f: q, r: b }) => abs(a - b) <= tol && axis(p, q),
+        (Sphere { f: p, r: a }, Sphere { f: q, r: b }) => abs(a - b) <= tol && dist(p.o, q.o) <= tol,
+        (Torus { f: p, big: a, r: c }, Torus { f: q, big: b, r: d }) => abs(a - b) <= tol && abs(c - d) <= tol && dist(p.o, q.o) <= tol && len(cross(p.z, q.z)) < 1e-12,
+        (Cone { f: p, r: a, a: c }, Cone { f: q, r: b, a: d }) => {
+            // apex and opening (same axis sense)
+            let apex = |f: &Frame, r: f64, ang: f64| madd(f.o, f.z, -r * cos(ang) / sin(ang));
+            abs(c - d) <= 1e-12 && dot(p.z, q.z) > 0.0 && len(cross(p.z, q.z)) < 1e-12 && sin(*c) != 0.0 && dist(apex(p, *a, *c), apex(q, *b, *d)) <= tol
+        }
+        _ => false,
+    }
+}
+
 pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u32, S)>)> {
     st.chk(shape, None)?;
     let faces = mass::face_uses(st, shape);
@@ -498,6 +537,10 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
                 let (np, nq) = (if a.rev() { scale(p.z, -1.0) } else { p.z }, if b.rev() { scale(q.z, -1.0) } else { q.z });
                 len(cross(np, nq)) < 1e-12 && dot(np, nq) > 0.0 && abs(dot(sub(q.o, p.o), p.z)) <= st.tol.lin
             }
+            // the same cylinder, sphere, torus or cone in other frames (their natural
+            // normals all point out of the solid they bound, so the faces' senses agree
+            // when their use flags do)
+            (x, y) if a.rev() == b.rev() => same_domain(&x, &y, st.tol.lin),
             _ => false,
         }
     };
@@ -513,8 +556,9 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
             // not across a seam (two pcurves on the one surface): the merged loop would
             // jump a period in the parameter plane
             let ev = (keys[i] >> 32) as u32;
-            let seam = st.f[faces[a].i()].s == st.f[faces[b].i()].s
-                && st.pcurve(S::new(Kind::Edge, ev), st.f[faces[a].i()].s).is_some_and(|pc| pc[1] != NONE);
+            let seam = (st.f[faces[a].i()].s == st.f[faces[b].i()].s
+                && st.pcurve(S::new(Kind::Edge, ev), st.f[faces[a].i()].s).is_some_and(|pc| pc[1] != NONE))
+                || (st.f[faces[a].i()].s != st.f[faces[b].i()].s && (on_seam(st, ev, st.f[faces[a].i()].s) || on_seam(st, ev, st.f[faces[b].i()].s)));
             if pick && !seam && same(st, faces[a], faces[b]) {
                 let (ra, rb) = (root(&mut par, a), root(&mut par, b));
                 par[ra] = rb;
@@ -523,22 +567,21 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         i = j;
     }
     let mut newf: Vec<Option<S>> = alloc::vec![None; n];
-    let mut changed = false;
+    let mut merged = false;
     for r in 0..n {
         let grp: Vec<usize> = (0..n).filter(|&k| root(&mut par, k) == r).collect();
         if grp.len() < 2 {
             continue;
         }
-        changed = true;
         let rf = faces[grp[0]];
         let s = st.f[rf.i()].s;
         // boundary half-edges as traversed counter-clockwise about the reference face
         let mut hs: Vec<S> = Vec::new();
         for &k in &grp {
             let f = faces[k];
-            let flip = st.f[f.i()].s != s && {
-                let (crate::geom::Surf::Plane { f: p }, crate::geom::Surf::Plane { f: q }) = (st.g.surfs[s as usize], st.g.surfs[st.f[f.i()].s as usize]) else { unreachable!() };
-                dot(p.z, q.z) < 0.0
+            let flip = st.f[f.i()].s != s && match (st.g.surfs[s as usize], st.g.surfs[st.f[f.i()].s as usize]) {
+                (crate::geom::Surf::Plane { f: p }, crate::geom::Surf::Plane { f: q }) => dot(p.z, q.z) < 0.0,
+                _ => false,
             };
             for &w in st.kids(f.fwd()) {
                 for &e in st.kids(w) {
@@ -605,13 +648,19 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         let oi = (0..ws.len()).fold(0, |b, k| if ws[k].0 > ws[b].0 { k } else { b });
         ws.swap(0, oi);
         let wl: Vec<S> = ws.iter().map(|x| x.1).collect();
-        let nf = st.face(s, &wl, st.f[rf.i()].tol)?;
+        // a merge the surface cannot carry in one piece (pcurves of another surface's
+        // faces wrapping its period) leaves the faces as they are
+        let nf = match st.face(s, &wl, st.f[rf.i()].tol) {
+            Ok(nf) if st.check(nf).ok() => nf,
+            _ => continue,
+        };
         newf[grp[0]] = Some(nf.xor(rf.rev()));
         for &k in &grp[1..] {
             newf[k] = Some(S(u32::MAX));
         }
+        merged = true;
     }
-    if !changed {
+    if !merged {
         return Ok((shape, Vec::new()));
     }
     let mut map = Vec::new();
