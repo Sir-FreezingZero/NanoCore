@@ -880,9 +880,5 @@ pub fn draft(st: &mut Store, solid: S, faces: &[S], dir: V3, o: V3, ang: f64) ->
 /// Arc-join gap fills: fillets without the concave-corner rules (those corners are rounded
 /// differently by an arc join; refused there rather than built another way).
 fn gap_fill(st: &mut Store, s: S, gap: &[S], r: f64) -> R<S> {
-    use core::sync::atomic::Ordering::Relaxed;
-    blend::CONCAVE_CORNERS.store(false, Relaxed);
-    let x = blend::blend(st, s, gap, Blend::Fillet(r), &[]);
-    blend::CONCAVE_CORNERS.store(true, Relaxed);
-    x
+    blend::blend(st, s, gap, Blend::Fillet(r), &[])
 }

@@ -597,3 +597,100 @@ fn ellipse_projection_is_exact() {
         }
     }
 }
+
+fn prism(st: &mut Store, pts: &[V3], v: V3) -> S {
+    let w = polygon(st, pts, true).unwrap();
+    let f = planar_face(st, &[w]).unwrap();
+    extrude(st, f, v).unwrap()
+}
+
+fn in_boxes(st: &Store, s: S, kind: Kind, bxs: &[[f64; 6]]) -> Vec<S> {
+    st.explore(s, kind).into_iter().filter(|x| { let b = mass::bbox(st, *x).unwrap(); bxs.iter().any(|bx| (0..3).all(|k| b[k] >= bx[k] && b[k + 3] <= bx[k + 3])) }).collect()
+}
+
+fn vol_area(st: &Store, r: S, v: f64, a: f64) {
+    assert!(nano_kernel::valid::check(st, r).ok());
+    let m = mass::props(st, r).unwrap();
+    println!("volume {:.9} area {:.6}", m.volume, m.area);
+    assert!((m.volume - v).abs() < 1e-7 * v, "volume {} want {}", m.volume, v);
+    assert!((m.area - a).abs() < 1e-6 * a, "area {} want {}", m.area, a);
+}
+
+/// Concave fillets meeting at oblique pocket corners (walls slanted against the floor,
+/// acute and obtuse angles): the corner piece is the cone of points whose nearest ball
+/// centre is the corner ball's, within the pocket, less that ball; the edge fills start on
+/// the planes through its centre normal to each edge; slanted fills that reach the top
+/// face end on its plane. Volumes and areas are OCCT's (corner battery k2, k5).
+#[test]
+fn oblique_pocket_corners() {
+    let q = [[8., 8.], [20., 8.], [23., 20.], [11., 20.]];
+    let t = [[6., 6.], [24., 9.], [10., 22.]];
+    let cases: [(&[[f64; 2]], f64, V3, Vec<[f64; 6]>, f64, f64, f64); 2] = [
+        (&q, 10.0, [2., 1.5, 15.], { let mut b = vec![[6., 6., 9.9, 24., 21., 10.1]]; b.extend(q.iter().map(|p| [p[0] - 0.5, p[1] - 0.5, 9.9, p[0] + 2.0, p[1] + 1.6, 20.1])); b }, 1.0, 16579.799098546, 4649.257155),
+        (&t, 8.0, [1.5, -1., 18.], { let mut b = vec![[5., 5., 7.9, 25., 23., 8.1]]; b.extend(t.iter().map(|p| [p[0] - 0.4, p[1] - 1.07, 7.9, p[0] + 1.4, p[1] + 0.4, 20.1])); b }, 1.0, 16379.874563041, 4774.756989),
+    ];
+    for (pts, z, v, bxs, r, vol, area) in cases {
+        let mut st = Store::new();
+        let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 30., 30., 20.).unwrap();
+        let p3: Vec<V3> = pts.iter().map(|p| [p[0], p[1], z]).collect();
+        let pk = prism(&mut st, &p3, v);
+        let a = boolean(&mut st, Op::Cut, &[b, pk], 0.0).unwrap();
+        let es = in_boxes(&st, a, Kind::Edge, &bxs);
+        let res = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(r), &[]).unwrap();
+        vol_area(&st, res, vol, area);
+    }
+}
+
+/// Concave fillets at the base of oblique and drafted bosses: past an outside corner the
+/// material lies under both extended fillets (each fill is extended and cut by the region
+/// in front of the other edge's faces over its fillet), at inside corners under either.
+/// Volumes and areas are OCCT's (corner battery k6, k7, k8).
+#[test]
+fn oblique_and_drafted_boss_bases() {
+    let cases: [(Vec<[f64; 2]>, V3, f64, f64, f64); 3] = [
+        (vec![[8., 8.], [20., 8.], [23., 20.], [11., 20.]], [0., 0., 8.], 1.5, 5676.867732701, 2759.844422),
+        (vec![[7., 6.], [22., 9.], [19., 21.], [9., 17.]], [1.0, 0.8, 8.], 1.0, 5675.309756550, 2777.725005),
+        (vec![[6., 6.], [24., 6.], [24., 12.], [13., 14.], [12., 24.], [6., 24.]], [0., 0., 8.], 1.0, 6099.239091793, 2924.692281),
+    ];
+    for (pts, v, r, vol, area) in cases {
+        let mut st = Store::new();
+        let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 30., 30., 5.).unwrap();
+        let p3: Vec<V3> = pts.iter().map(|p| [p[0], p[1], 5.0]).collect();
+        let bs = prism(&mut st, &p3, v);
+        let a = boolean(&mut st, Op::Fuse, &[b, bs], 0.0).unwrap();
+        let es = in_boxes(&st, a, Kind::Edge, &[[5., 5., 4.9, 25., 25., 5.1]]);
+        let res = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(r), &[]).unwrap();
+        vol_area(&st, res, vol, area);
+    }
+}
+
+/// Hollow of a block with an oblique pocket in its floor: the arc joins at the pocket's
+/// corners are the concave corner pieces (OCCT 3507.535213390; corner battery k4).
+#[test]
+fn hollow_with_oblique_pocket_corners() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 30., 30., 20.).unwrap();
+    let pk = prism(&mut st, &[[8., 8., -1.], [20., 8., -1.], [23., 20., -1.], [11., 20., -1.]], [0., 0., 9.]);
+    let a = boolean(&mut st, Op::Cut, &[b, pk], 0.0).unwrap();
+    let top = in_boxes(&st, a, Kind::Face, &[[-1., -1., 19.9, 31., 31., 20.1]]);
+    let r = nano_kernel::offset::hollow(&mut st, a, &top, 1.0, nano_kernel::offset::Join::Arc).unwrap();
+    vol_area(&st, r, 3507.535213390, 7134.023229);
+}
+
+/// A fillet whose contact line would leave its face (a strip narrower than the fillet's
+/// reach) is refused: the fillet would have to overflow onto the next face. (Before: a
+/// fillet built on the strip's plane extended past the solid.)
+#[test]
+fn fillet_overflowing_a_narrow_face_is_refused() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 20., 20., 20.).unwrap();
+    let s = make_box(&mut st, fr([5., 4., 8.], [0., 0., 1.]), 20., 15.5, 5.).unwrap();
+    let a = boolean(&mut st, Op::Cut, &[b, s], 0.0).unwrap();
+    // the slot's vertical rim edge 0.5 from the block's side
+    let es = in_boxes(&st, a, Kind::Edge, &[[19.9, 19.4, 7.9, 20.1, 19.6, 13.1]]);
+    assert_eq!(es.len(), 1);
+    let e = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(1.5), &[]).unwrap_err();
+    assert_eq!(e.code, nano_kernel::err::Code::Unsupported);
+    // within the strip it is built
+    assert!(nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(0.4), &[]).is_ok());
+}

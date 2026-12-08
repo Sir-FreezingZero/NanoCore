@@ -457,12 +457,41 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   sits a little way into the removed region (along the faces' inward bisector).
 - Ends against an oblique planar wall: the extended tool is trimmed by the wall's plane
   (before: silently wrong, then Unsupported). Matches OCCT to 1e-10 for leans both ways.
-- Concave fillets meeting at a corner (boss bases, pocket floors): inside corners are the
-  union of the fills, outside corners the common part of their extensions (mitre); both
-  match OCCT and the closed forms. Three concave fillets at a pocket's inside corner: the
-  corner cell less the ball touching the three faces (OCCT to 1e-10, same face counts);
-  three concave chamfers there stay Unsupported.
-  Offsets' arc-join gap fills keep refusing such corners (OCCT rounds them otherwise).
+- Concave fillets meeting at a corner (boss bases, pocket floors), exact at any angles
+  (the first versions held only for square corners):
+  - Outside corners (two fills, the third edge untreated): the material lies under both
+    extended fillets. Each fill is extended past the corner by
+    reach (1 + |cos phi|) / sin phi and cut by the region in front of the other edge's
+    two faces and over its fillet. This also trims a fill where a drafted wall leans
+    away. Inside corners: the union of the fills.
+  - Three concave fillets at a pocket corner: ball centres lie in
+    C = {n_i.p >= d_i + r}. A filled point's nearest centre is the apex c (the corner
+    piece), on an edge ray of C (the edge fills, which start on the plane through c
+    normal to their edge), or on a face of C (swept). So the corner piece is the cone
+    through c bounded by the planes spanned by two face normals each, within the pocket,
+    less the ball at c: the convex corner's construction.
+  - A concave fill ending on a face that is not square to its edge (a slanted pocket
+    wall reaching the top) goes on through it and is trimmed by that face's plane.
+  - Before: the parallelepiped cell, the mitre of two section prisms and perpendicular
+    ends were exact only for square faces. The sliver faces they left (f22_67) and the
+    errors that cancelled in centrally symmetric pockets are gone.
+  - Battery tools/corners_defs.json, 9 parts (oblique and slanted pockets, triangular
+    pockets, oblique, drafted and L-shaped bosses, hollows with oblique pockets): all
+    match OCCT in volume and area. Three concave chamfers at a corner stay Unsupported.
+  - The offsets' gap fills use the same corners (the switch that turned them off is
+    gone).
+- Sewing splits an edge where another face's vertex lies inside it (T-junction), so
+  coincident pieces pair. A corner piece's arc against a tool's seam-split arc no longer
+  leaves the merged tools open.
+- A fillet or chamfer whose contact line leaves its face (a strip narrower than the
+  blend's reach; faces joined across seams or coplanar splits count as one) is refused
+  (Unsupported, info 6). Before, it was built on the strip's extended plane, past the
+  solid (f12_67), or a gap fill carved through a 0.006-high step face (f22_67). OCCT fails
+  on both too. Overflowing onto the next face is not implemented.
+- Hollows checked against their definition by Monte Carlo (/tmp-style checker: in the
+  solid and within t of the faces kept; at an opened face's rim the wall ends flush, as
+  in CAD): f12_27, f12_28, f22_10, f22_72, f22_86, f22_91 have no disagreeing samples.
+  OCCT's MakeThickSolid fails on all six.
 - Hollow: the search box of a re-intersected edge is sized from eight projected samples
   of the old edge (a hole's offset curve is larger than the old one); the chosen branch
   must pass near all of them.

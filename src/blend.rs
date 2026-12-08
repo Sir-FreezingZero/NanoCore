@@ -330,13 +330,13 @@ fn profile(sec: &Sec, b: Blend, e: S) -> R<Vec<(V2, Option<V2>)>> {
 }
 
 /// Planar face from a 2D profile mapped into 3D by `map`.
-fn profile_face(st: &mut Store, prof: &[(V2, Option<V2>)], lines: [bool; 3], map: &dyn Fn(V2) -> V3) -> R<S> {
+fn profile_face(st: &mut Store, prof: &[(V2, Option<V2>)], lines: &[bool], map: &dyn Fn(V2) -> V3) -> R<S> {
     let vs: Vec<S> = prof.iter().map(|(p, _)| st.vertex(map(*p), 0.0)).collect::<R<Vec<S>>>()?;
     let mut es = Vec::new();
     for k in 0..prof.len() {
         let (a, b) = (vs[k], vs[(k + 1) % vs.len()]);
         let e = match prof[k].1 {
-            Some(m) if !lines[k] => build::arc3(st, a, map(m), b)?,
+            Some(m) if !lines.get(k).copied().unwrap_or(true) => build::arc3(st, a, map(m), b)?,
             _ => build::line_edge(st, a, b)?,
         };
         es.push(e);
@@ -414,9 +414,6 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
 
 /// Fillet or chamfer `edges` of `solid`. `refs` optionally names, per edge, the face that
 /// the first distance is measured on (chamfers). Returns the new solid.
-/// Corners of concave fills (mitre / union, as OCCT's fillets): off for the gap fills of
-/// offsets, whose arc joins round such corners otherwise.
-pub(crate) static CONCAVE_CORNERS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
 
 pub fn blend(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S> {
     st.closed_op(|st| blend_raw(st, solid, edges, b, refs))
@@ -723,7 +720,6 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
     let mut fuse_tools: Vec<S> = Vec::new();
     let mut gen: Vec<(u32, usize)> = Vec::new(); // (edge tag, tool index in its list) per fillet face
     let mut corner_done: Vec<u32> = Vec::new();
-    let mut mitre: Vec<(u32, S)> = Vec::new(); // extensions of concave tools past outside corners
     for (k, (e, uses, sec)) in info.iter().enumerate() {
         let ed = st.e[e.i()];
         let prof = profile(sec, b, *e)?;
@@ -745,6 +741,56 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             })
         };
         let (sm0, sm1) = (smooth(st, ed.v[0], ed.t[0]), smooth(st, ed.v[1], ed.t[1]));
+        // each contact line must lie on its face (or on faces joined to it across edges
+        // that are no edges: seams, coplanar faces a Boolean left apart); a face narrower
+        // than the blend's reach would need the blend to overflow it: not supported
+        if !sec.revolved {
+            let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
+            let len_ = ed.t[1] - ed.t[0];
+            let tol = st.tol.lin;
+            for (k, pk) in [(0usize, prof[1].0), (1usize, prof[2].0)] {
+                let mut fs: Vec<S> = alloc::vec![uses[k].f];
+                let mut i = 0;
+                while i < fs.len() {
+                    for be in st.explore(fs[i], Kind::Edge) {
+                        if not_an_edge(st, solid, be) {
+                            for g in mass::face_uses(st, solid) {
+                                if !fs.iter().any(|x| x.idx() == g.idx()) && st.explore(g, Kind::Edge).iter().any(|x| x.idx() == be.idx()) {
+                                    fs.push(g);
+                                }
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                let a3 = add(add(sec.origin, scale(sec.a, pk[0])), scale(sec.b, pk[1]));
+                let line = |t: f64| (madd(a3, d, t), d);
+                let mut on = false;
+                for &f in &fs {
+                    let fi = crate::boolean::finfo(st, f, 0, tol)?;
+                    let m = madd(a3, d, 0.5 * len_);
+                    let (u, w, _) = eval::invert(&st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
+                    on |= crate::boolean::in_face(st, &fi, [u, w], m, tol) != 0;
+                    for be in st.explore(f, Kind::Edge) {
+                        let bd = st.e[be.i()];
+                        // edges at the blended edge's ends: its corners trim the line there
+                        if bd.c == NONE || not_an_edge(st, solid, be) || be.idx() == e.idx() || bd.v.iter().any(|v| ed.v.contains(v)) {
+                            continue;
+                        }
+                        let g = &st.g;
+                        let bc = |t: f64| { let x = eval::curve(g, bd.c, t); (x.p, x.d1) };
+                        for (t, _, _) in crate::isect::curve_curve(&line, [0.0, len_], &bc, bd.t, tol) {
+                            if t > tol && t < len_ - tol {
+                                return fail(Code::Unsupported, e.0, 6.0);
+                            }
+                        }
+                    }
+                }
+                if !on {
+                    return fail(Code::Unsupported, e.0, 6.0);
+                }
+            }
+        }
         let tool = if !sec.revolved {
             let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
             let len_ = ed.t[1] - ed.t[0];
@@ -792,11 +838,49 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                     trims.push((pv, n));
                 }
             }
+            // a concave end where no other treated edge meets it: the fill ends on the face
+            // standing there. Square to the edge: the tool as it is; one oblique plane: the
+            // tool goes on through it (as far as its section reaches across the plane's
+            // slant) and is trimmed by it; anything else is not supported
+            if !sec.convex {
+                let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
+                let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
+                for (k, m) in [(0usize, &mut m0), (1usize, &mut m1)] {
+                    let v = ed.v[k];
+                    let cnt = vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1);
+                    if (if k == 0 { sm0 } else { sm1 }) || cnt > 1 {
+                        continue;
+                    }
+                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
+                    let mut pls: Vec<V3> = Vec::new();
+                    for f in &walls {
+                        let Surf::Plane { f: pf } = st.g.surfs[st.f[f.i()].s as usize] else { return fail(Code::Unsupported, v, 4.0) };
+                        if !pls.iter().any(|n| len(cross(*n, pf.z)) == 0.0) {
+                            pls.push(pf.z);
+                        }
+                    }
+                    if pls.iter().all(|n| len(cross(*n, d)) <= 1e-9) {
+                        continue;
+                    }
+                    if pls.len() != 1 {
+                        return fail(Code::Unsupported, v, 4.0);
+                    }
+                    let out = if k == 0 { scale(d, -1.0) } else { d };
+                    let c = abs(dot(pls[0], d));
+                    let ext_ = reach * sqrt(1.0 - c * c) / c + rad;
+                    if !ext_.is_finite() {
+                        return fail(Code::Unsupported, v, 4.0);
+                    }
+                    *m = ext_;
+                    let n = if dot(pls[0], out) > 0.0 { scale(pls[0], -1.0) } else { pls[0] };
+                    trims.push((st.v[v as usize].p, n));
+                }
+            }
             // concave ends where two treated concave straight edges meet (a vertex of three
             // edges): at an inside corner (material on past the end) the two fills overlap,
             // their union is the corner; at an outside corner (a boss's) each fill goes on
             // past the end and the corner is the common part of the two extensions (mitre)
-            let mut ext_ends: Vec<(u32, V3)> = Vec::new();
+            let mut ext_ends: Vec<(u32, usize, f64)> = Vec::new();
             if !sec.convex {
                 for (k0, (v, sm)) in [(ed.v[0], sm0), (ed.v[1], sm1)].into_iter().enumerate() {
                     let cnt = vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1);
@@ -804,8 +888,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                         continue;
                     }
                     let others: Vec<usize> = (0..info.len()).filter(|&j| j != k && st.e[info[j].0.i()].v.contains(&v)).collect();
-                    let on = CONCAVE_CORNERS.load(core::sync::atomic::Ordering::Relaxed);
-                    if on && cnt == 3 && degree(st, v) == 3 && matches!(b, Blend::Fillet(_)) {
+                    if cnt == 3 && degree(st, v) == 3 && matches!(b, Blend::Fillet(_)) {
                         // three concave edges (a pocket's inside corner): the corner cell less
                         // the ball touching all three faces; the fills end at the vertex
                         let at: Vec<&(S, [EUse; 2], Sec)> = info.iter().filter(|x| st.e[x.0.i()].v.contains(&v)).collect();
@@ -817,9 +900,14 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                             fuse_tools.push(t);
                             corner_done.push(v);
                         }
+                        // this edge's fill starts on the plane through the ball centre
+                        // normal to the edge
+                        let (_, c) = concave_planes(st, v, &at, rad)?;
+                        let tc = dot(sub(c, sec.origin), d);
+                        if k0 == 0 { m0 = -tc } else { m1 = tc - len_ }
                         continue;
                     }
-                    if !on || cnt != 2 || degree(st, v) != 3 || others.len() != 1 || info[others[0]].2.convex || info[others[0]].2.revolved {
+                    if cnt != 2 || degree(st, v) != 3 || others.len() != 1 || info[others[0]].2.convex || info[others[0]].2.revolved {
                         return fail(Code::Unsupported, v, 1.0);
                     }
                     let out = if k0 == 0 { scale(d, -1.0) } else { d };
@@ -829,19 +917,56 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                     let q = madd(madd(st.v[v as usize].p, out, 0.5 * rad), bis, 0.3 * rad);
                     match crate::boolean::classify(st, solid, q, st.tol.lin)? {
                         1 => {}
-                        0 => ext_ends.push((v, if k0 == 0 { madd(sec.origin, d, -2.0 * rad) } else { madd(sec.origin, d, len_) })),
+                        0 => {
+                            // past the corner, the part under both fillets reaches along this
+                            // edge as far as reach (1 + |cos phi|) / sin phi (phi: the angle
+                            // between the edges)
+                            let oe = st.e[info[others[0]].0.i()];
+                            let Curve::Line { d: od, .. } = st.g.curves[oe.c as usize] else { return fail(Code::Unsupported, v, 1.0) };
+                            let c = abs(dot(d, od));
+                            let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
+                            let el = reach * (1.0 + c) / sqrt(1.0 - c * c) + rad;
+                            if !el.is_finite() {
+                                return fail(Code::Unsupported, v, 1.0);
+                            }
+                            if k0 == 0 { m0 = el } else { m1 = el }
+                            ext_ends.push((v, others[0], el));
+                        }
                         _ => return fail(Code::Unsupported, v, 1.0),
                     }
                 }
             }
             let start = madd(sec.origin, d, -m0);
             let (a3, b3) = (sec.a, sec.b);
-            let face = profile_face(st, &prof, lines, &|p: V2| add(add(start, scale(a3, p[0])), scale(b3, p[1])))?;
+            let face = profile_face(st, &prof, &lines, &|p: V2| add(add(start, scale(a3, p[0])), scale(b3, p[1])))?;
             let mut t = build::extrude(st, face, scale(d, len_ + m0 + m1))?;
-            for (v, s0) in ext_ends {
-                let fe = profile_face(st, &prof, lines, &|p: V2| add(add(s0, scale(a3, p[0])), scale(b3, p[1])))?;
-                let pc = build::extrude(st, fe, scale(d, 2.0 * rad))?;
-                mitre.push((v, pc));
+            for (v, o, el) in ext_ends {
+                // past an outside corner of concave fills the material lies under both
+                // (extended) fillets: this tool, extended by el, less what lies in front of
+                // the other edge's faces and over its fillet, near the corner (which also
+                // trims this fill where a drafted wall leans away from it)
+                let (oe, _, osec) = &info[o];
+                let oprof = profile(osec, b, *oe)?;
+                if !(matches!(osec.tr[0], T2::L(..)) && matches!(osec.tr[1], T2::L(..))) {
+                    return fail(Code::Unsupported, v, 5.0);
+                }
+                let Curve::Line { d: od, .. } = st.g.curves[st.e[oe.i()].c as usize] else { return fail(Code::Unsupported, v, 5.0) };
+                let (e2, q1, q2) = (osec.e, oprof[1].0, oprof[2].0);
+                let span = |p: V2| sqrt((p[0] - e2[0]) * (p[0] - e2[0]) + (p[1] - e2[1]) * (p[1] - e2[1]));
+                let oreach = oprof.iter().fold(0.0f64, |a, (p, _)| a.max(span(*p)));
+                let (l1, l2) = (span(q1), span(q2));
+                let a1 = [(q1[0] - e2[0]) / l1, (q1[1] - e2[1]) / l1];
+                let a2 = [(q2[0] - e2[0]) / l2, (q2[1] - e2[1]) / l2];
+                let hb = 2.0 * el + oreach + rad;
+                let at = |u: f64, w: f64| [e2[0] + u * a1[0] + w * a2[0], e2[1] + u * a1[1] + w * a2[1]];
+                let front = alloc::vec![(q1, oprof[1].1), (q2, None), (at(0.0, hb), None), (at(hb, hb), None), (at(hb, 0.0), None)];
+                let el2 = el + oreach + rad;
+                let pv = st.v[v as usize].p;
+                let s0 = madd(osec.origin, od, dot(sub(pv, osec.origin), od) - el2);
+                let (oa, ob) = (osec.a, osec.b);
+                let ff = profile_face(st, &front, &[!matches!(b, Blend::Fillet(_))], &|p: V2| add(add(s0, scale(oa, p[0])), scale(ob, p[1])))?;
+                let vf = build::extrude(st, ff, scale(od, 2.0 * el2))?;
+                t = crate::boolean::boolean(st, crate::boolean::Op::Cut, &[t, vf], 0.0)?;
             }
             // half-space boxes (a side of 4 tool lengths, centred on the end vertex)
             for (pv, n) in trims {
@@ -864,7 +989,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                 (ms, ed.t[1] - ed.t[0] + ms + me)
             };
             let tr = crate::xform::Tr::rotate(o3, f.z, -m_ang);
-            let face = profile_face(st, &prof, lines, &|p: V2| tr.pt(add(add(o3, scale(a3, p[0])), scale(b3, p[1]))))?;
+            let face = profile_face(st, &prof, &lines, &|p: V2| tr.pt(add(add(o3, scale(a3, p[0])), scale(b3, p[1]))))?;
             build::revolve(st, face, o3, f.z, span)?
         };
         if sec.convex {
@@ -890,14 +1015,6 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
         let _ = (k, uses);
     }
     // outside corners of concave fills: the common part of the two extensions
-    while let Some((v, p1)) = mitre.pop() {
-        let Some(i) = mitre.iter().position(|x| x.0 == v) else { return fail(Code::Unsupported, v, 1.0) };
-        let (_, p2) = mitre.remove(i);
-        let m = crate::boolean::boolean(st, crate::boolean::Op::Common, &[p1, p2], 0.0)?;
-        if !st.explore(m, Kind::Face).is_empty() {
-            fuse_tools.push(m);
-        }
-    }
     // the tools of a tangent chain as one solid each: consecutive tools meet on a shared
     // end cap and their curved faces are tangent along its edge; as separate Boolean
     // arguments they would be intersected there, a singular (tangential) problem.
@@ -1086,7 +1203,9 @@ fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
 /// three face planes and the planes r away from them (into the void), less the ball of
 /// radius r touching the three faces. With the fills (each ending at the vertex) it is the
 /// rolling ball's corner: inside the cell the fills lie in it.
-fn concave_corner(st: &mut Store, v: u32, es: &[&(S, [EUse; 2], Sec)], r: f64) -> R<S> {
+/// Planes of the three faces at a pocket corner (normals into the pocket) and the centre
+/// of the ball touching all three.
+fn concave_planes(st: &Store, v: u32, es: &[&(S, [EUse; 2], Sec)], r: f64) -> R<(Vec<(V3, f64)>, V3)> {
     let mut planes: Vec<(V3, f64)> = Vec::new();
     for (e, uses, _) in es {
         for u in uses.iter() {
@@ -1102,21 +1221,35 @@ fn concave_corner(st: &mut Store, v: u32, es: &[&(S, [EUse; 2], Sec)], r: f64) -
     }
     let (a, b_, c3) = (planes[0].0, planes[1].0, planes[2].0);
     let det = dot(a, cross(b_, c3));
-    if abs(det) < 1e-9 {
+    if det == 0.0 {
         return fail(Code::Degenerate, v, 0.0);
     }
-    let d: Vec<f64> = planes.iter().map(|p| p.1 + r).collect();
-    let c = scale(add(add(scale(cross(b_, c3), d[0]), scale(cross(c3, a), d[1])), scale(cross(a, b_), d[2])), 1.0 / det);
-    // the cell: outside each face (n.p >= d) and within r of it
-    let mut hs: Vec<(V3, f64)> = Vec::new();
-    for p in &planes {
-        hs.push((scale(p.0, -1.0), -p.1));
-        hs.push((p.0, p.1 + r));
+    let dc: Vec<f64> = planes.iter().map(|p| p.1 + r).collect();
+    let c = scale(add(add(scale(cross(b_, c3), dc[0]), scale(cross(c3, a), dc[1])), scale(cross(a, b_), dc[2])), 1.0 / det);
+    Ok((planes, c))
+}
+
+/// Pocket corner of three concave fillets. Ball centres lie in C = {n_i.p >= d_i + r}
+/// (apex c); a filled point's nearest centre is c, or on an edge ray of C (the edge
+/// tools, which start on the plane through c normal to their edge), or on a face of C
+/// (then the point is swept). Points whose nearest centre is c fill the cone through c
+/// bounded by the three planes spanned by two face normals each: the corner piece is that
+/// cone within the pocket, less the ball at c. Exact for any angles; with square faces it
+/// is the cell [d, d + r]^3 less the ball.
+fn concave_corner(st: &mut Store, v: u32, es: &[&(S, [EUse; 2], Sec)], r: f64) -> R<S> {
+    let (planes, c) = concave_planes(st, v, es, r)?;
+    let mut hs: Vec<(V3, f64)> = planes.iter().map(|p| (scale(p.0, -1.0), -p.1)).collect();
+    for i in 0..3 {
+        let (p, q, k) = (planes[(i + 1) % 3].0, planes[(i + 2) % 3].0, planes[i].0);
+        let mut m = unit(cross(p, q), 1e-300).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
+        if dot(m, k) < 0.0 {
+            m = scale(m, -1.0);
+        }
+        hs.push((m, dot(m, c)));
     }
-    let _ = st.v[v as usize].p;
-    let cell = polyhedron(st, &hs)?;
+    let poly = polyhedron(st, &hs)?;
     let ball = build::sphere(st, Frame::new(c, [0.0, 0.0, 1.0], None).unwrap(), r)?;
-    boolean(st, Op::Cut, &[cell, ball], 0.0)
+    boolean(st, Op::Cut, &[poly, ball], 0.0)
 }
 
 fn corner(st: &mut Store, solid: S, v: u32, es: &[&(S, [EUse; 2], Sec)], b: Blend) -> R<S> {

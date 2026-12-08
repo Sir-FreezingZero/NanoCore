@@ -76,9 +76,48 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
         }
     }
     let cv = |v: u32| canon.get(v).unwrap_or(v);
+    // 1b. a vertex inside an edge (another face's edge ends there: a T-junction) splits
+    // it, so the coincident pieces of the two sides end at the same vertices and pair
+    let mut splits: Vec<(u32, Vec<(f64, u32)>)> = Vec::new();
+    {
+        let mut seen = IdMap::new(64);
+        for &f in faces {
+            for e in st.explore(f, Kind::Edge) {
+                if seen.get(e.idx()).is_some() {
+                    continue;
+                }
+                seen.insert(e.idx(), 1);
+                let ed = st.e[e.i()];
+                if ed.c == NONE {
+                    continue;
+                }
+                let (a, b) = (cv(ed.v[0]), cv(ed.v[1]));
+                let bx = mass::bbox(st, e)?;
+                let mut sp: Vec<(f64, u32)> = Vec::new();
+                for &(p, w) in &pool {
+                    if w == a || w == b {
+                        continue;
+                    }
+                    let r = tol + ed.tol + st.v[w as usize].tol;
+                    if (0..3).any(|k| p[k] < bx[k] - r || p[k] > bx[k + 3] + r) {
+                        continue;
+                    }
+                    let (t, d) = eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], p);
+                    if d <= r && t > ed.t[0] && t < ed.t[1] && dist(p, st.v[a as usize].p) > r && dist(p, st.v[b as usize].p) > r {
+                        sp.push((t, w));
+                    }
+                }
+                if !sp.is_empty() {
+                    sp.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+                    splits.push((e.idx(), sp));
+                }
+            }
+        }
+    }
     // 2. edges: (key, canonical edge, midpoint)
     let mut reg: Vec<(u64, S, V3)> = Vec::new();
     let mut emap = IdMap::new(64); // original edge idx -> canonical edge (S, same direction bit)
+    let mut pieces: Vec<(u32, Vec<u32>)> = Vec::new(); // split edges: canonical pieces in order
     for &f in faces {
         for e in st.explore(f, Kind::Edge) {
             if emap.get(e.idx()).is_some() {
@@ -90,6 +129,41 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                 // degenerate: local to its face, moved onto the merged vertex
                 let ne = if a == ed.v[0] { e.fwd() } else { copy_edge(st, e.fwd(), a, b)? };
                 emap.insert(e.idx(), ne.0);
+                continue;
+            }
+            if let Some((_, sp)) = splits.iter().find(|x| x.0 == e.idx()) {
+                // pieces on the same curve and parameters (the pcurves serve as they are),
+                // each registered like an edge of its own
+                let mut ts = alloc::vec![(ed.t[0], a)];
+                ts.extend(sp.iter().copied());
+                ts.push((ed.t[1], b));
+                let mut ps: Vec<u32> = Vec::new();
+                for k in 0..ts.len() - 1 {
+                    let ((ta, va), (tb, vb)) = (ts[k], ts[k + 1]);
+                    let x = st.edge(ed.c, ta, tb, S::new(Kind::Vertex, va), S::new(Kind::Vertex, vb), ed.tol)?;
+                    let mut i = ed.pc;
+                    while i != NONE {
+                        let pc = st.pc[i as usize];
+                        st.add_pcurve(x, pc.s, pc.c)?;
+                        i = pc.next;
+                    }
+                    let m = eval::curve(&st.g, ed.c, 0.5 * (ta + tb)).p;
+                    let key = ((va.min(vb) as u64) << 32) | va.max(vb) as u64;
+                    let hit = reg.iter().find(|r| r.0 == key && dist(r.2, m) <= tol + ed.tol + st.e[r.1.i()].tol).map(|r| r.1);
+                    let ne = match hit {
+                        Some(c) => {
+                            let ce = st.e[c.i()];
+                            if ce.v[0] == va && (va != vb || dot(eval::curve(&st.g, ce.c, ce.t[0]).d1, eval::curve(&st.g, ed.c, ta).d1) >= 0.0) { c } else { c.flip() }
+                        }
+                        None => {
+                            reg.push((key, x, m));
+                            x
+                        }
+                    };
+                    emap.insert(x.idx(), ne.0);
+                    ps.push(x.0);
+                }
+                pieces.push((e.idx(), ps));
                 continue;
             }
             let m = eval::curve(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
@@ -124,7 +198,22 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
         let mut changed = false;
         for u_w in st.kids(f.fwd()).to_vec() {
             let mut es = Vec::new();
+            let mut items: Vec<S> = Vec::new();
             for e in st.kids(u_w).to_vec() {
+                match pieces.iter().find(|x| x.0 == e.idx()) {
+                    // a split edge: its own pieces, in the use's direction
+                    Some((_, ps)) => {
+                        let mut seq: Vec<S> = ps.iter().map(|&p| S(p).xor(e.rev())).collect();
+                        if e.rev() {
+                            seq.reverse();
+                        }
+                        changed = true;
+                        items.extend(seq);
+                    }
+                    None => items.push(e),
+                }
+            }
+            for e in items {
                 let c = S(emap.get(e.idx()).unwrap());
                 let ne = c.xor(e.rev());
                 if ne.idx() != e.idx() {
