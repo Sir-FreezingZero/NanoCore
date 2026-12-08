@@ -488,7 +488,7 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   (Unsupported, info 6). Before, it was built on the strip's extended plane, past the
   solid (f12_67), or a gap fill carved through a 0.006-high step face (f22_67). OCCT fails
   on both too. Overflowing onto the next face is not implemented.
-- Hollows checked against their definition by Monte Carlo (/tmp-style checker: in the
+- Hollows checked against their definition by Monte Carlo (tools/mc_hollow.mjs: in the
   solid and within t of the faces kept; at an opened face's rim the wall ends flush, as
   in CAD): f12_27, f12_28, f22_10, f22_72, f22_86, f22_91 have no disagreeing samples.
   OCCT's MakeThickSolid fails on all six.
