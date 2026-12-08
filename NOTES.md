@@ -499,6 +499,11 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   drafted pocket rims (tools/corners_defs.json k10-k13) match OCCT, except the drafted
   rim chamfer, where ours equals the closed form (the frustum of the chamfer planes'
   hole sides) to 1e-11 and OCCT is off by 6e-7. Fixes f24_99 (now OCCT's volume).
+- Boolean piece registry: a closed piece (both ends one vertex: a full circle) matched to
+  a registered one took the registered direction unconditionally; its direction now comes
+  from the two curves' tangents at the match point. A mirror image reverses closed cap
+  circles, so the mirrored cap's loop came out wound backwards (f24_84, Topology; now
+  OCCT's volume). Nothing else changed on any seed.
 - Unify merges faces on the same cylinder, cone, sphere or torus held by different
   surface objects (another frame: origin moved along the axis, another x direction),
   as it did for planes only. The faces' pcurves are computed on the reference surface;

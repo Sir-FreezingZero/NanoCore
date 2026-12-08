@@ -471,8 +471,9 @@ impl<'a> B<'a> {
                 let ed = self.st.e[pe.i()];
                 let d = eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], m).1;
                 if d <= 10.0 * self.tol + ed.tol {
-                    let same = self.pieces[pid as usize].v == v;
-                    return (pid, same || v[0] == v[1]);
+                    let ne = self.st.e[e.i()];
+                    let dm = eval::curve(&self.st.g, ne.c, 0.5 * (ne.t[0] + ne.t[1])).d1;
+                    return (pid, self.same_dir(pid, v, m, if e.rev() { scale(dm, -1.0) } else { dm }));
                 }
             }
             i += 1;
@@ -736,7 +737,7 @@ impl<'a> B<'a> {
                     self.piece(ne, [va, vb], m, e.idx())
                 } else {
                     // look up first with a probe edge = the original (same curve)
-                    let probe = self.piece_lookup([va, vb], m);
+                    let probe = self.piece_lookup([va, vb], m, scale(eval::curve(&self.st.g, ed.c, 0.5 * (ta + tb)).d1, if tb >= ta { 1.0 } else { -1.0 }));
                     match probe {
                         Some(r) => r,
                         None => {
@@ -761,18 +762,33 @@ impl<'a> B<'a> {
         Ok(())
     }
 
-    fn piece_lookup(&self, v: [u32; 2], m: V3) -> Option<(u32, bool)> {
+    fn piece_lookup(&self, v: [u32; 2], m: V3, dm: V3) -> Option<(u32, bool)> {
         let key = pkey(v);
         let mut i = self.pkeys.partition_point(|x| x.0 < key);
         while i < self.pkeys.len() && self.pkeys[i].0 == key {
             let pid = self.pkeys[i].1;
             let ed = self.st.e[self.pieces[pid as usize].e.i()];
             if ed.c != NONE && eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], m).1 <= 10.0 * self.tol + ed.tol {
-                return Some((pid, self.pieces[pid as usize].v == v || v[0] == v[1]));
+                return Some((pid, self.same_dir(pid, v, m, dm)));
             }
             i += 1;
         }
         None
+    }
+
+    /// Whether a piece from v[0] to v[1] through m (direction dm there) runs the way the
+    /// registered piece pid does: by its end vertices, or for a closed piece (both ends
+    /// one vertex, where they cannot tell) by the two curves' directions at m.
+    fn same_dir(&self, pid: u32, v: [u32; 2], m: V3, dm: V3) -> bool {
+        let pc = &self.pieces[pid as usize];
+        if v[0] != v[1] {
+            return pc.v == v;
+        }
+        let pe = pc.e;
+        let ed = self.st.e[pe.i()];
+        let t = eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], m).0;
+        let d = eval::curve(&self.st.g, ed.c, t).d1;
+        dot(if pe.rev() { scale(d, -1.0) } else { d }, dm) >= 0.0
     }
 
     // ---------------------------------------------------------- 3. face / face
@@ -1113,7 +1129,7 @@ impl<'a> B<'a> {
             } else {
                 (va, vb)
             };
-            let pid = match self.piece_lookup([va, vb], m) {
+            let pid = match self.piece_lookup([va, vb], m, scale(eval::curve(&self.st.g, br.c, 0.5 * (ta + tb)).d1, if tb >= ta { 1.0 } else { -1.0 })) {
                 Some((p, _)) => p,
                 None => {
                     let etol = if matches!(self.st.g.curves[br.c as usize], crate::geom::Curve::Nurbs(_)) {

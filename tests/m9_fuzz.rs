@@ -741,3 +741,27 @@ fn pocket_rim_blends_meet_at_reflex_corners() {
     assert!(nano_kernel::valid::check(&st, r).ok());
     assert!((mass::props(&st, r).unwrap().volume - 16543.785110485).abs() < 1e-8);
 }
+
+/// A closed edge shared by two arguments (a full circle: both ends one vertex) is the
+/// same piece in either direction; its direction relative to the registered piece comes
+/// from the two curves' tangents (the ends and the midpoint cannot tell). A part fused
+/// with its mirror image across a plane through a cylinder's axis: the caps' circles
+/// coincide, run opposite ways (a mirror reverses them), and the mirrored cap's loop
+/// came out wound backwards (before: Topology). Blend seed 24 part 84; OCCT 5611.037423.
+#[test]
+fn closed_shared_edges_keep_their_direction() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 27.5, 22.5, 12.5).unwrap();
+    let c = cylinder(&mut st, fr([20., 0., 25.], [0., 0., -1.]), 2.5, 27.5).unwrap();
+    let a = boolean(&mut st, Op::Fuse, &[b, c], 0.0).unwrap();
+    let va = mass::props(&st, a).unwrap().volume;
+    let m = nano_kernel::xform::shape(&mut st, a, &nano_kernel::xform::Tr::mirror([0.; 3], [0., 1., 0.])).unwrap();
+    let r = boolean(&mut st, Op::Fuse, &[a, m], 0.0).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    // both bodies hold the whole cylinder (the boxes only touch at y = 0): the union is
+    // both less the cylinder once
+    let v = mass::props(&st, r).unwrap().volume;
+    let want = 2.0 * va - PI * 2.5 * 2.5 * 27.5;
+    println!("volume {:.9} want {:.9}", v, want);
+    assert!((v - want).abs() < 1e-7 * want);
+}
