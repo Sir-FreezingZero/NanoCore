@@ -992,6 +992,32 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             let face = profile_face(st, &prof, &lines, &|p: V2| tr.pt(add(add(o3, scale(a3, p[0])), scale(b3, p[1]))))?;
             build::revolve(st, face, o3, f.z, span)?
         };
+        // the blend may meet only the faces at the edge's two ends (its own two, and the
+        // faces its tool passes through there): where the tool's section with the solid
+        // lies on any other face, the blend reaches other geometry (a wall thinner than
+        // its radius, a feature in its way) and would cut or fill it: not supported
+        {
+            let ends: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| st.explore(*f, Kind::Vertex).iter().any(|x| ed.v.contains(&x.idx()))).collect();
+            let sect = crate::boolean::boolean(st, crate::boolean::Op::Section, &[solid, tool], 0.0);
+            if let Ok(sect) = sect {
+                let tol = st.tol.lin;
+                let infos: Vec<crate::boolean::FInfo> = ends.iter().map(|f| crate::boolean::finfo(st, *f, 0, tol)).collect::<R<Vec<_>>>()?;
+                for x in st.explore(sect, Kind::Edge) {
+                    let xd = st.e[x.i()];
+                    if xd.c == NONE {
+                        continue;
+                    }
+                    let m = eval::curve(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1])).p;
+                    let on = infos.iter().any(|fi| {
+                        let (u, w, d) = eval::invert(&st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
+                        d <= tol + xd.tol && crate::boolean::in_face(st, fi, [u, w], m, tol + xd.tol) != 0
+                    });
+                    if !on {
+                        return fail(Code::Unsupported, e.0, 7.0);
+                    }
+                }
+            }
+        }
         if sec.convex {
             cut_tools.push(tool);
             gen.push((ed.tag, cut_tools.len() - 1));

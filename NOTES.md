@@ -490,6 +490,12 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   at that vertex's own parameters (so vertex tolerances no longer grow to cover the
   distance). Fixes CSG seed 3 part 20 (torus; now OCCT's volume); f5_26 loses two split
   faces; nothing else changed.
+- A blend that reaches other geometry is refused (Unsupported, info 7): the tool's
+  section with the solid must lie on the faces at the edge's two ends (its own faces and
+  the faces its extensions pass through); a section curve on any other face means the
+  blend would cut or fill other geometry (a wall thinner than the radius, a feature in
+  its way). f24_52 (r 2 on a 0.5 wall's corner; ours and OCCT's results differed, both
+  meaningless) is now refused; no other result changed.
 - Threshold audit, status. Done: the 100 x tol merge radius (above); the loop walk's
   angle windows; the ellipse projection; the concave-corner switch. Not yet done: the
   10 x tol windows on section branches (a vertex on a branch, a point inside a face),

@@ -694,3 +694,21 @@ fn fillet_overflowing_a_narrow_face_is_refused() {
     // within the strip it is built
     assert!(nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(0.4), &[]).is_ok());
 }
+
+/// A blend that reaches other geometry is refused: a radius-2 fillet on the outer
+/// corner of a 0.5-thick wall would cut through the wall into the cavity (its tool's
+/// section with the solid lies on the wall's inner faces). Before: built, a meaningless
+/// solid (OCCT gives another). Within the wall's thickness it is built.
+#[test]
+fn blend_reaching_other_geometry_is_refused() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 20., 20., 10.).unwrap();
+    let top = in_boxes(&st, b, Kind::Face, &[[-1., -1., 9.9, 21., 21., 10.1]]);
+    let h = nano_kernel::offset::hollow(&mut st, b, &top, 0.5, nano_kernel::offset::Join::Intersection).unwrap();
+    let e = in_boxes(&st, h, Kind::Edge, &[[-0.1, -0.1, -0.1, 0.1, 0.1, 10.1]]);
+    assert_eq!(e.len(), 1);
+    let err = nano_kernel::blend::blend(&mut st, h, &e, nano_kernel::blend::Blend::Fillet(2.0), &[]).unwrap_err();
+    assert_eq!(err.code, nano_kernel::err::Code::Unsupported);
+    let r = nano_kernel::blend::blend(&mut st, h, &e, nano_kernel::blend::Blend::Fillet(0.3), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+}
