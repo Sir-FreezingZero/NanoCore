@@ -235,6 +235,50 @@ pub struct Hit {
     pub tangent: bool,
 }
 
+/// How far along the contact a meeting is known when the two entities are each only
+/// known to their tolerances (sum e). Near the contact the gap grows as
+/// g(s) = sin(theta) s + dk s^2 / 2 (theta the angle of the meeting, dk the difference of
+/// the curvatures across it); the meeting lies where |g| <= e, out to the positive root
+/// 2e / (sin(theta) + sqrt(sin(theta)^2 + 2 e dk)): e / sin(theta) for a crossing,
+/// sqrt(2 e / dk) for a tangential contact.
+pub fn contact_band(e: f64, sin_t: f64, dk: f64) -> f64 {
+    let (s, k) = (abs(sin_t), abs(dk));
+    let den = s + sqrt(s * s + 2.0 * e * k);
+    if den > 0.0 { 2.0 * e / den } else { f64::INFINITY }
+}
+
+/// contact_band for curve c (at t) meeting surface s (at uv): the angle between the
+/// curve's tangent and the surface's tangent plane, and the difference of the curve's
+/// normal curvature and the surface's along the curve's direction.
+pub fn band_curve_surf(g: &Geo, c: u32, t: f64, s: u32, uv: V2, e: f64) -> f64 {
+    let k = eval::curve(g, c, t);
+    let sd = eval::surf(g, s, uv[0], uv[1]);
+    let (Some(d), Some(n)) = (unit(k.d1, 1e-300), unit(cross(sd.su, sd.sv), 1e-300)) else { return e };
+    let sin_t = dot(d, n);
+    // normal curvatures along d: the curve's (its acceleration across the plane), the
+    // surface's second fundamental form over the first in d's (u, v) direction
+    let l2 = dot(k.d1, k.d1);
+    let kc = dot(k.d2, n) / l2;
+    let (a, b, cc) = (dot(sd.su, sd.su), dot(sd.su, sd.sv), dot(sd.sv, sd.sv));
+    let det = a * cc - b * b;
+    let (x, y) = (dot(d, sd.su), dot(d, sd.sv));
+    let du = (cc * x - b * y) / det;
+    let dv = (a * y - b * x) / det;
+    let ii = du * du * dot(sd.suu, n) + 2.0 * du * dv * dot(sd.suv, n) + dv * dv * dot(sd.svv, n);
+    let i1 = du * du * a + 2.0 * du * dv * b + dv * dv * cc;
+    let ks = if i1 > 0.0 && det > 0.0 { ii / i1 } else { 0.0 };
+    contact_band(e, sin_t, kc - ks)
+}
+
+/// contact_band for two curves meeting at a(ta), b(tb): the angle of their tangents and
+/// the difference of their curvature vectors.
+pub fn band_curve_curve(g: &Geo, a: u32, ta: f64, b: u32, tb: f64, e: f64) -> f64 {
+    let (ka, kb) = (eval::curve(g, a, ta), eval::curve(g, b, tb));
+    let (Some(da), Some(db)) = (unit(ka.d1, 1e-300), unit(kb.d1, 1e-300)) else { return e };
+    let kv = |k: &eval::CD, d: V3| { let l2 = dot(k.d1, k.d1); scale(sub(k.d2, scale(d, dot(k.d2, d))), 1.0 / l2) };
+    contact_band(e, len(cross(da, db)), len(sub(kv(&ka, da), kv(&kb, db))))
+}
+
 /// Number of samples for root isolation along curve c over [t0, t1].
 pub fn nsamples(g: &Geo, c: u32, t0: f64, t1: f64) -> usize {
     match &g.curves[c as usize] {

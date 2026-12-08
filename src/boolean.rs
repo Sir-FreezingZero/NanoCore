@@ -425,6 +425,28 @@ impl<'a> B<'a> {
         Ok(v)
     }
 
+    /// The vertex of a meeting at p known to within r along the meeting: the nearest pool
+    /// vertex within r that also lies on both meeting entities within their tolerances
+    /// (`off` gives its distance from them, None when beyond), or a new vertex at p.
+    /// Returns the vertex and whether it was an existing one.
+    fn vtx_meet(&mut self, p: V3, r: f64, off: &dyn Fn(&Store, V3, f64) -> Option<f64>) -> R<(u32, bool)> {
+        let mut best: Option<(f64, u32, f64)> = None;
+        for &(q, v) in &self.pool {
+            let vt = self.st.v[v as usize].tol;
+            let d = dist(p, q);
+            if d <= r + vt && best.map_or(true, |b| d < b.0) {
+                if let Some(o) = off(self.st, q, vt) {
+                    best = Some((d, v, o));
+                }
+            }
+        }
+        if let Some((_, v, o)) = best {
+            crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), o * 1.01);
+            return Ok((v, true));
+        }
+        Ok((self.vtx_r(p, 0.0)?, false))
+    }
+
     fn slot(&self, e: S) -> u32 {
         self.eslot.get(e.idx()).unwrap_or(NONE)
     }
@@ -577,7 +599,22 @@ impl<'a> B<'a> {
                                 unsafe {
                                     SRC = 1;
                                 }
-                                let v = self.vtx_r(p, 100.0 * self.tol)?;
+                                // the meeting is known to within its contact band along the
+                                // curves: an existing vertex there on both curves is it (the
+                                // splits then go at that vertex's own parameters)
+                                let r = isect::band_curve_curve(&self.st.g, ed.c, ta, ed2.c, tb, m);
+                                let (c1, c2, r1, r2, ea_, eb_) = (ed.c, ed2.c, ed.t, ed2.t, ftol, tol + ed2.tol);
+                                let off = |st: &Store, q: V3, vt: f64| -> Option<f64> {
+                                    let (a, b) = (eval::project_curve(&st.g, c1, r1[0], r1[1], q).1, eval::project_curve(&st.g, c2, r2[0], r2[1], q).1);
+                                    (a <= ea_ + vt && b <= eb_ + vt).then(|| a.max(b))
+                                };
+                                let (v, old) = self.vtx_meet(p, if r.is_finite() { r } else { m }, &off)?;
+                                let (ta, tb) = if old {
+                                    let q = self.st.v[v as usize].p;
+                                    (eval::project_curve(&self.st.g, c1, r1[0], r1[1], q).0, eval::project_curve(&self.st.g, c2, r2[0], r2[1], q).0)
+                                } else {
+                                    (ta, tb)
+                                };
                                 self.add_split(slot as u32, ta, v);
                                 let s2 = self.slot(e2);
                                 if s2 != NONE {
@@ -601,12 +638,21 @@ impl<'a> B<'a> {
                             if w == 0 {
                                 continue;
                             }
-                            // tangential contacts are only known to about sqrt(eps)
-#[cfg(feature = "debug")]
-                            unsafe {
-                                SRC = 2;
+                            // the hit is known to within its contact band (a tangential
+                            // contact's is about sqrt(2 e / dk)): an existing vertex there on
+                            // the edge and the surface is it, split at its own parameter
+                            let r = isect::band_curve_surf(&self.st.g, ed.c, h.t, s, h.uv, ftol);
+                            let (cc_, rr) = (ed.c, ed.t);
+                            let off = |st: &Store, q: V3, vt: f64| -> Option<f64> {
+                                let a = eval::project_curve(&st.g, cc_, rr[0], rr[1], q).1;
+                                let b = eval::invert(&st.g, s, q, None, [-1e9, 1e9, -1e9, 1e9]).2;
+                                (a <= ftol + vt && b <= tol + vt).then(|| a.max(b))
+                            };
+                            let (v, old) = self.vtx_meet(h.p, if r.is_finite() { r } else { ftol }, &off)?;
+                            let mut h = h;
+                            if old {
+                                h.t = eval::project_curve(&self.st.g, cc_, rr[0], rr[1], self.st.v[v as usize].p).0;
                             }
-                            let v = if h.tangent { self.vtx_r(h.p, 100.0 * self.tol)? } else { self.vtx(h.p)? };
                             self.add_split(slot as u32, h.t, v);
                             self.hits.push((slot as u32, fidx as u32, v));
                             if w == 2 {

@@ -480,6 +480,16 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
     match OCCT in volume and area. Three concave chamfers at a corner stay Unsupported.
   - The offsets' gap fills use the same corners (the switch that turned them off is
     gone).
+- Boolean meeting points carry their own uncertainty instead of a tuned radius (was 100
+  x tol for tangential hits and edge crossings). Near a contact the gap grows as
+  g(s) = sin(theta) s + dk s^2 / 2. With the entities known to e (their tolerances), the
+  meeting is known out to 2e / (sin(theta) + sqrt(sin(theta)^2 + 2 e dk)) along it: e /
+  sin(theta) when crossing, sqrt(2 e / dk) when tangential (isect::contact_band, with
+  band_curve_surf and band_curve_curve). An existing vertex is the meeting only if it lies
+  within that band and on both entities within their tolerances, and the edges are split
+  at that vertex's own parameters (so vertex tolerances no longer grow to cover the
+  distance). Fixes CSG seed 3 part 20 (torus; now OCCT's volume); f5_26 loses two split
+  faces; nothing else changed.
 - Sewing splits an edge where another face's vertex lies inside it (T-junction), so
   coincident pieces pair. A corner piece's arc against a tool's seam-split arc no longer
   leaves the merged tools open.
