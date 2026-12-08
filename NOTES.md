@@ -490,6 +490,22 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   at that vertex's own parameters (so vertex tolerances no longer grow to cover the
   distance). Fixes CSG seed 3 part 20 (torus; now OCCT's volume); f5_26 loses two split
   faces; nothing else changed.
+- Threshold audit, status. Done: the 100 x tol merge radius (above); the loop walk's
+  angle windows; the ellipse projection; the concave-corner switch. Not yet done: the
+  10 x tol windows on section branches (a vertex on a branch, a point inside a face),
+  about 50 in boolean.rs. Replacing them with derived bounds (the branch's measured fit
+  deviation + tol + the vertex's own uncertainty) was tried and showed that these
+  windows absorb errors the producers do not report:
+  - curve_curve crossings are found to within tol in distance, not in position (off up
+    to ~1.5 x tol);
+  - the end of an overlap is estimated by a foot-point search (off ~1e-7) where it is
+    exactly an end vertex of one curve;
+  - section branches clipped near a sphere's pole end ~1.5e-7 off the pole vertex.
+  The fix is systematic: each producer reports its own position error (or refines its
+  result to the least gap, then measures the band there, as isect's meet_band attempt
+  did), then the windows become sums of reported errors. Patching the failing cases one
+  by one would be the band-aid pattern ruled out, so the windows stay until that rework.
+  Attempt patches kept outside the repository; findings recorded here.
 - Sewing splits an edge where another face's vertex lies inside it (T-junction), so
   coincident pieces pair. A corner piece's arc against a tool's seam-split arc no longer
   leaves the merged tools open.
