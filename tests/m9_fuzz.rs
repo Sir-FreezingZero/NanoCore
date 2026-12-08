@@ -712,3 +712,32 @@ fn blend_reaching_other_geometry_is_refused() {
     let r = nano_kernel::blend::blend(&mut st, h, &e, nano_kernel::blend::Blend::Fillet(0.3), &[]).unwrap();
     assert!(nano_kernel::valid::check(&st, r).ok());
 }
+
+/// Convex fillets and chamfers on a pocket's rim meet at its (reflex) corners along the
+/// intersection of the extended surfaces: each tool goes on past the corner and is cut by
+/// the material side of the other edge's blend. Square pocket, r 1: OCCT 16491.032445
+/// (= 30x30x20 - 10x10x15 - (1 - pi/4) 40 - 4 (2 (5/6 - pi/4))). Drafted parallelogram
+/// pocket, chamfer 0.8: the closed form (the frustum of the chamfer planes' hole sides
+/// cut from the top) 16543.785110485; OCCT 16543.774947 is off by 6e-7.
+#[test]
+fn pocket_rim_blends_meet_at_reflex_corners() {
+    let mut st = Store::new();
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 30., 30., 20.).unwrap();
+    let p = make_box(&mut st, fr([10., 10., 5.], [0., 0., 1.]), 10., 10., 30.).unwrap();
+    let a = boolean(&mut st, Op::Cut, &[b, p], 0.0).unwrap();
+    let es = in_boxes(&st, a, Kind::Edge, &[[9., 9., 19.9, 21., 21., 20.1]]);
+    let r = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(1.0), &[]).unwrap();
+    let want = 18000.0 - 1500.0 - (1.0 - PI / 4.0) * 40.0 - 8.0 * (5.0 / 6.0 - PI / 4.0);
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((mass::props(&st, r).unwrap().volume - want).abs() < 1e-9 * want);
+
+    let mut st = Store::new();
+    let q = [[8., 8., 10.], [20., 8., 10.], [23., 20., 10.], [11., 20., 10.]];
+    let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 30., 30., 20.).unwrap();
+    let pk = prism(&mut st, &q, [2., 1.5, 15.]);
+    let a = boolean(&mut st, Op::Cut, &[b, pk], 0.0).unwrap();
+    let es = in_boxes(&st, a, Kind::Edge, &[[7., 7., 19.9, 26., 23., 20.1]]);
+    let r = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Chamfer(0.8, 0.8), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert!((mass::props(&st, r).unwrap().volume - 16543.785110485).abs() < 1e-8);
+}

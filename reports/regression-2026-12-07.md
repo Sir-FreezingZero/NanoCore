@@ -22,3 +22,8 @@ Remaining FAILs:
 - volumes differ: f6_112 (Monte Carlo sides with the kernel), f23_164 (volume equal, OCCT
   area wrong), f22_102 9e-7, f24_99 2.6e-6, f24_52 1.9e-4
 - gaps: f12_78, f12_89, f24_8, f24_44, f11_72 (Unsupported)
+
+Update (after the blend interference check and the pocket-rim mitre): f24_52 is refused
+(the r 2 fillet would cut through a 0.5 wall; OCCT's result is not a fillet either);
+f24_99 now equals OCCT. Corner battery 13 parts: 12 equal to OCCT, 1 where OCCT is off and
+ours equals the closed form.

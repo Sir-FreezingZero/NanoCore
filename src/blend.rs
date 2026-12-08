@@ -802,6 +802,9 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             // there): no extension, which would cut into that material; exact when the
             // face there is normal to the edge, otherwise not supported
             let mut trims: Vec<(V3, V3)> = Vec::new();
+            // corners where this tool goes on past the vertex and is cut by the region on
+            // the far side of the other edge's fillet (vertex, other edge, extension)
+            let mut ext_ends: Vec<(u32, usize, f64)> = Vec::new();
             if sec.convex {
                 let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
                 for (k, m) in [(0usize, &mut m0), (1usize, &mut m1)] {
@@ -818,6 +821,24 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                     let bis = add(scale(sec.a, w[0] / wl), scale(sec.b, w[1] / wl));
                     let q = madd(madd(st.v[v as usize].p, out, rad), bis, 0.1 * rad);
                     if crate::boolean::classify(st, solid, q, st.tol.lin)? != 1 {
+                        continue;
+                    }
+                    // a reflex corner where another treated convex straight edge meets this
+                    // one (a pocket's rim): the removal lies under both extended fillets,
+                    // as the concave outside corner's material does: this tool goes on
+                    // past the vertex and is cut by the material side of the other fillet
+                    let others: Vec<usize> = (0..info.len()).filter(|&j| info[j].0.idx() != e.idx() && st.e[info[j].0.i()].v.contains(&v)).collect();
+                    if others.len() == 1 && degree(st, v) == 3 && info[others[0]].2.convex && !info[others[0]].2.revolved {
+                        let oe = st.e[info[others[0]].0.i()];
+                        let Curve::Line { d: od, .. } = st.g.curves[oe.c as usize] else { return fail(Code::Unsupported, v, 1.0) };
+                        let c = abs(dot(d, od));
+                        let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
+                        let el = reach * (1.0 + c) / sqrt(1.0 - c * c) + rad;
+                        if !el.is_finite() {
+                            return fail(Code::Unsupported, v, 1.0);
+                        }
+                        *m = el;
+                        ext_ends.push((v, others[0], el));
                         continue;
                     }
                     // the faces standing at the end (not the edge's own)
@@ -880,7 +901,6 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             // edges): at an inside corner (material on past the end) the two fills overlap,
             // their union is the corner; at an outside corner (a boss's) each fill goes on
             // past the end and the corner is the common part of the two extensions (mitre)
-            let mut ext_ends: Vec<(u32, usize, f64)> = Vec::new();
             if !sec.convex {
                 for (k0, (v, sm)) in [(ed.v[0], sm0), (ed.v[1], sm1)].into_iter().enumerate() {
                     let cnt = vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1);

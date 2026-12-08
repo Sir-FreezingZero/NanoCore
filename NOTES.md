@@ -490,6 +490,15 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   at that vertex's own parameters (so vertex tolerances no longer grow to cover the
   distance). Fixes CSG seed 3 part 20 (torus; now OCCT's volume); f5_26 loses two split
   faces; nothing else changed.
+- Convex blends on a pocket's rim (two treated convex straight edges at a reflex vertex):
+  the removal lies under both extended blends, as the material does at a concave outside
+  corner. Each tool goes on past the corner (reach (1 + |cos phi|) / sin phi) and is cut
+  by the material side of the other edge's blend (the same construction). Before, the
+  tools stopped on planes normal to their edges, leaving a spike of material at each
+  corner (2 (5/6 - pi/4) r^3 per square corner short). Square, oblique, triangular and
+  drafted pocket rims (tools/corners_defs.json k10-k13) match OCCT, except the drafted
+  rim chamfer, where ours equals the closed form (the frustum of the chamfer planes'
+  hole sides) to 1e-11 and OCCT is off by 6e-7. Fixes f24_99 (now OCCT's volume).
 - A blend that reaches other geometry is refused (Unsupported, info 7): the tool's
   section with the solid must lie on the faces at the edge's two ends (its own faces and
   the faces its extensions pass through); a section curve on any other face means the
