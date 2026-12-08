@@ -499,6 +499,14 @@ error (f12_42); API fuzz 10 seeds x 20,000 calls clean; 0 invalid results anywhe
   drafted pocket rims (tools/corners_defs.json k10-k13) match OCCT, except the drafted
   rim chamfer, where ours equals the closed form (the frustum of the chamfer planes'
   hole sides) to 1e-11 and OCCT is off by 6e-7. Fixes f24_99 (now OCCT's volume).
+- Concave fills ending on a face not square to their edge (a plane normal to a straight
+  edge; a plane through the axis of a circular one) go on past the end and keep the side
+  of that face's surface the edge is on: a half-space for a plane, the bounded primitive
+  for a cylinder, cone, sphere or torus (blend::side_of); other surfaces Unsupported.
+  Before: curved end faces were Unsupported for straight fills, and circular fills always
+  stopped on a radial plane (an exposed end cap; f22_102 now equals OCCT). Changed hollow
+  results f22_10, f22_72, f22_98, f11_92, f12_36 checked by tools/mc_hollow.mjs: no
+  disagreeing samples.
 - A blend that reaches other geometry is refused (Unsupported, info 7): the tool's
   section with the solid must lie on the faces at the edge's two ends (its own faces and
   the faces its extensions pass through); a section curve on any other face means the

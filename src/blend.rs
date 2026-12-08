@@ -860,9 +860,11 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                 }
             }
             // a concave end where no other treated edge meets it: the fill ends on the face
-            // standing there. Square to the edge: the tool as it is; one oblique plane: the
-            // tool goes on through it (as far as its section reaches across the plane's
-            // slant) and is trimmed by it; anything else is not supported
+            // standing there. Square to the edge (a plane normal to it): the tool as it is;
+            // one face otherwise: the tool goes on through it (as far as its section reaches
+            // across the face's slant, and as much again) and keeps the side of the face's
+            // surface the edge is on; anything else is not supported
+            let mut side_trims: Vec<(S, V3, V3)> = Vec::new();
             if !sec.convex {
                 let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
                 let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
@@ -873,28 +875,33 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                         continue;
                     }
                     let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
-                    let mut pls: Vec<V3> = Vec::new();
+                    let mut ws: Vec<S> = Vec::new();
                     for f in &walls {
-                        let Surf::Plane { f: pf } = st.g.surfs[st.f[f.i()].s as usize] else { return fail(Code::Unsupported, v, 4.0) };
-                        if !pls.iter().any(|n| len(cross(*n, pf.z)) == 0.0) {
-                            pls.push(pf.z);
+                        if !ws.iter().any(|w| st.f[w.i()].s == st.f[f.i()].s) {
+                            ws.push(*f);
                         }
                     }
-                    if pls.iter().all(|n| len(cross(*n, d)) <= 1e-9) {
+                    let square = |st: &Store, f: S| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9);
+                    if ws.iter().all(|f| square(st, *f)) {
                         continue;
                     }
-                    if pls.len() != 1 {
+                    if ws.len() != 1 {
                         return fail(Code::Unsupported, v, 4.0);
                     }
-                    let out = if k == 0 { scale(d, -1.0) } else { d };
-                    let c = abs(dot(pls[0], d));
-                    let ext_ = reach * sqrt(1.0 - c * c) / c + rad;
+                    // the face's normal at the vertex: how far the section reaches across it
+                    let pv = st.v[v as usize].p;
+                    let ws_ = st.f[ws[0].i()].s;
+                    let (u, w, _) = eval::invert(&st.g, ws_, pv, None, [-1e9, 1e9, -1e9, 1e9]);
+                    let sd = eval::surf(&st.g, ws_, u, w);
+                    let Some(n) = unit(cross(sd.su, sd.sv), 1e-300) else { return fail(Code::Unsupported, v, 4.0) };
+                    let c = abs(dot(n, d));
+                    let ext_ = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
                     if !ext_.is_finite() {
                         return fail(Code::Unsupported, v, 4.0);
                     }
                     *m = ext_;
-                    let n = if dot(pls[0], out) > 0.0 { scale(pls[0], -1.0) } else { pls[0] };
-                    trims.push((st.v[v as usize].p, n));
+                    let inward = if k == 0 { ed.t[0] + 0.25 * len_ } else { ed.t[1] - 0.25 * len_ };
+                    side_trims.push((ws[0], eval::curve(&st.g, ed.c, inward).p, pv));
                 }
             }
             // concave ends where two treated concave straight edges meet (a vertex of three
@@ -997,20 +1004,75 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                 let hb = build::make_box(st, Frame { o, x: fr.x, z: fr.z }, l, l, l)?;
                 t = crate::boolean::boolean(st, crate::boolean::Op::Common, &[t, hb], 0.0)?;
             }
+            for (wf, keep, at) in side_trims {
+                let size = len_ + m0 + m1 + 4.0 * rad;
+                let Some((sd, inside)) = side_of(st, wf, keep, at, size)? else { return fail(Code::Unsupported, ed.v[0], 4.0) };
+                t = crate::boolean::boolean(st, if inside { crate::boolean::Op::Common } else { crate::boolean::Op::Cut }, &[t, sd], 0.0)?;
+            }
             t
         } else {
             let Curve::Conic { f, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
             let closed = ed.v[0] == ed.v[1] && ed.t[1] - ed.t[0] >= TAU - 1e-9;
             let (a3, b3, o3) = (sec.a, sec.b, sec.origin);
             let rho = sec.e[0].max(1e-9);
+            // concave free ends: square when the face there is a plane through the axis;
+            // else the fill goes on past the end and keeps the side of that face's surface
+            // the edge is on (as for straight fills)
+            let mut side_trims: Vec<(S, V3, V3)> = Vec::new();
+            let mut cm = [0.0f64; 2];
+            if !sec.convex && !closed {
+                let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
+                let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
+                for k in 0..2 {
+                    let v = ed.v[k];
+                    let cnt = vcount.iter().find(|x| x.0 == v).map_or(0, |x| x.1);
+                    if (if k == 0 { sm0 } else { sm1 }) || cnt > 1 {
+                        continue;
+                    }
+                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|g| !own.contains(&g.idx()) && st.explore(*g, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
+                    let mut ws: Vec<S> = Vec::new();
+                    for g in &walls {
+                        if !ws.iter().any(|w| st.f[w.i()].s == st.f[g.i()].s) {
+                            ws.push(*g);
+                        }
+                    }
+                    let radial = |st: &Store, g: S| matches!(st.g.surfs[st.f[g.i()].s as usize], Surf::Plane { f: pf } if abs(dot(pf.z, f.z)) <= 1e-9 && abs(dot(pf.z, sub(f.o, pf.o))) <= st.tol.lin);
+                    if ws.iter().all(|g| radial(st, *g)) {
+                        continue;
+                    }
+                    if ws.len() != 1 {
+                        return fail(Code::Unsupported, v, 4.0);
+                    }
+                    let pv = st.v[v as usize].p;
+                    let wsur = st.f[ws[0].i()].s;
+                    let (u, w, _) = eval::invert(&st.g, wsur, pv, None, [-1e9, 1e9, -1e9, 1e9]);
+                    let sd = eval::surf(&st.g, wsur, u, w);
+                    let tk = if k == 0 { ed.t[0] } else { ed.t[1] };
+                    let (Some(n), Some(dk)) = (unit(cross(sd.su, sd.sv), 1e-300), unit(eval::curve(&st.g, ed.c, tk).d1, 1e-300)) else { return fail(Code::Unsupported, v, 4.0) };
+                    let c = abs(dot(n, dk));
+                    let ext_ = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
+                    if !ext_.is_finite() {
+                        return fail(Code::Unsupported, v, 4.0);
+                    }
+                    cm[k] = min(ext_ / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0])));
+                    let inward = if k == 0 { ed.t[0] + 0.25 * (ed.t[1] - ed.t[0]) } else { ed.t[1] - 0.25 * (ed.t[1] - ed.t[0]) };
+                    side_trims.push((ws[0], eval::curve(&st.g, ed.c, inward).p, pv));
+                }
+            }
             let (m_ang, span) = if closed { (0.0, TAU) } else {
                 let m = if sec.convex { min(2.0 * rad / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0]))) } else { 0.0 };
-                let (ms, me) = (if sm0 { 0.0 } else { m }, if sm1 { 0.0 } else { m });
+                let (ms, me) = (if sm0 { 0.0 } else { m.max(cm[0]) }, if sm1 { 0.0 } else { m.max(cm[1]) });
                 (ms, ed.t[1] - ed.t[0] + ms + me)
             };
             let tr = crate::xform::Tr::rotate(o3, f.z, -m_ang);
             let face = profile_face(st, &prof, &lines, &|p: V2| tr.pt(add(add(o3, scale(a3, p[0])), scale(b3, p[1]))))?;
-            build::revolve(st, face, o3, f.z, span)?
+            let mut t = build::revolve(st, face, o3, f.z, span)?;
+            for (wf, keep, at) in side_trims {
+                let size = 2.0 * (rho + rad) + reach_all(&prof, sec);
+                let Some((sd, inside)) = side_of(st, wf, keep, at, size)? else { return fail(Code::Unsupported, ed.v[0], 4.0) };
+                t = crate::boolean::boolean(st, if inside { crate::boolean::Op::Common } else { crate::boolean::Op::Cut }, &[t, sd], 0.0)?;
+            }
+            t
         };
         // the blend may meet only the faces at the edge's two ends (its own two, and the
         // faces its tool passes through there): where the tool's section with the solid
@@ -1249,6 +1311,50 @@ fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
 /// three face planes and the planes r away from them (into the void), less the ball of
 /// radius r touching the three faces. With the fills (each ending at the vertex) it is the
 /// rolling ball's corner: inside the cell the fills lie in it.
+/// The farthest a blend section's points lie from its edge point.
+fn reach_all(prof: &[(V2, Option<V2>)], sec: &Sec) -> f64 {
+    prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))))
+}
+
+/// The side of a face's surface that holds `keep`, as a solid around `at` (reaching
+/// `size` from it): a half-space box for a plane, the primitive the surface bounds for a
+/// cylinder, cone, sphere or torus, with whether `keep` is inside it (else the tool keeps
+/// the outside). None for other surfaces.
+fn side_of(st: &mut Store, face: S, keep: V3, at: V3, size: f64) -> R<Option<(S, bool)>> {
+    let srf = st.g.surfs[st.f[face.i()].s as usize];
+    let along = |f: &Frame| dot(sub(at, f.o), f.z);
+    let solid = match srf {
+        Surf::Plane { f } => {
+            let n = if dot(f.z, sub(keep, f.o)) >= 0.0 { f.z } else { scale(f.z, -1.0) };
+            let pv = sub(at, scale(f.z, dot(sub(at, f.o), f.z)));
+            let Some(fr) = Frame::new(pv, n, None) else { return Ok(None) };
+            let l = 4.0 * size;
+            let y = cross(fr.z, fr.x);
+            let o = add(add(pv, scale(fr.x, -0.5 * l)), scale(y, -0.5 * l));
+            return Ok(Some((build::make_box(st, Frame { o, x: fr.x, z: fr.z }, l, l, l)?, true)));
+        }
+        Surf::Cyl { f, r } => {
+            let h0 = along(&f) - 2.0 * size;
+            build::cylinder(st, Frame { o: madd(f.o, f.z, h0), x: f.x, z: f.z }, r, 4.0 * size)?
+        }
+        Surf::Sphere { f, r } => build::sphere(st, f, r)?,
+        Surf::Torus { f, big, r } => build::torus(st, f, big, r)?,
+        Surf::Cone { f, r, a } => {
+            // axial height h has radius r + h tan(a); the frustum must stay clear of the apex
+            let (sa, ca) = sincos(a);
+            let (h0, h1) = (along(&f) - 2.0 * size, along(&f) + 2.0 * size);
+            let rad = |h: f64| r + h * sa / ca;
+            if !(rad(h0) > 0.0 && rad(h1) > 0.0) {
+                return Ok(None);
+            }
+            build::cone(st, Frame { o: madd(f.o, f.z, h0), x: f.x, z: f.z }, rad(h0), rad(h1), h1 - h0)?
+        }
+        _ => return Ok(None),
+    };
+    let inside = crate::boolean::classify(st, solid, keep, st.tol.lin)? == 1;
+    Ok(Some((solid, inside)))
+}
+
 /// Planes of the three faces at a pocket corner (normals into the pocket) and the centre
 /// of the ball touching all three.
 fn concave_planes(st: &Store, v: u32, es: &[&(S, [EUse; 2], Sec)], r: f64) -> R<(Vec<(V3, f64)>, V3)> {
