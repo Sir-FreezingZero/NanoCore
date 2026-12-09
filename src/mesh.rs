@@ -109,9 +109,23 @@ struct Tri {
     vt: Vec<u32>,
 }
 
+/// Twice the signed area of (a, b, c), evaluated on the points in one canonical
+/// (lexicographic) order and signed by the permutation, so the rounded value is exactly
+/// antisymmetric: the two triangles sharing an edge never both see a point on it as
+/// outside (which left point location without a triangle).
 #[inline]
 fn orient(a: V2, b: V2, c: V2) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    let lt = |p: V2, q: V2| p[0] < q[0] || (p[0] == q[0] && p[1] < q[1]);
+    let (mut p, mut neg) = ([a, b, c], false);
+    for (i, j) in [(0, 1), (1, 2), (0, 1)] {
+        if lt(p[j], p[i]) {
+            p.swap(i, j);
+            neg = !neg;
+        }
+    }
+    let [a, b, c] = p;
+    let r = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if neg { -r } else { r }
 }
 
 fn incircle(a: V2, b: V2, c: V2, d: V2) -> f64 {
@@ -168,6 +182,28 @@ impl Tri {
         for q in self.v[t as usize] {
             self.vt[q as usize] = t;
         }
+    }
+    /// The triangle holding edge (a, b) with the index of its vertex opposite the edge.
+    fn find_edge(&self, a: u32, b: u32) -> Option<(u32, usize)> {
+        let opp = |t: u32| -> Option<(u32, usize)> {
+            let v = self.v[t as usize];
+            if v.contains(&a) && v.contains(&b) { (0..3).find(|&k| v[k] != a && v[k] != b).map(|k| (t, k)) } else { None }
+        };
+        let start = self.vt[a as usize];
+        let mut t = start;
+        for _ in 0..4096 {
+            if let Some(r) = opp(t) {
+                return Some(r);
+            }
+            let v = self.v[t as usize];
+            let k = (0..3).find(|&k| v[k] == a)?;
+            let nb = self.n[t as usize][(k + 2) % 3];
+            if nb == NONE || nb == start {
+                break;
+            }
+            t = nb;
+        }
+        (0..self.v.len() as u32).find_map(opp)
     }
     /// Is (a, b) an edge? Walk the fan of triangles around a.
     fn has_edge(&self, a: u32, b: u32) -> bool {
@@ -331,7 +367,12 @@ pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
             }
             let j = t.opp(u, v[(k + 1) % 3], v[(k + 2) % 3]);
             let d = t.v[u as usize][j];
-            if incircle(pts[v[0] as usize], pts[v[1] as usize], pts[v[2] as usize], pts[d as usize]) > 0.0 {
+            // a flip must keep every triangle counter-clockwise: the quad (i, c, d', d)
+            // has to be strictly convex. Exactly, a Delaunay-illegal edge always is; next
+            // to the far super-triangle corners the incircle sign can be wrong, and
+            // flipping a non-convex quad would turn a triangle inside out
+            let (pi, pc, pd2, pe) = (pts[v[k] as usize], pts[v[(k + 1) % 3] as usize], pts[d as usize], pts[v[(k + 2) % 3] as usize]);
+            if incircle(pts[v[0] as usize], pts[v[1] as usize], pts[v[2] as usize], pts[d as usize]) > 0.0 && orient(pi, pc, pd2) > 0.0 && orient(pi, pd2, pe) > 0.0 {
                 let u2 = t.flip(x, k);
                 stack.push((x, 0));
                 stack.push((u2, 0));
@@ -354,56 +395,53 @@ pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
         let (o3, o4) = (orient(pc, pd, pa), orient(pc, pd, pb));
         o1 * o2 < 0.0 && o3 * o4 < 0.0
     };
+    // Sloan's recovery: the edges crossing (a, b), queued; one whose quad is convex is
+    // flipped, and its new diagonal, if it still crosses, goes to the back of the queue
+    // (as does an edge not yet flippable), which terminates. A whole pass without a flip
+    // means a point lies on the constraint: it stays missing (parity fallback below).
+    let mut q: alloc::collections::VecDeque<(u32, u32)> = alloc::collections::VecDeque::new();
     for &cb in &cons {
         let (a, b) = ((cb >> 32) as u32, cb as u32);
         if has(&t, a, b) {
             continue;
         }
         let (pa, pb) = (pts[a as usize], pts[b as usize]);
-        let mut guard = 0usize;
-        loop {
-            guard += 1;
-            if guard > 100_000 {
-                return fail(Code::NotConverged, a, b as f64);
-            }
-            // find one edge crossing (a, b) that can be flipped
-            let mut done = true;
-            let mut flipped = false;
-            for x in 0..t.v.len() as u32 {
-                for k in 0..3 {
-                    let v = t.v[x as usize];
-                    let (c, d) = (v[(k + 1) % 3], v[(k + 2) % 3]);
-                    if c == a || c == b || d == a || d == b {
-                        continue;
-                    }
-                    if !cross_seg(pa, pb, pts[c as usize], pts[d as usize]) {
-                        continue;
-                    }
-                    done = false;
-                    let u = t.n[x as usize][k];
-                    if u == NONE {
-                        continue;
-                    }
-                    let j = t.opp(u, c, d);
-                    let e = t.v[u as usize][j];
-                    let f = v[k];
-                    // convex quad (f, c, e, d)?
-                    let (pf, pc, pe, pd) = (pts[f as usize], pts[c as usize], pts[e as usize], pts[d as usize]);
-                    if orient(pf, pc, pe) > 0.0 && orient(pf, pe, pd) > 0.0 {
-                        t.flip(x, k);
-                        flipped = true;
-                        break;
-                    }
+        let crosses = |c: u32, d: u32| c != a && c != b && d != a && d != b && cross_seg(pa, pb, pts[c as usize], pts[d as usize]);
+        q.clear();
+        for v in &t.v {
+            for k in 0..3 {
+                let (c, d) = (v[(k + 1) % 3], v[(k + 2) % 3]);
+                if c < d && crosses(c, d) {
+                    q.push_back((c, d));
                 }
-                if flipped {
+            }
+        }
+        let mut idle = 0usize;
+        while let Some((c, d)) = q.pop_front() {
+            let Some((x, k)) = t.find_edge(c, d) else { continue };
+            // c, d in x's own (counter-clockwise) order
+            let v = t.v[x as usize];
+            let (c, d) = (v[(k + 1) % 3], v[(k + 2) % 3]);
+            let u = t.n[x as usize][k];
+            if u == NONE {
+                continue;
+            }
+            let f = t.v[x as usize][k];
+            let e = t.v[u as usize][t.opp(u, c, d)];
+            let (pf, pc, pe, pd) = (pts[f as usize], pts[c as usize], pts[e as usize], pts[d as usize]);
+            // x = (f, c, d) counter-clockwise; the quad (f, c, e, d) convex?
+            if orient(pf, pc, pe) > 0.0 && orient(pf, pe, pd) > 0.0 {
+                t.flip(x, k);
+                idle = 0;
+                if crosses(f, e) {
+                    q.push_back((f, e));
+                }
+            } else {
+                q.push_back((c, d));
+                idle += 1;
+                if idle > q.len() {
                     break;
                 }
-            }
-            if done || has(&t, a, b) {
-                break;
-            }
-            if !flipped {
-                return fail(Code::NotConverged, a, b as f64);
             }
         }
     }

@@ -534,6 +534,91 @@ fn fuse_with_mirror_image_through_a_tilted_cone() {
     }
 }
 
+/// A face whose seam lies on a section line: a cylinder whose seam (frame x) lies on
+/// the mirror plane, fused with its mirror image, so the coincident cut runs along the
+/// seam. Pieces on the seam get both lifts, and each piece's pcurve is lifted next to
+/// its own midpoint on the original edge (blend seed 22, parts 146 and 148; before:
+/// Topology). The whole is twice the half.
+#[test]
+fn mirror_fuse_along_a_cylinder_seam() {
+    let mut st = Store::new();
+    let mut a = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 12.5, 17.5, 30.).unwrap();
+    let c = cylinder(&mut st, fr([5., 25., 0.], [0., -1., 0.]), 7.5, 40.).unwrap();
+    a = boolean(&mut st, Op::Fuse, &[a, c], 0.0).unwrap();
+    let m = nano_kernel::xform::shape(&mut st, a, &nano_kernel::xform::Tr::mirror([0.; 3], [0., 0., 1.])).unwrap();
+    let r = boolean(&mut st, Op::Fuse, &[a, m], 0.0).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    // box doubled to z in [-30, 30], plus the cylinder, less their overlap: over y in
+    // [0, 17.5] the disc (r 7.5 about x = 5) clipped to x >= 0
+    let (rr, d) = (7.5f64, 5.0f64);
+    let seg = rr * rr * (d / rr).acos() - d * (rr * rr - d * d).sqrt();
+    let disc = core::f64::consts::PI * rr * rr;
+    let want = 12.5 * 17.5 * 60. + disc * 40. - 17.5 * (disc - seg);
+    println!("volume {:.9} closed form {:.9}", v, want);
+    assert!((v - want).abs() < 1e-7 * want);
+    // and it meshes: the cylinder's uv boundary, split along the seam, is recovered as
+    // constraints (Sloan's queue; picking any flippable crossing edge could flip one
+    // diagonal back and forth)
+    let m = nano_kernel::mesh::tessellate(&st, r, 0.005, 0.1).unwrap();
+    assert_eq!(m.manifold_errors(), (0, 0));
+    assert!((m.volume() - want).abs() < 1e-3 * want);
+}
+
+/// Plane triangulation predicates. Orientation is evaluated on the points in one
+/// canonical order, so two triangles sharing an edge never both see a point on it as
+/// outside (blend seed 22 part 46: a planar face failed point location, Internal);
+/// Lawson flips only strictly convex quads, so a wrong incircle sign next to the
+/// far super-triangle corners cannot turn a triangle inside out (part 146: an inverted
+/// sliver left a boundary constraint unrecoverable, open mesh edges).
+#[test]
+fn meshes_of_mirrored_and_hollowed_parts_close() {
+    fn mirror_fuse(st: &mut Store, a: S, n: V3) -> S {
+        let m = nano_kernel::xform::shape(st, a, &nano_kernel::xform::Tr::mirror([0.; 3], n)).unwrap();
+        boolean(st, Op::Fuse, &[a, m], 0.0).unwrap()
+    }
+    let check = |st: &Store, r: S, contact: usize| {
+        assert!(nano_kernel::valid::check(st, r).ok());
+        let v = mass::props(st, r).unwrap().volume;
+        let m = nano_kernel::mesh::tessellate(st, r, 0.01, 0.3).unwrap();
+        println!("volume {:.6} mesh {:.6} manifold {:?}", v, m.volume(), m.manifold_errors());
+        assert_eq!(m.manifold_errors(), (0, contact));
+        assert!((m.volume() - v).abs() < 2e-3 * v);
+    };
+    // part 146
+    let mut st = Store::new();
+    let mut a = mk(&mut st, T::Bx(20., 12.5, 20., [0.; 3]));
+    let c = mk(&mut st, T::Cy(5., 7.5, [15., 0., 20.], [0., 1., 0.]));
+    a = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    let c = mk(&mut st, T::Bx(15., 10., 25., [2.5, 0., -2.5]));
+    a = boolean(&mut st, Op::Common, &[a, c], 0.0).unwrap();
+    let c = mk(&mut st, T::Cy(2.5, 25., [10., 12.5, 5.], [1., 0., 0.]));
+    a = boolean(&mut st, Op::Fuse, &[a, c], 0.0).unwrap();
+    a = mirror_fuse(&mut st, a, [1., 0., 0.]);
+    let c = mk(&mut st, T::To(7.5, 2.5, [7.5, 5., 5.], [0., -1., 0.]));
+    a = boolean(&mut st, Op::Fuse, &[a, c], 0.0).unwrap();
+    a = mirror_fuse(&mut st, a, [0., 0., 1.]);
+    let c = mk(&mut st, T::Cy(5., 7.5, [20., 12.5, 0.], [-1., 0., 0.]));
+    a = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    a = mirror_fuse(&mut st, a, [1., 0., 0.]);
+    check(&st, a, 0);
+    // part 46
+    let mut st = Store::new();
+    let mut a = mk(&mut st, T::Bx(27.5, 12.5, 27.5, [0.; 3]));
+    let c = mk(&mut st, T::Bx(22.5, 10., 32.5, [2.5, 0., -2.5]));
+    a = boolean(&mut st, Op::Common, &[a, c], 0.0).unwrap();
+    let bottom = in_boxes(&st, a, Kind::Face, &[[-1., -1., -0.01, 28.5, 13.5, 0.01]]);
+    a = nano_kernel::offset::hollow(&mut st, a, &bottom, 0.5, nano_kernel::offset::Join::Arc).unwrap();
+    let c = prism(&mut st, &[[20., 5., 7.5], [15., 5., 12.5], [10., 5., 7.5], [15., 5., 2.5]], [0., 17.5, 0.]);
+    a = boolean(&mut st, Op::Fuse, &[a, c], 0.0).unwrap();
+    let c = mk(&mut st, T::Cy(7.5, 25., [37.5, 2.5, 5.], [-1., 0., 0.]));
+    a = boolean(&mut st, Op::Fuse, &[a, c], 0.0).unwrap();
+    let c = mk(&mut st, T::Bx(12.5, 15., 10., [20., 5., 7.5]));
+    a = boolean(&mut st, Op::Fuse, &[a, c], 0.0).unwrap();
+    // the prism's ridge (x 20, z 7.5) lies on the last box's edge: four faces there
+    check(&st, a, 1);
+}
+
 /// Curves leaving a loop node are ordered where they part by more than their
 /// tolerances (exits from a disc around the node grown until they do), not by angle
 /// windows: a sphere fused over a box corner already cut by a torus and a cylinder, then
@@ -764,4 +849,63 @@ fn closed_shared_edges_keep_their_direction() {
     let want = 2.0 * va - PI * 2.5 * 2.5 * 27.5;
     println!("volume {:.9} want {:.9}", v, want);
     assert!((v - want).abs() < 1e-7 * want);
+}
+
+/// Debug: load NK (default /tmp/kr/t.nk), print each face that fails to mesh with its
+/// surface and its boundary uses in uv.
+#[test]
+#[ignore]
+fn debug_mesh_faces() {
+    let path = std::env::var("NK").unwrap_or("/tmp/kr/t.nk".into());
+    let bytes = std::fs::read(path).unwrap();
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &bytes).unwrap();
+    for f in st.explore(s, nano_kernel::topo::Kind::Face) {
+        if let Err(e) = nano_kernel::mesh::tessellate(&st, f, 0.005, 0.1) {
+            println!("face {} {:?} surf {:?}", f.idx(), e, st.g.surfs[st.f[f.i()].s as usize]);
+            for u in mass::uses(&st, f).unwrap() {
+                let ed = st.e[u.e.i()];
+                let n = 6;
+                let pts: Vec<[f64; 2]> = (0..=n).map(|i| {
+                    let t = u.t0 + (u.t1 - u.t0) * i as f64 / n as f64;
+                    let q = nano_kernel::eval::curve2(&st.g, u.c2, t)[0];
+                    [(q[0] * 1e4).round() / 1e4, (q[1] * 1e4).round() / 1e4]
+                }).collect();
+                println!("  w{} e{}{} v {:?} {:?}", u.wire, u.e.idx(), if u.e.rev() { "-" } else { "+" }, ed.v, pts);
+            }
+        }
+    }
+}
+
+/// Debug: open mesh edges of a part (NK), with their faces and 3D ends.
+#[test]
+#[ignore]
+fn debug_open_mesh_edges() {
+    let bytes = std::fs::read(std::env::var("NK").unwrap_or("/tmp/kr/t.nk".into())).unwrap();
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &bytes).unwrap();
+    let m = nano_kernel::mesh::tessellate(&st, s, std::env::var("DEFL").map(|x| x.parse().unwrap()).unwrap_or(0.005), std::env::var("ANG").map(|x| x.parse().unwrap()).unwrap_or(0.1)).unwrap();
+    let mut es: std::collections::HashMap<(u32, u32), Vec<(usize, bool)>> = Default::default();
+    let face_of = |t: usize| m.faces.iter().position(|f| t >= f[1] as usize && t < (f[1] + f[2]) as usize).unwrap();
+    for (ti, t) in m.tri.chunks(3).enumerate() {
+        for k in 0..3 {
+            let (a, b) = (m.gid[t[k] as usize], m.gid[t[(k + 1) % 3] as usize]);
+            es.entry((a.min(b), a.max(b))).or_default().push((face_of(ti), a < b));
+        }
+    }
+    let p = |g: u32| { let i = m.gid.iter().position(|&x| x == g).unwrap(); [m.pos[3 * i], m.pos[3 * i + 1], m.pos[3 * i + 2]] };
+    if let Ok(fi) = std::env::var("FACE") {
+        let f = nano_kernel::topo::S(m.faces[fi.parse::<usize>().unwrap()][0]);
+        println!("face {} surf {:?}", f.idx(), st.g.surfs[st.f[f.i()].s as usize]);
+        for u in mass::uses(&st, f).unwrap() {
+            let ed = st.e[u.e.i()];
+            let pts: Vec<[f64; 2]> = (0..=4).map(|i| { let t = u.t0 + (u.t1 - u.t0) * i as f64 / 4.0; let q = nano_kernel::eval::curve2(&st.g, u.c2, t)[0]; [(q[0] * 1e4).round() / 1e4, (q[1] * 1e4).round() / 1e4] }).collect();
+            println!("  w{} e{}{} c {} v {:?} {:?}", u.wire, u.e.idx(), if u.e.rev() { "-" } else { "+" }, ed.c, ed.v, pts);
+        }
+    }
+    for (k, v) in &es {
+        if v.len() != 2 || v[0].1 == v[1].1 {
+            println!("{:?} {:?} {:?} -> {:?}", k, v, p(k.0), p(k.1));
+        }
+    }
 }

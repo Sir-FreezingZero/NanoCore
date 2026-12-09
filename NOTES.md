@@ -678,3 +678,33 @@ The reverse-order retry of a blend's cut is gone. Its causes:
   quadratic there): now at the root of psi(t) = (unit a' - unit b').n (tangents parallel;
   a simple root where the curvatures differ), and where that root lies beyond a curve's
   end, at that end (replaces the snap to an end within 2% of the curve's length).
+
+### Seams along section lines; plane triangulation (blend seed 22 parts 146, 148; 12/42)
+
+- A periodic face whose seam coincides with a section line (a cylinder whose seam lies on
+  a mirror plane, fused with its image): pieces lying on the seam iso-line (tested at the
+  piece's middle, where |S_u| is not 0 at a pole) get both lifts; each piece's pcurve is
+  lifted next to its own midpoint projected onto the original edge (not its start, which
+  fails at poles), and a lift is chosen by lying within half a period of that anchor
+  (boolean::on_seam_iso, pc_lift). f22_146, f22_148, f12_42: Topology -> valid; 148 and
+  12_42 match OCCT, 146 (OCCT invalid) agrees with a Monte Carlo referee with mirror
+  support (13485 +- 50 over 260k points vs 13566.3).
+- Mesh constraint recovery could cycle: picking any flippable edge crossing a constraint
+  could flip the same quad's diagonal back and forth until the 100k guard (NotConverged).
+  Now Sloan's queue: crossing edges collected once; a non-convex one, or a new diagonal
+  that still crosses, goes to the back; a full pass without a flip (a point on the
+  constraint) leaves it to the parity fallback. Also no full rescan per flip.
+- Lawson legalisation flipped on the incircle sign alone; next to the far super-triangle
+  corners that sign can be wrong and a non-convex quad was flipped (an inverted sliver,
+  then an unrecoverable constraint and open mesh edges). Flips now require a strictly
+  convex quad (always true in exact arithmetic for an illegal edge).
+- orient() is evaluated on the points in a canonical order and signed by the permutation,
+  so it is exactly antisymmetric: a point on an edge is never outside both triangles
+  (planar face of f22_46: point location failed, Internal).
+- Mesh sweep (every saved fuzz part tessellated at 0.01/0.3, edges welded by global id,
+  mesh vs B-rep volume): seed 22 went from 15 NotConverged + 1 Internal to none. Left:
+  f22_106, a sliver solid where a section curve has high-order tangency with a straight
+  edge and a sample lies 2.4e-9 across it (within tolerance): that constraint is left to
+  the parity fallback, a gap below tolerance. Edges used by four faces (edge contact, e.g.
+  a torus tangent to a face along a circle) and zero-length one-sided segments (near-
+  coincident samples merged in one face only) are legitimate, not gaps.

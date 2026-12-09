@@ -1214,18 +1214,27 @@ impl<'a> B<'a> {
 
     /// pcurve of edge pe on surface s for one use (reversed or not) whose point at
     /// parameter t must be at uv `at`. A second use at another lift (a seam) gets the
-    /// edge's second pcurve: forward uses take c[0], reversed ones c[1].
+    /// edge's second pcurve.
     fn pc_lift(&mut self, pe: S, s: u32, t: f64, at: V2, reversed: bool, fi: usize) -> R<u32> {
         let per = self.faces[fi].per;
-        let close = |g: &crate::geom::Geo, c: u32| d2(eval::curve2(g, c, t)[0], at) < 1e-12 * (1.0 + at[0] * at[0] + at[1] * at[1]);
+        // the lift this use takes: the one starting where the use starts. Lifts differ by
+        // whole periods, so it is the one within half a period of `at` in each periodic
+        // parameter (in the others it is the same curve)
+        let same_lift = |g: &crate::geom::Geo, c: u32| {
+            let q = eval::curve2(g, c, t)[0];
+            (0..2).all(|k| !(per[k] > 0.0) || abs(q[k] - at[k]) < 0.5 * per[k])
+        };
         if let Some(pc) = self.st.pcurve(pe, s) {
             for c in pc {
-                if c != NONE && close(&self.st.g, c) {
+                if c != NONE && same_lift(&self.st.g, c) {
                     return Ok(c);
                 }
             }
             if pc[1] != NONE {
-                return Ok(if reversed { pc[1] } else { pc[0] });
+                // both lifts taken and neither starts here: a third lift
+                let q = eval::curve2(&self.st.g, pc[0], t)[0];
+                let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
+                return crate::pcurve::shifted(&mut self.st.g, pc[0], sh);
             }
             // a second lift: make the pair
             let q = eval::curve2(&self.st.g, pc[0], t)[0];
@@ -1242,7 +1251,56 @@ impl<'a> B<'a> {
             }
             return Ok(c2);
         }
-        self.pc_on(pe, s, &[(t, at)], fi)
+        // the first lift: the one starting where this use starts (a boundary use's start
+        // is known; no inside test, which is ambiguous for a piece along the old face's
+        // own seam boundary)
+        let c = crate::pcurve::compute(self.st, pe, s)?;
+        let q = eval::curve2(&self.st.g, c, t)[0];
+        let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
+        let c = crate::pcurve::shifted(&mut self.st.g, c, sh)?;
+        self.st.add_pcurve(pe, s, [c, NONE])?;
+        Ok(c)
+    }
+
+    /// When piece edge pe (pcurve c2 on face fi's surface) runs along a seam iso-line of
+    /// a periodic parameter k and the face spans that whole period: (k, the iso value at
+    /// the face's lower end of the period, at its upper end).
+    fn on_seam_iso(&self, fi: usize, pe: S, c2: u32) -> Option<(usize, f64, f64)> {
+        let fi_ = &self.faces[fi];
+        let ed = self.st.e[pe.i()];
+        let g = &self.st.g;
+        for k in 0..2 {
+            let p = fi_.per[k];
+            let (lo, hi) = if k == 0 { (fi_.uvb[0], fi_.uvb[1]) } else { (fi_.uvb[2], fi_.uvb[3]) };
+            if !(p > 0.0) || hi - lo < p * (1.0 - 1e-12) {
+                continue;
+            }
+            // within the edge's tolerance in space of the iso-line at every sample
+            let xm = eval::curve2(g, c2, 0.5 * (ed.t[0] + ed.t[1]))[0][k];
+            let on = (0..=8).all(|i| {
+                let q = eval::curve2(g, c2, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0)[0];
+                let sd = eval::surf(g, fi_.s, q[0], q[1]);
+                abs(q[k] - xm) * len(if k == 0 { sd.su } else { sd.sv }) <= self.tol + ed.tol
+            });
+            if !on {
+                return None;
+            }
+            // at the seam (the face's period boundary), within the tolerance in space
+            // (measured at the middle: an end may be a pole, where every u is the point)
+            let qm = eval::curve2(g, c2, 0.5 * (ed.t[0] + ed.t[1]))[0];
+            let l = lo + p * round((qm[k] - lo) / p);
+            let sdm = eval::surf(g, fi_.s, qm[0], qm[1]);
+            if abs(qm[k] - l) * len(if k == 0 { sdm.su } else { sdm.sv }) > self.tol + ed.tol {
+                return None;
+            }
+            // the seam's two lifts bounding the face's period
+            let (a, b) = if (l - lo).abs() <= (l - hi).abs() { (l, l + p) } else { (l - p, l) };
+            if (a - lo).abs() * 1e9 > p || (b - hi).abs() * 1e9 > p {
+                return None;
+            }
+            return Some((k, a, b));
+        }
+        None
     }
 
     fn half(&self, e: S, c2: u32, t: [f64; 2], va: u32, vb: u32) -> Half {
@@ -1285,8 +1343,15 @@ impl<'a> B<'a> {
                 } else {
                     // a merged edge: its own pcurve, lifted so that it starts where the
                     // original's use starts (the original's parameter at that end)
-                    let at = eval::curve2(&self.st.g, u.c2, if r { otb } else { ota })[0];
-                    self.pc_lift(pc.e, s, tt[0], at, !fwd, fi)?
+                    // (matched at the piece's middle: an end may be a pole, where u is
+                    // arbitrary; the old edge's parameter there by projection)
+                    let tm = 0.5 * (tt[0] + tt[1]);
+                    let pm = eval::curve(&self.st.g, ped.c, tm).p;
+                    let oc = self.st.e[u.e.i()].c;
+                    let (lo, hi) = (min(ota, otb), max(ota, otb));
+                    let to = if oc != NONE { eval::project_curve(&self.st.g, oc, lo, hi, pm).0 } else { 0.5 * (ota + otb) };
+                    let at = eval::curve2(&self.st.g, u.c2, to)[0];
+                    self.pc_lift(pc.e, s, tm, at, !fwd, fi)?
                 };
                 bnd.push(pc.e.idx());
                 hs.push(self.half(if fwd { pc.e } else { pc.e.flip() }, c2, tt, va, vb));
@@ -1303,6 +1368,23 @@ impl<'a> B<'a> {
             // anchor at a boundary node of the start vertex, if any
             let anchors: Vec<(f64, V2)> = hs[..nb].iter().filter(|h| h.va == ed.v[0] || h.va == ed.v[1]).map(|h| (if h.va == ed.v[0] { ed.t[0] } else { ed.t[1] }, h.a)).collect();
             let c2 = self.pc_on(pc.e, s, &anchors, fi)?;
+            // a piece along a seam of a face that wraps the whole period is a seam for it:
+            // the face lies on both sides, one half-edge at each lift, each with the face
+            // on its left (going +v at the upper u lift, -v at the lower; for a seam in v,
+            // -u at the upper v lift, +u at the lower)
+            if let Some((k, lo, hi)) = self.on_seam_iso(fi, pc.e, c2) {
+                let (a, b) = (eval::curve2(&self.st.g, c2, ed.t[0])[0], eval::curve2(&self.st.g, c2, ed.t[1])[0]);
+                let x = eval::curve2(&self.st.g, c2, 0.5 * (ed.t[0] + ed.t[1]))[0][k];
+                let shift = |to: f64| if k == 0 { [to - x, 0.0] } else { [0.0, to - x] };
+                // the forward half's run along the seam
+                let up = if k == 0 { b[1] > a[1] } else { b[0] < a[0] };
+                let (cf, cb) = if up { (hi, lo) } else { (lo, hi) };
+                let fc = crate::pcurve::shifted(&mut self.st.g, c2, shift(cf))?;
+                let bc = crate::pcurve::shifted(&mut self.st.g, c2, shift(cb))?;
+                hs.push(self.half(pc.e, fc, ed.t, ed.v[0], ed.v[1]));
+                hs.push(self.half(pc.e.flip(), bc, [ed.t[1], ed.t[0]], ed.v[1], ed.v[0]));
+                continue;
+            }
             hs.push(self.half(pc.e, c2, ed.t, ed.v[0], ed.v[1]));
             hs.push(self.half(pc.e.flip(), c2, [ed.t[1], ed.t[0]], ed.v[1], ed.v[0]));
         }
