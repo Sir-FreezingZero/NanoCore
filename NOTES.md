@@ -759,3 +759,21 @@ surface is periodic:
 f22_102 matches OCCT (fillet 12515.966990515 vs ...715; result 9723.622152361 vs
 ...633, two solids). Elsewhere: unify now also merges faces it had to leave (f11_26,
 f12_27, f12_28: same volumes, fewer faces); every other fuzz part and battery unchanged.
+
+### Tracing: closure by the step, duplicate branches (f2_120)
+
+A torus touching the faces of a box (its tube tangent to the plane y = 0 along a circle),
+intersected with the same box twice: the second time NotClosed. The plane z = 15 / torus
+section came back as the true closed curve (length 31.1) and an open branch of parameter
+length 1764: a trace on the plane (no periodic runaway guard there) whose steps, grown to
+a quarter of the box, passed the seed with neither end near it, and went round 57 times
+to the step limit. Its "crossings" with the real branch cut the section into pieces that
+matched none of the input's edges (the same curve from the first common), so the shell
+had free edges. Closure now tests whether the step passes the seed (its foot on the
+step in (u, v) and in space). The same curve was also traced twice from two seeds (a
+known seed is claimed only within 0.05 grid cells of the polyline, and chords sag more):
+after fitting, a branch lying on a kept one is dropped, and one it covers replaced.
+Now valid and equal to OCCT (6126.312118692 vs ...671, three solids) both times.
+Still failing in this family: f2_140, f3_160, f5_146, f7_90, f24_74 (f3_160: the plane
+y = 0 touches the second torus at its inner equator, a figure-eight section with its
+double point within 0.03 of the first torus; the pieces near that point do not match).

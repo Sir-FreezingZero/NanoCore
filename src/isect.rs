@@ -1261,8 +1261,20 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
                     pts.push(y);
                     break;
                 }
-                // closed loop: back at the seed (modulo periods)
-                if step > 3 && near(y, seeds[si]) < 0.5 && dist(eval::surf(gr, p, y[0], y[1]).p, eval::surf(gr, p, seeds[si][0], seeds[si][1]).p) < 1.5 * h3 {
+                // closed loop: back at the seed (modulo periods). The step, not only its
+                // end, is tested: steps grow up to a quarter of the box, and one can pass
+                // the seed with neither end near it (the trace then went round again and
+                // again, a branch over the curve many times)
+                let back = step > 3 && {
+                    let ps = eval::surf(gr, p, seeds[si][0], seeds[si][1]).p;
+                    let (px, py) = (e.p, eval::surf(gr, p, y[0], y[1]).p);
+                    let d = sub(py, px);
+                    let l2 = dot(d, d);
+                    let tt = if l2 > 0.0 { (dot(sub(ps, px), d) / l2).clamp(0.0, 1.0) } else { 1.0 };
+                    let foot = [x[0] + (y[0] - x[0]) * tt, x[1] + (y[1] - x[1]) * tt];
+                    near(foot, seeds[si]) < 0.5 && dist(madd(px, d, tt), ps) < 1.5 * h3
+                };
+                if back {
                     let s0 = seeds[si];
                     let mut z = s0;
                     for k in 0..2 {
@@ -1359,7 +1371,19 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
             continue;
         }
         let (c, t) = fit_refined(g, p, q, keep, tol)?;
-        out.push(Branch { c, t, closed, tangent: false });
+        // the same curve traced again (from a seed the first trace's chords passed too
+        // far from to claim): a branch lying on one already kept is dropped, and one
+        // that the new branch covers is replaced by it
+        let on = |g: &Geo, a: (u32, [f64; 2]), b: &Branch| (1..8).all(|k| {
+            let x = eval::curve(g, a.0, a.1[0] + (a.1[1] - a.1[0]) * k as f64 / 8.0).p;
+            eval::project_curve(g, b.c, b.t[0], b.t[1], x).1 <= 10.0 * tol
+        });
+        if out.iter().any(|o| on(g, (c, t), o)) {
+            continue;
+        }
+        let nb = Branch { c, t, closed, tangent: false };
+        out.retain(|o| !on(g, (o.c, o.t), &nb));
+        out.push(nb);
     }
     Ok(Ss::Curves(out))
 }

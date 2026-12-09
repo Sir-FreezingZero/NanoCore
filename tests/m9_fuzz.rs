@@ -684,6 +684,33 @@ fn unify_lifts_and_joins_loops_on_a_torus() {
     assert!((v - 9723.622152633).abs() < 1e-6);
 }
 
+/// Tracing a closed surface/surface section on a surface with large steps could pass the
+/// seed with neither end of a step near it and go round again (57 times: a branch over
+/// the same curve, its "crossings" with the real one then cut the section into pieces
+/// that matched no existing edge). Closure now tests the step, not its end; a branch
+/// lying on one already kept is dropped. A torus touching the faces of a box (CSG seed 2,
+/// part 120): intersecting it with the same box twice is the same shape (before: the
+/// second time NotClosed). OCCT 6126.312118671, three solids.
+#[test]
+fn common_with_the_same_box_twice_around_a_torus() {
+    let mut st = Store::new();
+    let mut a = mk(&mut st, T::Bx(22.5, 30., 15., [0.; 3]));
+    let c = mk(&mut st, T::To(7.5, 2.5, [17.5, 2.5, 7.5], [0., -1., 0.]));
+    a = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    let mut vs = Vec::new();
+    for _ in 0..2 {
+        let c = mk(&mut st, T::Bx(17.5, 27.5, 17.5, [2.5, -2.5, -2.5]));
+        a = boolean(&mut st, Op::Common, &[a, c], 0.0).unwrap();
+        assert!(nano_kernel::valid::check(&st, a).ok());
+        assert_eq!(st.explore(a, Kind::Solid).len(), 3);
+        vs.push(mass::props(&st, a).unwrap().volume);
+    }
+    println!("volumes {:?} (OCCT 6126.312118671)", vs);
+    for v in vs {
+        assert!((v - 6126.312118671).abs() < 1e-6);
+    }
+}
+
 /// Curves leaving a loop node are ordered where they part by more than their
 /// tolerances (exits from a disc around the node grown until they do), not by angle
 /// windows: a sphere fused over a box corner already cut by a torus and a cylinder, then
@@ -1003,8 +1030,32 @@ fn debug_boolean_files() {
     let a = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("A").unwrap_or("/tmp/kr/a.nk".into())).unwrap()).unwrap();
     let b = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("B").unwrap_or("/tmp/kr/b.nk".into())).unwrap()).unwrap();
     let op = match std::env::var("OP").unwrap_or("cut".into()).as_str() { "fuse" => Op::Fuse, "common" => Op::Common, _ => Op::Cut };
-    match boolean(&mut st, op, &[a, b], 0.0) {
-        Ok(r) => println!("ok valid {} volume {:.9}", nano_kernel::valid::check(&st, r).ok(), mass::props(&st, r).unwrap().volume),
+    let res = boolean(&mut st, op, &[a, b], 0.0);
+    match res {
+        Ok(r) => {
+            println!("ok valid {} volume {:.9}", nano_kernel::valid::check(&st, r).ok(), mass::props(&st, r).unwrap().volume);
+            println!("report {:?}", nano_kernel::valid::check(&st, r));
+            #[allow(static_mut_refs)]
+            for &(v, src) in unsafe { nano_kernel::boolean::VSRC.iter() } {
+                println!("  vsrc v{} src {} p {:?}", v, src, st.v[v as usize].p);
+            }
+            let mut uses: std::collections::HashMap<u32, Vec<(u32, bool)>> = Default::default();
+            for f in mass::face_uses(&st, r) {
+                for u in mass::uses(&st, f).unwrap() {
+                    uses.entry(u.e.idx()).or_default().push((f.idx(), u.e.rev() ^ f.rev()));
+                }
+            }
+            for (e, us) in &uses {
+                if us.len() != 2 || us[0].1 == us[1].1 {
+                    let ed = st.e[*e as usize];
+                    println!("  edge {} uses {:?} curve {:?} t {:?} {:?} -> {:?}", e, us, st.g.curves.get(ed.c as usize).map(|c| format!("{:?}", c).chars().take(60).collect::<String>()), ed.t, st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p);
+                    for &(fi, _) in us {
+                        let f = S::new(Kind::Face, fi);
+                        println!("     face {} {:?}", fi, st.g.surfs[st.f[f.i()].s as usize]);
+                    }
+                }
+            }
+        }
         Err(e) => {
             println!("error {:?}", e);
             let f = S(e.entity);
@@ -1084,5 +1135,64 @@ fn debug_face_loops() {
         let m = nano_kernel::eval::curve2(&st.g, u.c2, 0.5 * (u.t0 + u.t1))[0];
         println!("  w{} e{}{} {:?} -> {:?} mid {:?}", u.wire, u.e.idx(), if u.e.rev() { "-" } else { "+" }, a, b, m);
     }
+    }
+}
+
+/// Debug: hollow a saved shape (NK), opening the faces inside BOX, thickness T.
+#[test]
+#[ignore]
+fn debug_hollow_file() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    let b: Vec<f64> = std::env::var("BOX").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+    let t: f64 = std::env::var("T").unwrap().parse().unwrap();
+    let fs = in_boxes(&st, s, Kind::Face, &[[b[0] - 1e-6, b[1] - 1e-6, b[2] - 1e-6, b[3] + 1e-6, b[4] + 1e-6, b[5] + 1e-6]]);
+    println!("faces {} valid in {}", fs.len(), nano_kernel::valid::check(&st, s).ok());
+    match nano_kernel::offset::hollow(&mut st, s, &fs, t, nano_kernel::offset::Join::Arc) {
+        Ok(r) => println!("ok valid {} volume {:.9}", nano_kernel::valid::check(&st, r).ok(), mass::props(&st, r).unwrap().volume),
+        Err(e) => {
+            println!("error {:?}", e);
+            #[cfg(feature = "debug")]
+            #[allow(static_mut_refs)]
+            for h in unsafe { nano_kernel::boolean::DEBUG.iter() } {
+                println!("  half e{}{} v{}->v{} uv {:?} -> {:?} t {:?}", h.0 & 0x0fffffff, if h.0 & 0x10000000 != 0 { "-" } else { "+" }, h.1, h.2, h.3, h.4, h.5);
+            }
+        }
+    }
+}
+
+/// Debug: offset a saved shape (NK) by D; then cut it from the shape (as hollow does).
+#[test]
+#[ignore]
+fn debug_offset_file() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    let d: f64 = std::env::var("D").unwrap().parse().unwrap();
+    match nano_kernel::offset::offset(&mut st, s, d, nano_kernel::offset::Join::Arc) {
+        Ok(o) => {
+            println!("offset valid {} volume {:.9} faces {}", nano_kernel::valid::check(&st, o).ok(), mass::props(&st, o).unwrap().volume, st.explore(o, Kind::Face).len());
+            match boolean(&mut st, Op::Cut, &[s, o], 0.0) {
+                Ok(r) => println!("cut valid {} volume {:.9}", nano_kernel::valid::check(&st, r).ok(), mass::props(&st, r).unwrap().volume),
+                Err(e) => println!("cut error {:?}", e),
+            }
+        }
+        Err(e) => println!("offset error {:?}", e),
+    }
+}
+
+/// Debug: an edge (EDGE index) of a saved shape (NK): its curve, ends and the faces using it.
+#[test]
+#[ignore]
+fn debug_edge_info() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    let ei: u32 = std::env::var("EDGE").unwrap().parse().unwrap();
+    println!("edges in shape: {:?}", st.explore(s, Kind::Edge).iter().map(|e| e.idx()).max());
+    let ed = st.e[ei as usize];
+    println!("edge {} curve {:?} t {:?} v {:?} {:?} -> {:?}", ei, st.g.curves.get(ed.c as usize), ed.t, ed.v, st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p);
+    for f in mass::face_uses(&st, s) {
+        if st.explore(f, Kind::Edge).iter().any(|e| e.idx() == ei) {
+            println!("  face {} {:?}", f.idx(), st.g.surfs[st.f[f.i()].s as usize]);
+        }
     }
 }
