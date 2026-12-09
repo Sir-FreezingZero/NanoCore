@@ -589,7 +589,7 @@ fn untangle(st: &Store, root: S, eslot: &crate::build::M, ets: &mut [Vec<f64>]) 
     // the last round only records the samples of the final edges
     const ROUNDS: usize = 12;
     for round in 0..=ROUNDS {
-        let mut req: Vec<(u32, u32)> = Vec::new();
+        let mut req: Vec<u64> = Vec::new();
         // (face, use, sample, new (u, v)) for crossings within tolerance
         let mut nudge: Vec<(u32, u32, u32, V2)> = Vec::new();
         cache.clear();
@@ -640,16 +640,25 @@ fn untangle(st: &Store, root: S, eslot: &crate::build::M, ets: &mut [Vec<f64>]) 
                     [eval::curve(g, x.c, x.t[0]).p, eval::curve(g, x.c, x.t[1]).p]
                 }
             };
-            let lo = |x: &Sg| min(x.q[0][0], x.q[1][0]);
-            let mut ord: Vec<u32> = (0..sg.len() as u32).collect();
-            ord.sort_by(|&i, &j| lo(&sg[i as usize]).partial_cmp(&lo(&sg[j as usize])).unwrap_or(core::cmp::Ordering::Equal));
-            for (oi, &i) in ord.iter().enumerate() {
-                let a = &sg[i as usize];
+            // sweep along u: chords ordered by their low u, quantised monotonically to
+            // 32 bits and packed with the index (the kernel's one sort); the sweep stops
+            // on the quantised value, so no candidate is skipped
+            let w = (bh[0] - bl[0]).max(1e-300);
+            let qu = |x: f64| (((x - bl[0]) / w).clamp(0.0, 1.0) * 4294967295.0) as u64;
+            let lo = |x: &Sg| qu(min(x.q[0][0], x.q[1][0]));
+            let mut ord: Vec<u64> = sg.iter().enumerate().map(|(i, x)| (lo(x) << 32) | i as u64).collect();
+            sort_u64(&mut ord);
+            for (oi, &ki) in ord.iter().enumerate() {
+                let a = &sg[(ki & 0xffff_ffff) as usize];
                 let (ax1, ay0, ay1) = (max(a.q[0][0], a.q[1][0]), min(a.q[0][1], a.q[1][1]), max(a.q[0][1], a.q[1][1]));
-                for &j in &ord[oi + 1..] {
-                    let b = &sg[j as usize];
-                    if lo(b) > ax1 {
+                let qa1 = qu(ax1);
+                for &kj in &ord[oi + 1..] {
+                    if kj >> 32 > qa1 {
                         break;
+                    }
+                    let b = &sg[(kj & 0xffff_ffff) as usize];
+                    if max(b.q[0][0], b.q[1][0]) < min(a.q[0][0], a.q[1][0]) || min(b.q[0][0], b.q[1][0]) > ax1 {
+                        continue;
                     }
                     if a.exact && b.exact {
                         continue;
@@ -717,7 +726,7 @@ fn untangle(st: &Store, root: S, eslot: &crate::build::M, ets: &mut [Vec<f64>]) 
                     let (la, lb) = (len(sub(pa[1], pa[0])), len(sub(pb[1], pb[0])));
                     let pick = if a.slot == NONE { b } else if b.slot == NONE { a } else if la >= lb { a } else { b };
                     if pick.slot != NONE {
-                        req.push((pick.slot, pick.k));
+                        req.push(((pick.slot as u64) << 32) | pick.k as u64);
                     }
                 }
             }
@@ -730,9 +739,11 @@ fn untangle(st: &Store, root: S, eslot: &crate::build::M, ets: &mut [Vec<f64>]) 
             }
             break;
         }
-        req.sort_unstable();
-        req.dedup();
-        for &(slot, k) in req.iter().rev() {
+        // (slot, interval) packed, sorted, unique; inserted from the back so the
+        // intervals still to come keep their indices
+        sort_dedup_u64(&mut req);
+        for &r in req.iter().rev() {
+            let (slot, k) = ((r >> 32) as u32, r as u32);
             let ts = &mut ets[slot as usize];
             if ts.len() >= MAX_FACE_BOUNDARY {
                 continue;
