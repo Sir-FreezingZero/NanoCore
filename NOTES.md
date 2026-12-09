@@ -814,3 +814,14 @@ where that is not enough, on everyday parts:
   whose hole crosses the seam away from any seam edge has a loop that winds round the
   period (its pcurves jump a period there), which no closed polygon describes (the
   sphere face of that inner body said a point inside the box was on it).
+
+### Fillet ends and chains across coplanar faces (everyday e33)
+
+A fuse leaves faces on one plane apart (as OCCT's does), so an L bracket's front is
+several coplanar faces with flat edges between them. Two consequences for blends: (1) at
+the end of a selected convex edge that goes on straight as an unselected edge, the faces
+there continue the edge's own faces: they are not walls, the blend ends square there
+(before: two oblique walls, Unsupported); (2) the tangent chain (as OCCT's) grows into
+an edge continuing a selected one when it borders one of its faces or a face on the same
+surface (before: the chain stopped at the split, 12 more volume than OCCT). e33 now
+9700.327742 vs OCCT 9700.150057 (1.8e-5: OCCT's approximated corner blends).

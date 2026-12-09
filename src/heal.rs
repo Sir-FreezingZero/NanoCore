@@ -488,7 +488,7 @@ fn on_seam(st: &Store, e: u32, s: u32) -> bool {
 
 /// Two analytic curved surfaces that are the same point set (cylinder, sphere, torus or
 /// cone in different frames: an origin moved along the axis, another x direction).
-fn same_domain(x: &crate::geom::Surf, y: &crate::geom::Surf, tol: f64) -> bool {
+pub(crate) fn same_domain(x: &crate::geom::Surf, y: &crate::geom::Surf, tol: f64) -> bool {
     use crate::geom::Surf::*;
     let axis = |p: &Frame, q: &Frame| len(cross(p.z, q.z)) < 1e-12 && len(cross(sub(q.o, p.o), p.z)) <= tol;
     match (x, y) {

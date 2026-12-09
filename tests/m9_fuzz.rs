@@ -1371,3 +1371,24 @@ fn exp_hollow_slabs() {
         Err(e) => println!("common error {:?}", e),
     }
 }
+
+/// An L bracket (two boxes fused: the front face stays in coplanar pieces) with the
+/// inner concave edge and the convex front edges filleted (everyday part e33). The
+/// selected front-left edge goes on straight up the upright as another edge whose faces
+/// are on the same planes as its own: the tangent chain grows into it (as OCCT's does),
+/// and faces continuing an edge's own faces are not walls at its end (before:
+/// Unsupported; then 12 more volume than OCCT, the chain stopping at z 5).
+/// OCCT 9700.150057 (its corner blends approximated: 1.8e-5).
+#[test]
+fn fillet_chain_across_coplanar_faces() {
+    let mut st = Store::new();
+    let a = mk(&mut st, T::Bx(40., 30., 5., [0.; 3]));
+    let b = mk(&mut st, T::Bx(5., 30., 30., [0.; 3]));
+    let s = boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap();
+    let es = in_boxes(&st, s, Kind::Edge, &[[4.9, -0.1, 4.9, 5.1, 30.1, 5.1], [4.9, -0.1, 4.9, 5.1, 0.1, 30.1], [-0.1, -0.1, -0.1, 40.1, 0.1, 5.1]]);
+    let r = nano_kernel::blend::blend(&mut st, s, &es, nano_kernel::blend::Blend::Fillet(1.5), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    println!("volume {:.9} (OCCT 9700.150057)", v);
+    assert!((v - 9700.150057).abs() < 2e-5 * v);
+}

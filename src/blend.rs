@@ -611,6 +611,20 @@ fn staged(st: &mut Store, solid: S, edges: &[S], first: &[S], b: Blend, rad: f64
 /// Not an edge between two faces to round: a seam (between a face and itself), a
 /// degenerate edge (a pole), or an edge between faces tangent along it (coplanar faces a
 /// Boolean left apart, a fillet's own edges).
+/// Face f lies on the surface of one of the faces `own` (coplanar with the same sense, or
+/// the same curved surface): it continues that face past a vertex.
+fn continues(st: &Store, f: S, own: &[u32]) -> bool {
+    let tol = st.tol.lin.max(st.f[f.i()].tol);
+    let sf = &st.g.surfs[st.f[f.i()].s as usize];
+    own.iter().any(|&o| {
+        let so = &st.g.surfs[st.f[o as usize].s as usize];
+        match (sf, so) {
+            (Surf::Plane { f: a }, Surf::Plane { f: b }) => len(cross(a.z, b.z)) <= 1e-9 && abs(dot(sub(b.o, a.o), a.z)) <= tol,
+            _ => crate::heal::same_domain(sf, so, tol),
+        }
+    })
+}
+
 fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
     if st.e[e.i()].c == NONE {
         return true;
@@ -637,7 +651,7 @@ fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
 
 /// The selection grown along tangent chains (as OCCT does): an edge that continues a
 /// selected edge with the same tangent at a shared vertex and borders one of its faces
-/// is filleted too, so a blend never stops abruptly inside a smooth outline.
+/// (or a face on the same surface) is filleted too, so a blend never stops abruptly inside a smooth outline.
 fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
     let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| st.e[e.i()].c != NONE).collect();
     let mut sel: Vec<S> = edges.iter().map(|e| e.fwd()).collect();
@@ -659,8 +673,9 @@ fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
                 if abs(abs(dot(d, dd)) - 1.0) > 1e-9 {
                     continue;
                 }
+                // (or a face continuing one of them: a fuse leaves coplanar faces apart)
                 let fo = edge_faces(st, solid, o)?;
-                if fo.iter().any(|u| fe.contains(&u.f.idx())) {
+                if fo.iter().any(|u| fe.contains(&u.f.idx()) || continues(st, u.f, &fe)) {
                     sel.push(o.fwd());
                 }
             }
@@ -841,9 +856,11 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                         ext_ends.push((v, others[0], el));
                         continue;
                     }
-                    // the faces standing at the end (not the edge's own)
-                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
-                    let square = walls.iter().any(|f| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9));
+                    // the faces standing at the end (not the edge's own, nor faces that
+                    // merely continue them: on the same surface, the edge going on past
+                    // the vertex unselected; the blend then ends there, square)
+                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v) && !continues(st, *f, &own)).collect();
+                    let square = walls.is_empty() || walls.iter().any(|f| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9));
                     if square {
                         *m = 0.0;
                         continue;
