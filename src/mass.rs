@@ -411,6 +411,11 @@ pub fn uv_loops(st: &Store, f: S, per_seg: usize) -> R<Vec<Vec<V2>>> {
 
 /// Winding-number point-in-region test over closed polylines.
 pub fn inside_uv(loops: &[Vec<V2>], p: V2) -> bool {
+    winding_uv(loops, p) != 0
+}
+
+/// Winding number of the loops about p (outer loops counter-clockwise, holes clockwise).
+pub fn winding_uv(loops: &[Vec<V2>], p: V2) -> i32 {
     let mut w = 0i32;
     for l in loops {
         for i in 0..l.len() {
@@ -425,7 +430,7 @@ pub fn inside_uv(loops: &[Vec<V2>], p: V2) -> bool {
             }
         }
     }
-    w != 0
+    w
 }
 
 // ------------------------------------------------------------------ bounding boxes

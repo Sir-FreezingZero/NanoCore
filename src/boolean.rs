@@ -176,23 +176,75 @@ pub fn in_face(st: &Store, fi: &FInfo, uv: V2, p: V3, tol: f64) -> u8 {
     in_poly(fi, uv) as u8
 }
 
-/// uv inside the face's sampled loops (any period).
+/// uv inside the face's sampled loops (any period). On a surface periodic in one
+/// parameter a loop may wind round the period (a face holding a pole, or one whose hole
+/// crosses the seam away from any seam edge: its pcurves jump a period there), so no
+/// closed polygon in the plane describes it: the loops are unwrapped (consecutive samples
+/// less than half a period apart) and a ray along the other parameter counts their
+/// crossings, each segment taken at the period that lines it up with the point.
 fn in_poly(fi: &FInfo, uv: V2) -> bool {
-    for ku in -2i32..=2 {
-        for kv in -2i32..=2 {
-            if (ku != 0 && fi.per[0] == 0.0) || (kv != 0 && fi.per[1] == 0.0) {
+    let k = match (fi.per[0] > 0.0, fi.per[1] > 0.0) {
+        (true, false) => 0,
+        (false, true) => 1,
+        _ => {
+            for ku in -2i32..=2 {
+                for kv in -2i32..=2 {
+                    if (ku != 0 && fi.per[0] == 0.0) || (kv != 0 && fi.per[1] == 0.0) {
+                        continue;
+                    }
+                    let q = [uv[0] + ku as f64 * fi.per[0], uv[1] + kv as f64 * fi.per[1]];
+                    if q[0] < fi.uvb[0] - 1e-9 || q[0] > fi.uvb[1] + 1e-9 || q[1] < fi.uvb[2] - 1e-9 || q[1] > fi.uvb[3] + 1e-9 {
+                        continue;
+                    }
+                    if mass::inside_uv(&fi.loops, q) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    };
+    // k: the periodic parameter; j: the other (the ray runs along +j)
+    let (j, per) = (1 - k, fi.per[k]);
+    let mut n = 0u32;
+    for l in &fi.loops {
+        let mut prev = l[l.len() - 1];
+        // the loop's last point, unwrapped onto the first's period as the walk goes
+        let mut acc = l[0][k];
+        let mut a = [0.0; 2];
+        a[k] = acc;
+        a[j] = l[0][j];
+        let mut first = true;
+        for i in 0..=l.len() {
+            let c = l[i % l.len()];
+            if first {
+                first = false;
+                prev = c;
                 continue;
             }
-            let q = [uv[0] + ku as f64 * fi.per[0], uv[1] + kv as f64 * fi.per[1]];
-            if q[0] < fi.uvb[0] - 1e-9 || q[0] > fi.uvb[1] + 1e-9 || q[1] < fi.uvb[2] - 1e-9 || q[1] > fi.uvb[3] + 1e-9 {
-                continue;
+            let mut du = c[k] - prev[k];
+            du -= per * round(du / per);
+            acc += du;
+            let mut b = [0.0; 2];
+            b[k] = acc;
+            b[j] = c[j];
+            prev = c;
+            let (lo, hi) = if a[k] < b[k] { (a[k], b[k]) } else { (b[k], a[k]) };
+            if hi > lo {
+                // the copy of the point within [lo, hi)
+                let m = ceil((lo - uv[k]) / per);
+                let x = uv[k] + m * per;
+                if x >= lo && x < hi {
+                    let y = a[j] + (b[j] - a[j]) * (x - a[k]) / (b[k] - a[k]);
+                    if y > uv[j] {
+                        n += 1;
+                    }
+                }
             }
-            if mass::inside_uv(&fi.loops, q) {
-                return true;
-            }
+            a = b;
         }
     }
-    false
+    n % 2 == 1
 }
 
 /// A point well inside the face: candidates at the middle of the inside intervals of

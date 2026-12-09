@@ -711,6 +711,59 @@ fn common_with_the_same_box_twice_around_a_torus() {
     }
 }
 
+/// Shells whose inner body changes topology: a rib thinner than twice the wall (it
+/// becomes solid; its side faces' offsets pass each other) and a boss hanging over the
+/// edge of the part. The offset that keeps the topology refuses; the wall is then built
+/// from its definition (the solid's points within t of its other faces: the faces'
+/// inward slabs and tubes about the concave edges cut from the solid). OCCT for the rib:
+/// 2771.598815781 (t 1, its result invalid) and 1438.233037278 (t 0.5); for the boss
+/// OCCT returns the solid unshelled (a Monte Carlo check against the definition: no
+/// disagreement in 30000 points).
+#[test]
+fn shells_whose_inner_body_changes_topology() {
+    let bottom = |st: &Store, s: S| in_boxes(st, s, Kind::Face, &[[-10., -10., -0.01, 50., 40., 0.01]]);
+    for (t, want) in [(1.0, 2771.598815781), (0.5, 1438.233037278)] {
+        let mut st = Store::new();
+        let a = mk(&mut st, T::Bx(40., 30., 10., [0.; 3]));
+        let b = mk(&mut st, T::Bx(30., 2., 6., [5., 14., 10.]));
+        let s = boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap();
+        let fs = bottom(&st, s);
+        let r = nano_kernel::offset::hollow(&mut st, s, &fs, t, nano_kernel::offset::Join::Arc).unwrap();
+        assert!(nano_kernel::valid::check(&st, r).ok());
+        let v = mass::props(&st, r).unwrap().volume;
+        println!("rib t {} volume {:.9} (OCCT {})", t, v, want);
+        assert!((v - want).abs() < 1e-6 * want);
+    }
+    let mut st = Store::new();
+    let a = mk(&mut st, T::Bx(40., 30., 10., [0.; 3]));
+    let b = mk(&mut st, T::Cy(5., 8., [2., 15., 10.], [0., 0., 1.]));
+    let s = boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap();
+    let fs = bottom(&st, s);
+    let r = nano_kernel::offset::hollow(&mut st, s, &fs, 1.0, nano_kernel::offset::Join::Arc).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    println!("overhanging boss volume {:.9}", v);
+    assert!((v - 2679.7154).abs() < 1e-3);
+}
+
+/// A face narrower than the wall vanishes from the inner body: a box clipped by a sphere
+/// whose corner patch is 0.18 deep, shelled 0.5 (blend seed 22 part 2; before:
+/// SelfIntersect). The patch's edges are carried past each other: their ends merge where
+/// the remaining faces' offsets meet and the patch is dropped. OCCT 923.259154114.
+#[test]
+fn shell_where_a_corner_patch_vanishes() {
+    let mut st = Store::new();
+    let a = mk(&mut st, T::Bx(25., 17.5, 17.5, [0.; 3]));
+    let b = mk(&mut st, T::Sp(17.5, [12.5, 10., 10.]));
+    let s = boolean(&mut st, Op::Common, &[a, b], 0.0).unwrap();
+    let fs = in_boxes(&st, s, Kind::Face, &[[-1., -1., -0.01, 26., 18.5, 0.01]]);
+    let r = nano_kernel::offset::hollow(&mut st, s, &fs, 0.5, nano_kernel::offset::Join::Arc).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    println!("volume {:.9} (OCCT 923.259154114)", v);
+    assert!((v - 923.259154114).abs() < 1e-5);
+}
+
 /// Curves leaving a loop node are ordered where they part by more than their
 /// tolerances (exits from a disc around the node grown until they do), not by angle
 /// windows: a sphere fused over a box corner already cut by a torus and a cylinder, then
@@ -1148,7 +1201,18 @@ fn debug_hollow_file() {
     let t: f64 = std::env::var("T").unwrap().parse().unwrap();
     let fs = in_boxes(&st, s, Kind::Face, &[[b[0] - 1e-6, b[1] - 1e-6, b[2] - 1e-6, b[3] + 1e-6, b[4] + 1e-6, b[5] + 1e-6]]);
     println!("faces {} valid in {}", fs.len(), nano_kernel::valid::check(&st, s).ok());
-    match nano_kernel::offset::hollow(&mut st, s, &fs, t, nano_kernel::offset::Join::Arc) {
+    let join = if std::env::var("JOIN").map_or(false, |x| x == "int") { nano_kernel::offset::Join::Intersection } else { nano_kernel::offset::Join::Arc };
+    let res = nano_kernel::offset::hollow(&mut st, s, &fs, t, join);
+    #[cfg(feature = "debug")]
+    {
+        let inner = S(unsafe { nano_kernel::offset::LAST_INNER });
+        if inner.0 != 0 {
+            println!("inner valid {}", nano_kernel::valid::check(&st, inner).ok());
+            std::fs::write("/tmp/kr/inner.nk", nano_kernel::serial::write(&st, inner).unwrap()).ok();
+            std::fs::write("/tmp/kr/outer.nk", nano_kernel::serial::write(&st, s).unwrap()).ok();
+        }
+    }
+    match res {
         Ok(r) => println!("ok valid {} volume {:.9}", nano_kernel::valid::check(&st, r).ok(), mass::props(&st, r).unwrap().volume),
         Err(e) => {
             println!("error {:?}", e);
@@ -1194,5 +1258,116 @@ fn debug_edge_info() {
         if st.explore(f, Kind::Edge).iter().any(|e| e.idx() == ei) {
             println!("  face {} {:?}", f.idx(), st.g.surfs[st.f[f.i()].s as usize]);
         }
+    }
+}
+
+/// Debug: ray hits of the classifier for point P against a saved shape (NK).
+#[test]
+#[ignore]
+fn debug_classify_rays() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    let p: Vec<f64> = std::env::var("P").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+    let p = [p[0], p[1], p[2]];
+    let tol = st.tol.lin;
+    println!("classify {}", nano_kernel::boolean::classify(&st, s, p, tol).unwrap());
+    let d = nano_kernel::math::unit([0.5773, 0.5774, 0.5775], 1e-300).unwrap();
+    for f in mass::face_uses(&st, s) {
+        let fi = nano_kernel::boolean::finfo(&st, f, 0, tol).unwrap();
+        if std::env::var("LOOPS").is_ok() && format!("{:?}", st.g.surfs[fi.s as usize]).starts_with("Sphere") {
+            println!("face {} uvb {:?} per {:?}", f.idx(), fi.uvb, fi.per);
+            let q = [-1.1902254525731646f64, -1.0864500136717037f64];
+            for k in -3i32..=3 {
+                println!("  copy {} w {}", k, mass::winding_uv(&fi.loops, [q[0] + k as f64 * fi.per[0], q[1]]));
+            }
+            for l in &fi.loops {
+                let a: f64 = (0..l.len()).map(|i| { let (p, q) = (l[i], l[(i + 1) % l.len()]); p[0] * q[1] - q[0] * p[1] }).sum::<f64>() * 0.5;
+                let step = (l.len() / 60).max(1);
+                let pts: Vec<String> = l.iter().step_by(step).map(|p| format!("({:.2},{:.2})", p[0], p[1])).collect();
+                println!("  pts {}", pts.join(" "));
+                println!("  loop n {} area {:.4} u [{:.3},{:.3}] v [{:.3},{:.3}] first {:?}", l.len(), a, l.iter().map(|p| p[0]).fold(f64::MAX, f64::min), l.iter().map(|p| p[0]).fold(f64::MIN, f64::max), l.iter().map(|p| p[1]).fold(f64::MAX, f64::min), l.iter().map(|p| p[1]).fold(f64::MIN, f64::max), l[0]);
+            }
+        }
+        for h in nano_kernel::isect::line_surf(&st.g, p, d, 0.0, 200.0, fi.s, tol * 0.1) {
+            println!("  face {} {:?} t {:.6} p {:?} uv {:?} tangent {} in_face {}", f.idx(), format!("{:?}", st.g.surfs[fi.s as usize]).chars().take(40).collect::<String>(), h.t, h.p, h.uv, h.tangent, nano_kernel::boolean::in_face(&st, &fi, h.uv, h.p, tol * 10.0));
+        }
+    }
+}
+
+/// Debug: fillet (R) the edges between a sphere face and other faces of a saved shape (NK).
+#[test]
+#[ignore]
+fn debug_fillet_sphere_edges() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    let r: f64 = std::env::var("R").unwrap().parse().unwrap();
+    let mut es = Vec::new();
+    for f in mass::face_uses(&st, s) {
+        if format!("{:?}", st.g.surfs[st.f[f.i()].s as usize]).starts_with("Sphere") {
+            for e in st.explore(f, Kind::Edge) {
+                if st.e[e.i()].c != u32::MAX && !es.iter().any(|x: &S| x.idx() == e.idx()) {
+                    es.push(e.fwd());
+                }
+            }
+        }
+    }
+    println!("edges {}", es.len());
+    if let Ok(o) = std::env::var("ONLY") {
+        let i: usize = o.parse().unwrap();
+        let e = es[i];
+        let ed = st.e[e.i()];
+        println!("edge {} {:?} -> {:?} curve {}", e.idx(), st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p, format!("{:?}", st.g.curves[ed.c as usize]).chars().take(50).collect::<String>());
+        es = vec![e];
+    }
+    match nano_kernel::blend::blend(&mut st, s, &es, nano_kernel::blend::Blend::Fillet(r), &[]) {
+        Ok(o) => println!("ok valid {} volume {:.6}", nano_kernel::valid::check(&st, o).ok(), mass::props(&st, o).unwrap().volume),
+        Err(e) => println!("error {:?}", e),
+    }
+}
+
+/// Experiment: hollow as the solid's points within t of its other faces (union of the
+/// faces' inward slabs, then common with the solid). PART rib | sph.
+#[test]
+#[ignore]
+fn exp_hollow_slabs() {
+    let mut st = Store::new();
+    let part = std::env::var("PART").unwrap_or("rib".into());
+    let t: f64 = std::env::var("T").unwrap_or("1".into()).parse().unwrap();
+    let s = if part == "rib" {
+        let a = mk(&mut st, T::Bx(40., 30., 10., [0.; 3]));
+        let b = mk(&mut st, T::Bx(30., 2., 6., [5., 14., 10.]));
+        boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap()
+    } else {
+        nano_kernel::serial::read(&mut st, &std::fs::read("/tmp/kr/h133.nk").unwrap()).unwrap()
+    };
+    let t0 = std::time::Instant::now();
+    let mut slabs = Vec::new();
+    for f in mass::face_uses(&st, s) {
+        let b = mass::bbox(&st, f).unwrap();
+        if b[5] < 0.01 {
+            continue; // the opened bottom
+        }
+        match nano_kernel::offset::thicken(&mut st, f, -t) {
+            Ok(x) => slabs.push(x),
+            Err(e) => { println!("thicken error {:?} on {:?}", e, st.g.surfs[st.f[f.i()].s as usize]); return; }
+        }
+    }
+    println!("slabs {}", slabs.len());
+    let mut cav = s;
+    for (i, sl) in slabs.iter().enumerate() {
+        match boolean(&mut st, Op::Cut, &[cav, *sl], 0.0) {
+            Ok(c) => cav = c,
+            Err(e) => {
+                println!("cut {} error {:?}", i, e);
+                std::fs::write("/tmp/kr/a.nk", nano_kernel::serial::write(&st, cav).unwrap()).ok();
+                std::fs::write("/tmp/kr/b.nk", nano_kernel::serial::write(&st, *sl).unwrap()).ok();
+                for f in mass::face_uses(&st, *sl) { println!("  slab face {:?}", format!("{:?}", st.g.surfs[st.f[f.i()].s as usize]).chars().take(70).collect::<String>()); }
+                return;
+            }
+        }
+    }
+    match boolean(&mut st, Op::Cut, &[s, cav], 0.0) {
+        Ok(r) => println!("ok valid {} volume {:.6} ({} ms)", nano_kernel::valid::check(&st, r).ok(), mass::props(&st, r).unwrap().volume, t0.elapsed().as_millis()),
+        Err(e) => println!("common error {:?}", e),
     }
 }

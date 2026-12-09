@@ -777,3 +777,40 @@ Now valid and equal to OCCT (6126.312118692 vs ...671, three solids) both times.
 Still failing in this family: f2_140, f3_160, f5_146, f7_90, f24_74 (f3_160: the plane
 y = 0 touches the second torus at its inner equator, a figure-eight section with its
 double point within 0.03 of the first torus; the pieces near that point do not match).
+
+### Hollow when the inner body changes topology
+
+The offset engine (resurface) keeps the topology: every face gets its offset surface and
+every vertex and edge is recomputed from its neighbours' new surfaces. Shelling showed
+where that is not enough, on everyday parts:
+- A face narrower than the wall vanishes (a box clipped by a sphere: a corner patch 0.18
+  deep, shelled 0.5; f22_2 SelfIntersect). resurface now detects edges the offset carries
+  past each other (new chord against the old), merges their ends (union-find), drops the
+  faces left with two vertices or fewer, and puts each merged vertex where the remaining
+  faces' new surfaces meet; a vanishing strip's two long edges become one edge between its
+  neighbours. Containers are rebuilt over the faces that remain. f22_2 = OCCT
+  (923.259155303 vs ...154114).
+- Whole features vanish or merge (a rib thinner than twice the wall becomes solid: its
+  side faces' offsets pass each other; a boss hanging over the part's edge). For rounded
+  joins (OCCT's default) the wall is then built from its definition: the solid's points
+  within t of its non-removed faces = the solid minus the cavity, the cavity = the solid
+  less every face's inward slab (offset::thicken by -t) and, for every concave edge, the
+  tube of radius t about it (cylinder, torus sector by revolving a disk, otherwise a swept
+  disk) with balls at its ends. Cut one by one (a many-argument fuse of the slabs failed
+  where it should not). Used only when the topology-keeping path refuses. Rib: = OCCT
+  2771.598815764 vs ...781 (t 1; OCCT's result is invalid there), 1438.233037272 vs ...278
+  (t 0.5); the overhanging boss (OCCT returns the solid unshelled): Monte Carlo against
+  the definition, no disagreement in 30000 points each at t 1 and 0.5.
+- Still failing: the same parts with sharp (intersection) joins (the slab construction is
+  the rounded wall), and the box fused with a sphere at walls over 0.33 (f22_133): the
+  slab walls along curved edges are fitted ruled surfaces, and where several slab walls
+  and offset planes meet at one corner the Boolean fails (NotManifold).
+- Across the blend fuzz seeds 21 parts that failed in hollow (SelfIntersect, Geometry,
+  Unsupported) are now valid; OCCT fails on 20 of them (no reference), f22_2 matches it.
+  The four whose last step is the hollow (f11_35, f12_69, f22_67, f24_149) agree with the
+  definition in every one of 10000 Monte Carlo points. Nothing that worked changed.
+- Point classification (boolean::in_poly) on surfaces periodic in one parameter now
+  counts crossings of a ray along the other parameter with the unwrapped loops: a face
+  whose hole crosses the seam away from any seam edge has a loop that winds round the
+  period (its pcurves jump a period there), which no closed polygon describes (the
+  sphere face of that inner body said a point inside the box was on it).

@@ -367,10 +367,145 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
         let (a, b) = (st.v[*v as usize].tag, st.v[nv.i()].tag);
         st.op_rec(op, H::Modified, a, b)?;
     }
+    // ---- collapses: a face narrower than the offset vanishes. An edge whose ends the
+    // offset carries past each other (new chord against the old) shrinks to a point: its
+    // ends merge. A face with such an edge left with two distinct vertices or fewer
+    // vanishes (a corner patch to a point, a strip to an edge between its long sides'
+    // neighbours); a merged vertex is where the remaining faces' new surfaces meet.
+    let mut adj = adj;
+    let mut gone_e: Vec<u32> = Vec::new();
+    let mut gone_f: Vec<u32> = Vec::new();
+    // (strip's second long edge, the edge it merges into, same direction)
+    let mut joined: Vec<(u32, u32, bool)> = Vec::new();
+    let mut forced: Vec<u32> = Vec::new();
+    {
+        let mut par: Vec<(u32, u32)> = Vec::new();
+        fn find(par: &[(u32, u32)], v: u32) -> u32 {
+            let mut x = v;
+            while let Some(&(_, p)) = par.iter().find(|q| q.0 == x) {
+                if p == x {
+                    break;
+                }
+                x = p;
+            }
+            x
+        }
+        for (e, us) in &adj.e {
+            let ed = st.e[*e as usize];
+            if ed.c == NONE || ed.v[0] == ed.v[1] || !us.iter().any(|u| new_of(u.f).is_some()) {
+                continue;
+            }
+            let (a0, a1) = (st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p);
+            let (b0, b1) = (st.v[vmap.get(ed.v[0]).unwrap_or(ed.v[0]) as usize].p, st.v[vmap.get(ed.v[1]).unwrap_or(ed.v[1]) as usize].p);
+            let (oc, nc) = (sub(a1, a0), sub(b1, b0));
+            if dot(oc, nc) < 0.0 || len(nc) <= ltol {
+                gone_e.push(*e);
+                let (r0, r1) = (find(&par, ed.v[0]), find(&par, ed.v[1]));
+                if r0 != r1 {
+                    par.push((r1, r0));
+                }
+            }
+        }
+        if !gone_e.is_empty() {
+            let root = |v: u32| find(&par, v);
+            // faces that vanish
+            for &f in &faces {
+                if gone_f.contains(&f.idx()) {
+                    continue;
+                }
+                let es: Vec<u32> = st.explore(f, Kind::Edge).iter().map(|e| e.idx()).collect();
+                if !es.iter().any(|e| gone_e.contains(e)) {
+                    continue;
+                }
+                let mut vs: Vec<u32> = Vec::new();
+                for e in &es {
+                    for v in st.e[*e as usize].v {
+                        let r = root(v);
+                        if !vs.contains(&r) {
+                            vs.push(r);
+                        }
+                    }
+                }
+                if vs.len() <= 2 {
+                    gone_f.push(f.idx());
+                }
+            }
+            // merged vertices: on the new surfaces of the faces still there around them
+            let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
+            for &(v, _) in &par {
+                for x in [v, root(v)] {
+                    let r = root(x);
+                    match groups.iter_mut().find(|g| g.0 == r) {
+                        Some(g) => {
+                            if !g.1.contains(&x) {
+                                g.1.push(x)
+                            }
+                        }
+                        None => groups.push((r, alloc::vec![x])),
+                    }
+                }
+            }
+            for (_, mem) in &groups {
+                let mut ss: Vec<u32> = Vec::new();
+                let mut c = [0.0; 3];
+                for &v in mem {
+                    c = add(c, st.v[vmap.get(v).unwrap_or(v) as usize].p);
+                    if let Ok(i) = vfaces.binary_search_by_key(&v, |x| x.0) {
+                        for &f in &vfaces[i].1 {
+                            if gone_f.contains(&f) {
+                                continue;
+                            }
+                            let s = new_of(f).map_or(st.f[f as usize].s, |x| x.s);
+                            if !ss.contains(&s) {
+                                ss.push(s);
+                            }
+                        }
+                    }
+                }
+                let c = scale(c, 1.0 / mem.len() as f64);
+                let q = solve_point(st, &ss, c, ltol)?;
+                let tv = mem.iter().map(|v| st.v[*v as usize].tol).fold(0.0, max);
+                let nv = st.vertex(q, tv)?;
+                for &v in mem {
+                    vmap.set(v, nv.idx());
+                }
+            }
+            // a vanishing strip: its two long edges become one, between their other faces
+            for &f in &gone_f {
+                let mut longs: Vec<(u32, EUse)> = Vec::new();
+                for (e, us) in &adj.e {
+                    if gone_e.contains(e) || !us.iter().any(|u| u.f == f) {
+                        continue;
+                    }
+                    if let Some(o) = us.iter().find(|u| u.f != f) {
+                        longs.push((*e, *o));
+                    }
+                }
+                if longs.len() != 2 {
+                    if !longs.is_empty() {
+                        return fail(Code::Unsupported, S::new(Kind::Face, f).0, 6.0);
+                    }
+                    continue;
+                }
+                let ((ea, ua), (eb, ub)) = (longs[0], longs[1]);
+                let (va, vb) = (st.e[ea as usize].v, st.e[eb as usize].v);
+                let same = root(va[0]) == root(vb[0]);
+                let ubb = EUse { f: ub.f, back: if same { ub.back } else { !ub.back }, frev: ub.frev };
+                if let Ok(i) = adj.e.binary_search_by_key(&ea, |x| x.0) {
+                    adj.e[i].1 = alloc::vec![ua, ubb];
+                }
+                joined.push((eb, ea, same));
+                forced.push(ea);
+            }
+        }
+    }
     let nvx = |v: u32| vmap.get(v).unwrap_or(v);
     // ---- edges
     let mut emap = M::default(); // edge idx -> new edge ref bits (S)
     for (e, us) in &adj.e {
+        if gone_e.contains(e) || joined.iter().any(|j| j.0 == *e) {
+            continue;
+        }
         let es = S::new(Kind::Edge, *e);
         let ed = st.e[*e as usize];
         let changed: Vec<bool> = us.iter().map(|u| new_of(u.f).is_some()).collect();
@@ -410,7 +545,7 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
                 _ => false,
             }
         };
-        let carry = (!distinct || kind == 0) && same_d;
+        let carry = (!distinct || kind == 0) && same_d && !forced.contains(e);
         let (c, t0, t1, flip, keep_pc) = if !changed.iter().any(|c| *c) || carry {
             // same pcurves: the curve is the image of the first use's pcurve
             let u0 = us[0];
@@ -545,24 +680,32 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
         let (a, b) = (ed.tag, st.e[ne.i()].tag);
         st.op_rec(op, H::Modified, a, b)?;
     }
+    for &(eb, ea, same) in &joined {
+        let n = emap.get(ea).ok_or(Error::new(Code::Internal, eb, 0.0))?;
+        emap.set(eb, if same { n } else { S(n).flip().0 });
+    }
     // ---- faces
     let mut fmap = M::default();
-    let mut out_faces: Vec<S> = Vec::new();
+    let mut out_faces: Vec<Option<S>> = Vec::new();
     for &f in &faces {
+        if gone_f.contains(&f.idx()) {
+            out_faces.push(None);
+            continue;
+        }
         if let Some(nf) = fmap.get(f.idx()) {
-            out_faces.push(S::new(Kind::Face, nf).xor(f.rev()));
+            out_faces.push(Some(S::new(Kind::Face, nf).xor(f.rev())));
             continue;
         }
         let nw = new_of(f.idx());
         let wires = st.kids(f.fwd()).to_vec();
-        let touched = nw.is_some() || wires.iter().any(|w| st.kids(*w).iter().any(|e| emap.get(e.idx()).is_some()));
+        let touched = nw.is_some() || wires.iter().any(|w| st.kids(*w).iter().any(|e| emap.get(e.idx()).is_some() || gone_e.contains(&e.idx())));
         if !touched {
-            out_faces.push(f);
+            out_faces.push(Some(f));
             continue;
         }
         let mut ws = Vec::new();
         for w in wires {
-            let es: Vec<S> = st.kids(w).iter().map(|e| emap.get(e.idx()).map_or(*e, |n| S(n).xor(e.rev()))).collect();
+            let es: Vec<S> = st.kids(w).iter().filter(|e| !gone_e.contains(&e.idx())).map(|e| emap.get(e.idx()).map_or(*e, |n| S(n).xor(e.rev()))).collect();
             ws.push(st.wire(&es)?.xor(w.rev()));
         }
         let fd = st.f[f.i()];
@@ -570,28 +713,38 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
         fmap.set(f.idx(), nf.idx());
         let (a, b) = (fd.tag, st.f[nf.i()].tag);
         st.op_rec(op, H::Modified, a, b)?;
-        out_faces.push(nf.xor(f.rev()));
+        out_faces.push(Some(nf.xor(f.rev())));
     }
     // ---- containers (same structure)
     let shape = rebuild(st, shape, &mut out_faces.into_iter())?;
     Ok(Rebuilt { shape, emap })
 }
 
-fn rebuild(st: &mut Store, s: S, faces: &mut dyn Iterator<Item = S>) -> R<S> {
+/// The containers again over the new faces (None: a face that vanished).
+fn rebuild(st: &mut Store, s: S, faces: &mut dyn Iterator<Item = Option<S>>) -> R<S> {
+    Ok(rebuild_o(st, s, faces)?.ok_or(Error::new(Code::Degenerate, s.0, 0.0))?)
+}
+
+fn rebuild_o(st: &mut Store, s: S, faces: &mut dyn Iterator<Item = Option<S>>) -> R<Option<S>> {
     match s.kind() {
         Kind::Face => faces.next().ok_or(Error::new(Code::Internal, s.0, 0.0)),
         Kind::Shell | Kind::Solid | Kind::Compound => {
             let kids = st.kids(s.fwd()).to_vec();
             let mut nk = Vec::new();
             for k in kids {
-                nk.push(rebuild(st, k.xor(s.rev()), faces)?.xor(s.rev()));
+                if let Some(x) = rebuild_o(st, k.xor(s.rev()), faces)? {
+                    nk.push(x.xor(s.rev()));
+                }
+            }
+            if nk.is_empty() {
+                return Ok(None);
             }
             let r = match s.kind() {
                 Kind::Shell => st.shell(&nk)?,
                 Kind::Solid => st.solid(&nk)?,
                 _ => st.compound(&nk)?,
             };
-            Ok(r.xor(s.rev()))
+            Ok(Some(r.xor(s.rev())))
         }
         _ => fail(Code::WrongKind, s.0, 0.0),
     }
@@ -683,6 +836,10 @@ pub fn offset(st: &mut Store, shape: S, d: f64, join: Join) -> R<S> {
 
 /// Hollow solid (MakeThickSolid): walls of thickness t inside the solid (t > 0) or
 /// outside it (t < 0), open at the `removed` faces.
+/// The inner body of the last hollow (diagnostics, feature "debug" only).
+#[cfg(feature = "debug")]
+pub static mut LAST_INNER: u32 = 0;
+
 pub fn hollow(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<S> {
     st.closed_op(|st| hollow_raw(st, solid, removed, t, join))
 }
@@ -696,7 +853,28 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
         st.chk(*f, Some(Kind::Face))?;
     }
     let mark = st.mark();
-    let r = (|| {
+    let r = hollow_resurfaced(st, solid, removed, t, join);
+    if r.is_err() && t > 0.0 && join == Join::Arc && !cfg!(feature = "debug") {
+        // the offset changes the topology (a face, or a whole thin feature, vanishes from
+        // the inner body): the same wall from its definition
+        let _ = st.rollback(mark);
+        let r2 = (|| {
+            let (solid, um) = crate::heal::unify_map(st, solid)?;
+            let rm: Vec<u32> = removed.iter().map(|f| um.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect();
+            hollow_slabs(st, solid, &rm, t)
+        })();
+        if r2.is_ok() {
+            return r2;
+        }
+        let _ = st.rollback(mark);
+        return r;
+    }
+    rollback(st, mark, r)
+}
+
+/// Hollow by offsetting the faces (same topology).
+fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<S> {
+    {
         let (solid, um) = crate::heal::unify_map(st, solid)?;
         let rm: Vec<u32> = removed.iter().map(|f| um.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect();
         let mut prm = alloc::vec![t, (join == Join::Arc) as u8 as f64];
@@ -711,6 +889,10 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
         st.op_end(op, other);
         let other = valid_or(st, other)?;
         let other = if gap.is_empty() { other } else { gap_fill(st, other, &gap, abs(t))? };
+        #[cfg(feature = "debug")]
+        unsafe {
+            LAST_INNER = other.0;
+        }
         if t > 0.0 {
             boolean::boolean(st, Op::Cut, &[solid, other], 0.0)
         } else {
@@ -718,8 +900,89 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
             let grown_cut = boolean::boolean(st, Op::Cut, &[other, solid], 0.0)?;
             Ok(grown_cut)
         }
-    })();
-    rollback(st, mark, r)
+    }
+}
+
+/// Hollow (t > 0, rounded joins) from its definition: the wall is the solid's points
+/// within t of its faces other than the removed ones. The cavity is the solid less, for
+/// every such face, its inward slab (the face thickened by t: points whose nearest point
+/// is inside the face), and, for every concave edge between two such faces, the tube of
+/// radius t about it with balls at its ends (points whose nearest point is on the edge:
+/// the rounded joins). Any topology: thin features, faces that vanish.
+fn hollow_slabs(st: &mut Store, solid: S, removed: &[u32], t: f64) -> R<S> {
+    let faces = mass::face_uses(st, solid);
+    let mut cutters: Vec<S> = Vec::new();
+    for f in &faces {
+        if removed.contains(&f.idx()) {
+            continue;
+        }
+        cutters.push(thicken_raw(st, *f, -t)?);
+    }
+    let adj = adjacency(st, &faces);
+    let mut balls: Vec<u32> = Vec::new();
+    for (e, us) in &adj.e {
+        if us.len() != 2 || us.iter().any(|u| removed.contains(&u.f)) {
+            continue;
+        }
+        let es = S::new(Kind::Edge, *e);
+        if edge_kind(st, es, us) != 2 {
+            continue;
+        }
+        let ed = st.e[*e as usize];
+        cutters.push(tube(st, ed.c, ed.t[0], ed.t[1], t)?);
+        for v in ed.v {
+            if !balls.contains(&v) {
+                balls.push(v);
+            }
+        }
+    }
+    for v in balls {
+        let p = st.v[v as usize].p;
+        let f = crate::math::Frame::new(p, [0.0, 0.0, 1.0], None).ok_or(Error::new(Code::Internal, v, 0.0))?;
+        cutters.push(crate::build::sphere(st, f, t)?);
+    }
+    let mut cav = solid;
+    for c in cutters {
+        cav = boolean::boolean(st, Op::Cut, &[cav, c], 0.0)?;
+    }
+    boolean::boolean(st, Op::Cut, &[solid, cav], 0.0)
+}
+
+/// The solid tube of radius r about curve c over [t0, t1] (no end caps): a cylinder for
+/// a line, a torus sector for a circular arc, a swept disk otherwise.
+fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
+    let p0 = eval::curve(&st.g, c, t0);
+    match st.g.curves[c as usize] {
+        Curve::Line { .. } => {
+            let p1 = eval::curve(&st.g, c, t1).p;
+            let d = sub(p1, p0.p);
+            let l = len(d);
+            let f = crate::math::Frame::new(p0.p, d, None).ok_or(Error::new(Code::Degenerate, c, l))?;
+            crate::build::cylinder(st, f, r, l)
+        }
+        Curve::Conic { f, a, b } if abs(a - b) <= 1e-12 * a => {
+            // a disk about the arc's start, in the plane of the circle's axis, revolved
+            let rad = unit(sub(p0.p, f.o), 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
+            let df = crate::math::Frame::new(p0.p, unit(p0.d1, 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?, Some(rad)).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
+            let v = st.vertex(madd(p0.p, rad, r), 0.0)?;
+            let ce = crate::build::arc_edge(st, df, r, 0.0, 2.0 * core::f64::consts::PI, v, v)?;
+            let w = st.wire(&[ce])?;
+            let disk = planar_face(st, &[w])?;
+            crate::build::revolve(st, disk, f.o, f.z, t1 - t0)
+        }
+        _ => {
+            let df = crate::math::Frame::new(p0.p, unit(p0.d1, 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?, None).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
+            let v = st.vertex(madd(p0.p, df.x, r), 0.0)?;
+            let ce = crate::build::arc_edge(st, df, r, 0.0, 2.0 * core::f64::consts::PI, v, v)?;
+            let w = st.wire(&[ce])?;
+            let disk = planar_face(st, &[w])?;
+            let va = st.vertex(p0.p, 0.0)?;
+            let vb = st.vertex(eval::curve(&st.g, c, t1).p, 0.0)?;
+            let path = st.edge(c, t0, t1, va, vb, 0.0)?;
+            let pw = st.wire(&[path])?;
+            crate::sweep::sweep(st, disk, pw, crate::sweep::Mode::Frenet)
+        }
+    }
 }
 
 /// Thicken a face or an open shell (smooth across its internal edges) by t along its
