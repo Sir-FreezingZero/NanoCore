@@ -740,3 +740,22 @@ Left: straight edges of length 5 to 15 on f11_64, f6_112, f2_118, f3_94, f3_46, 
 where a curve's samples lie on the straight edge itself (a torus touching a plane along a
 circle: no crossing to remove; cdt would have to split the constraint at those points,
 and the faces then meet along the edge without shared points).
+
+### Unify on periodic surfaces: lifts of taken-over edges, loops by (u, v) (f22_102)
+
+heal::unify_sel merges faces of one domain onto a reference surface. Two faults when that
+surface is periodic:
+- Edges coming from faces on another surface had no pcurve on the reference surface and
+  got one at the principal lift (pcurve::compute): a fillet's contact line on a torus
+  whose face spans u 0..2pi, v -2pi..0 landed at u -2.2, v 0.7, one period off in both.
+  The face's area integral and (u, v) box were wrong (the fillet's volume 12423.38 vs
+  OCCT 12515.97) and the next Boolean's loop walk could not close the loop (Topology).
+  Now each missing pcurve is lifted to start where the use before it ends, walking from a
+  use whose pcurve was there (lift_missing); an edge met twice gets its second lift.
+- Loops were chained by vertex, and on a periodic surface a chain closes on its vertex
+  after going once round a period: the torus face's rectangle (two seam meridians and
+  the edges along v -2pi and v 0) became four wires, each with zero (u, v) area (invalid:
+  bad loop orientation). Chains open in (u, v) are now joined end to start (join_uv).
+f22_102 matches OCCT (fillet 12515.966990515 vs ...715; result 9723.622152361 vs
+...633, two solids). Elsewhere: unify now also merges faces it had to leave (f11_26,
+f12_27, f12_28: same volumes, fewer faces); every other fuzz part and battery unchanged.

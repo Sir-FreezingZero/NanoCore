@@ -651,6 +651,39 @@ fn mesh_of_circles_touching_from_inside() {
     assert!((m.volume() - v).abs() < 2e-4 * v);
 }
 
+/// Faces merged by unify (heal::unify_sel) take edges from faces on other surfaces of
+/// the same domain: their pcurves on the merged face's surface were computed at the
+/// principal lift (a fillet's contact line on a torus whose face spans u 0..2pi, v
+/// -2pi..0 landed one period off in both), and loops chained by vertex fell apart where
+/// a chain closes on its vertex after a period (the torus face's rectangle became four
+/// wires). Missing pcurves are now lifted to continue their loop, and chains open in
+/// (u, v) are joined end to start (blend seed 22 part 102: the fillet's volume was 92 off
+/// and the result invalid, then the next cut failed with Topology). OCCT 12515.966990715
+/// after the fillet, 9723.622152633 at the end.
+#[test]
+fn unify_lifts_and_joins_loops_on_a_torus() {
+    let mut st = Store::new();
+    let mut a = mk(&mut st, T::Bx(30., 15., 15., [0.; 3]));
+    let c = mk(&mut st, T::Cy(7.5, 42.5, [25., 15., -10.], [0., 0., 1.]));
+    a = boolean(&mut st, Op::Fuse, &[a, c], 0.0).unwrap();
+    let c = mk(&mut st, T::To(5., 2.5, [20., 7.5, 5.], [-1., 0., 0.]));
+    a = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    let es = in_boxes(&st, a, Kind::Edge, &[[5. - 1e-6, 5. - 1e-6, -1e-6, 25. + 1e-6, 15. + 1e-6, 10. + 1e-6]]);
+    assert_eq!(es.len(), 1);
+    a = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(0.5), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, a).ok());
+    let v = mass::props(&st, a).unwrap().volume;
+    println!("fillet volume {:.9} (OCCT 12515.966990715)", v);
+    assert!((v - 12515.966990715).abs() < 1e-6);
+    let c = mk(&mut st, T::Cy(7.5, 30., [27.5, 7.5, 25.], [0., 0., -1.]));
+    let r = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    assert_eq!(st.explore(r, Kind::Solid).len(), 2);
+    let v = mass::props(&st, r).unwrap().volume;
+    println!("volume {:.9} (OCCT 9723.622152633)", v);
+    assert!((v - 9723.622152633).abs() < 1e-6);
+}
+
 /// Curves leaving a loop node are ordered where they part by more than their
 /// tolerances (exits from a disc around the node grown until they do), not by angle
 /// windows: a sphere fused over a box corner already cut by a torus and a cylinder, then
@@ -958,4 +991,98 @@ fn time_mesh_model_a() {
     }
     t.sort_by(|a, b| a.partial_cmp(b).unwrap());
     println!("model A tessellate median {:.3} ms", t[7]);
+}
+
+/// Debug: a Boolean between two saved shapes (A, B: .nk files; OP cut/fuse/common), with
+/// the failed face's surface and half-edges (feature "debug").
+#[cfg(feature = "debug")]
+#[test]
+#[ignore]
+fn debug_boolean_files() {
+    let mut st = Store::new();
+    let a = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("A").unwrap_or("/tmp/kr/a.nk".into())).unwrap()).unwrap();
+    let b = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("B").unwrap_or("/tmp/kr/b.nk".into())).unwrap()).unwrap();
+    let op = match std::env::var("OP").unwrap_or("cut".into()).as_str() { "fuse" => Op::Fuse, "common" => Op::Common, _ => Op::Cut };
+    match boolean(&mut st, op, &[a, b], 0.0) {
+        Ok(r) => println!("ok valid {} volume {:.9}", nano_kernel::valid::check(&st, r).ok(), mass::props(&st, r).unwrap().volume),
+        Err(e) => {
+            println!("error {:?}", e);
+            let f = S(e.entity);
+            if f.kind() == Kind::Face {
+                println!("face {} surf {:?}", f.idx(), st.g.surfs[st.f[f.i()].s as usize]);
+            }
+            #[allow(static_mut_refs)]
+            for h in unsafe { nano_kernel::boolean::DEBUG.iter() } {
+                println!("  half e{}{} v{}->v{} uv {:?} -> {:?} t {:?}", h.0 & 0x0fffffff, if h.0 & 0x10000000 != 0 { "-" } else { "+" }, h.1, h.2, h.3, h.4, h.5);
+            }
+        }
+    }
+}
+
+/// Debug: faces of a saved shape (NK) whose loops jump in (u, v) between consecutive uses.
+#[test]
+#[ignore]
+fn debug_uv_loop_jumps() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap_or("/tmp/kr/a.nk".into())).unwrap()).unwrap();
+    for f in mass::face_uses(&st, s) {
+        let us = mass::uses(&st, f).unwrap();
+        for (i, u) in us.iter().enumerate() {
+            let nx = us.iter().skip(i + 1).find(|x| x.wire == u.wire).or_else(|| us.iter().find(|x| x.wire == u.wire)).unwrap();
+            let a = nano_kernel::eval::curve2(&st.g, u.c2, u.t1)[0];
+            let b = nano_kernel::eval::curve2(&st.g, nx.c2, nx.t0)[0];
+            let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+            if d > 1e-6 {
+                println!("face {} {:?}: e{} end {:?} -> e{} start {:?} jump {:.4}", f.idx(), st.g.surfs[st.f[f.i()].s as usize], u.e.idx(), a, nx.e.idx(), b, d);
+            }
+        }
+    }
+}
+
+/// Debug: fillet (R) the edges of a saved shape (NK) inside a box (BOX x0,y0,z0,x1,y1,z1),
+/// then report uv jumps in the result's loops.
+#[test]
+#[ignore]
+fn debug_fillet_file() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap_or("/tmp/kr/a.nk".into())).unwrap()).unwrap();
+    let b: Vec<f64> = std::env::var("BOX").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+    let r: f64 = std::env::var("R").unwrap().parse().unwrap();
+    let es = in_boxes(&st, s, Kind::Edge, &[[b[0] - 1e-6, b[1] - 1e-6, b[2] - 1e-6, b[3] + 1e-6, b[4] + 1e-6, b[5] + 1e-6]]);
+    println!("edges {}", es.len());
+    let out = nano_kernel::blend::blend(&mut st, s, &es, nano_kernel::blend::Blend::Fillet(r), &[]).unwrap();
+    println!("valid {} volume {:.9}", nano_kernel::valid::check(&st, out).ok(), mass::props(&st, out).unwrap().volume);
+    println!("report {:?}", nano_kernel::valid::check(&st, out));
+    for f in mass::face_uses(&st, out) {
+        let us = mass::uses(&st, f).unwrap();
+        for (i, u) in us.iter().enumerate() {
+            let nx = us.iter().skip(i + 1).find(|x| x.wire == u.wire).or_else(|| us.iter().find(|x| x.wire == u.wire)).unwrap();
+            let a = nano_kernel::eval::curve2(&st.g, u.c2, u.t1)[0];
+            let c = nano_kernel::eval::curve2(&st.g, nx.c2, nx.t0)[0];
+            let d = ((a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2)).sqrt();
+            if d > 1e-6 {
+                println!("face {} {:?}: e{} end {:?} -> e{} start {:?} jump {:.4}", f.idx(), st.g.surfs[st.f[f.i()].s as usize], u.e.idx(), a, nx.e.idx(), c, d);
+            }
+        }
+    }
+}
+
+/// Debug: the loops of face FACE (entity index) of a saved shape (NK) in (u, v).
+#[test]
+#[ignore]
+fn debug_face_loops() {
+    let mut st = Store::new();
+    let sh = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    let kind = std::env::var("SURF").unwrap_or("Torus".into());
+    for f in mass::face_uses(&st, sh) {
+    let sd = format!("{:?}", st.g.surfs[st.f[f.i()].s as usize]);
+    if !sd.starts_with(&kind) { continue; }
+    println!("face {} {} check {:?}", f.idx(), sd, nano_kernel::valid::check(&st, f).first);
+    for u in mass::uses(&st, f).unwrap() {
+        let a = nano_kernel::eval::curve2(&st.g, u.c2, u.t0)[0];
+        let b = nano_kernel::eval::curve2(&st.g, u.c2, u.t1)[0];
+        let m = nano_kernel::eval::curve2(&st.g, u.c2, 0.5 * (u.t0 + u.t1))[0];
+        println!("  w{} e{}{} {:?} -> {:?} mid {:?}", u.wire, u.e.idx(), if u.e.rev() { "-" } else { "+" }, a, b, m);
+    }
+    }
 }

@@ -616,15 +616,16 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         }
         // pcurves on the reference surface; outer loop = largest signed uv area
         let mut ws: Vec<(f64, S)> = Vec::new();
+        let per = eval::periods(&st.g, s);
+        for lp in &loops {
+            lift_missing(st, lp, s, per)?;
+        }
+        let loops = join_uv(st, loops, s, per);
         for lp in loops {
             let mut a = 0.0;
             let mut prev: Option<V2> = None;
             let mut first: Option<V2> = None;
             for &e in &lp {
-                if st.pcurve(e, s).is_none() && st.e[e.i()].c != NONE {
-                    let c = crate::pcurve::compute(st, e, s)?;
-                    st.add_pcurve(e, s, [c, NONE])?;
-                }
                 let ed = st.e[e.i()];
                 let Some(pc) = st.pcurve(e, s) else { continue };
                 let c2 = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
@@ -677,6 +678,108 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
     }
     let mut it = 0usize;
     Ok((rebuild_with(st, shape, &faces, &newf, &mut it)?, map))
+}
+
+/// Loops chained by vertex that are open in (u, v) (on a periodic surface a chain closes
+/// on its vertex after going once round a period: a seam circle, or the edges along one
+/// side of the domain) joined end to start into the loops the face has in (u, v).
+fn join_uv(st: &Store, loops: Vec<Vec<S>>, s: u32, per: [f64; 2]) -> Vec<Vec<S>> {
+    let at = |e: S, end: bool| -> Option<V2> {
+        let pc = st.pcurve(e, s)?;
+        let c2 = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
+        let ed = st.e[e.i()];
+        let t = if end != e.rev() { ed.t[1] } else { ed.t[0] };
+        Some(eval::curve2(&st.g, c2, t)[0])
+    };
+    let eps = 1e-6 * per[0].max(per[1]).max(1.0);
+    let same = |p: Option<V2>, q: Option<V2>| matches!((p, q), (Some(p), Some(q)) if abs(p[0] - q[0]) < eps && abs(p[1] - q[1]) < eps);
+    let ends: Vec<(Option<V2>, Option<V2>)> = loops.iter().map(|l| (at(l[0], false), at(*l.last().unwrap(), true))).collect();
+    let open: Vec<bool> = ends.iter().map(|&(a, b)| a.is_some() && b.is_some() && !same(a, b)).collect();
+    if open.iter().filter(|&&x| x).count() < 2 {
+        return loops;
+    }
+    let mut used = alloc::vec![false; loops.len()];
+    let mut out = Vec::new();
+    for i in 0..loops.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut lp = loops[i].clone();
+        if open[i] {
+            let start = ends[i].0;
+            let mut end = ends[i].1;
+            while !same(end, start) {
+                let Some(j) = (0..loops.len()).find(|&j| !used[j] && open[j] && same(ends[j].0, end)) else { break };
+                used[j] = true;
+                lp.extend_from_slice(&loops[j]);
+                end = ends[j].1;
+            }
+        }
+        out.push(lp);
+    }
+    out
+}
+
+/// pcurves on surface s for the edges of loop lp that have none, each lifted so that it
+/// starts where the use before it ends (a curve computed on a periodic surface lands at
+/// the principal lift, which need not be the face's: an edge taken into a merged face
+/// from a face on another surface of the same domain). The walk starts after a use
+/// whose pcurve was there; an edge met twice (a seam) gets its second lift as the pair.
+fn lift_missing(st: &mut Store, lp: &[S], s: u32, per: [f64; 2]) -> R<()> {
+    let n = lp.len();
+    let fresh: Vec<bool> = lp.iter().map(|&e| st.pcurve(e, s).is_none() && st.e[e.i()].c != NONE).collect();
+    if !fresh.iter().any(|&x| x) {
+        return Ok(());
+    }
+    // the (u, v) of a use's end (or start) on its pcurve as the loop takes it
+    let at = |st: &Store, e: S, end: bool| -> Option<V2> {
+        let pc = st.pcurve(e, s)?;
+        let c2 = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
+        let ed = st.e[e.i()];
+        let t = if end != e.rev() { ed.t[1] } else { ed.t[0] };
+        Some(eval::curve2(&st.g, c2, t)[0])
+    };
+    let start = (0..n).find(|&k| !fresh[k]).unwrap_or(n - 1);
+    for j in 1..=n {
+        let k = (start + j) % n;
+        if !fresh[k] {
+            continue;
+        }
+        let e = lp[k];
+        let prev_end = at(st, lp[(k + n - 1) % n], true);
+        let c = crate::pcurve::compute(st, e.fwd(), s)?;
+        let ed = st.e[e.i()];
+        let q = eval::curve2(&st.g, c, if e.rev() { ed.t[1] } else { ed.t[0] })[0];
+        let sh = match prev_end {
+            Some(p) => [if per[0] > 0.0 { per[0] * round((p[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((p[1] - q[1]) / per[1]) } else { 0.0 }],
+            None => [0.0, 0.0],
+        };
+        let c = if sh != [0.0, 0.0] { crate::pcurve::shifted(&mut st.g, c, sh)? } else { c };
+        match st.pcurve(e, s) {
+            None => st.add_pcurve(e.fwd(), s, [c, NONE])?,
+            Some(pc) if pc[1] == NONE => {
+                // the edge's other use in this loop took the first lift; this use needs
+                // another one only if that lift does not continue the loop here
+                if let (Some(p), Some(q0)) = (prev_end, at(st, e, false)) {
+                    if (0..2).all(|i| abs(p[i] - q0[i]) < 1e-6 * per[i].max(1.0)) {
+                        continue;
+                    }
+                }
+                let pair = if e.rev() { [pc[0], c] } else { [c, pc[0]] };
+                let mut i = st.e[e.i()].pc;
+                while i != NONE {
+                    if st.pc[i as usize].s == s {
+                        st.pc[i as usize].c = pair;
+                        break;
+                    }
+                    i = st.pc[i as usize].next;
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn rebuild_with(st: &mut Store, s: S, faces: &[S], newf: &[Option<S>], it: &mut usize) -> R<S> {
