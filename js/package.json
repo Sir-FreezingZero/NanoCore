@@ -1,0 +1,22 @@
+{
+  "name": "nano-kernel",
+  "version": "0.1.0",
+  "description": "B-rep CAD kernel compiled to WebAssembly: solids, Booleans, fillets, shells, sweeps, STEP, meshing.",
+  "type": "module",
+  "main": "./nano.js",
+  "module": "./nano.js",
+  "types": "./nano.d.ts",
+  "exports": {
+    ".": {
+      "types": "./nano.d.ts",
+      "import": "./nano.js"
+    },
+    "./nano.wasm": "./nano.wasm"
+  },
+  "files": [
+    "nano.js",
+    "nano.d.ts",
+    "nano.wasm"
+  ],
+  "sideEffects": false
+}

@@ -2,6 +2,8 @@
 # Release build of the shipped package into dist/.
 #   dist/nano.wasm        shipped kernel (names stripped)
 #   dist/nano.js          shipped JS glue (minified copy of js/nano.js)
+#   dist/nano.d.ts        TypeScript declarations (copy of js/nano.d.ts)
+#   dist/package.json     npm package manifest (copy of js/package.json)
 #   dist/nano.names.wasm  same code with the name section, for size attribution only
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,3 +19,5 @@ if command -v npx >/dev/null && [ -d tools/node_modules/terser ]; then
 else
   cp js/nano.js dist/nano.js
 fi
+cp js/nano.d.ts dist/nano.d.ts
+cp js/package.json dist/package.json

@@ -11,6 +11,7 @@ Score = capabilities implemented AND verified by passing tests, divided by total
 - Transforms: translate, rotate, scale, mirror
 - STEP AP203/AP214 import and export (geometry and topology)
 - Tessellation with controllable deflection and angle
+- Package: dist/ with nano.wasm, nano.js, TypeScript declarations (nano.d.ts, checked with tsc --strict) and package.json (installs and imports as `nano-kernel`); guide in docs/GETTING_STARTED.md
 - Mass properties (volume, area, center of mass, inertia), bounding boxes, point-in-solid
 - Shape validity checking
 - Topology history (Modified / Generated / Deleted)

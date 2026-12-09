@@ -1,4 +1,6 @@
-# Nano Kernel JavaScript API (milestones 1-2)
+# Nano Kernel JavaScript API
+
+TypeScript declarations: `dist/nano.d.ts`. A walk-through: docs/GETTING_STARTED.md.
 
 ```js
 import { init, NanoError } from './nano.js';
@@ -61,7 +63,7 @@ Fitting (geometry ids): `interpolateCurve(points, degree = 3)` (chord-length par
 `sweep(profile, spine, {mode})`: a face gives a solid, a wire a shell. `mode`: `'frenet'` (default; continued unchanged along straight spine edges), `'fixed'` (the profile keeps its orientation), or `{guide: curveShape}` (the profile turns towards the guide and scales with the distance to it). One face per (profile edge, spine edge). A straight spine is an exact extrusion and a circular arc (Frenet) an exact revolution; otherwise sections are placed until the surface is within the approximation tolerance (`tolerance.approx / 2`) of the exact sweep.
 `offset(shape, d, {join = 'arc'})`: every face moved by d along its outward normal (exact offset surfaces for the analytic types). `'arc'` rounds the edges where faces separate with radius |d| (rolling ball, like OCCT GeomAbs_Arc); `'intersection'` extends the faces. Faces lying on one surface are merged first. `hollow(solid, openFaces, t, {join})`: walls of thickness t inside (negative: outside), open at `openFaces` (none: a closed void). `thicken(faceOrShell, t)`: a solid between the face (or smooth open shell) and its offset, with ruled side walls. `draft(solid, faces, angle, {direction = [0,0,1], origin = [0,0,0]})`: planes turn about their line in the neutral plane (through `origin`, normal to the pull `direction`), cylinders along the pull become cones; positive angles taper along the pull. History: changed vertices, edges and faces are `modified`.
 `linearPattern(shape, step, n)`, `circularPattern(shape, origin, axis, angle, n)`: n copies (the first is the shape itself) fused into one shape; separate copies stay separate solids. `unify(shape)`: merges faces lying on one surface.
-Limits: offsets keep the topology (a face that would vanish gives an error); draft supports planes and cylinders along the pull; see NOTES.md.
+Limits: a face narrower than the offset vanishes (its neighbours meet); `hollow` with `join: 'arc'` also handles inner bodies that change topology further (ribs thinner than twice the wall become solid, overhanging bosses), built from the wall's definition; other topology changes, notably with `join: 'intersection'`, raise `Unsupported` or `Geometry`. Draft supports planes and cylinders along the pull; see NOTES.md.
 
 ## Queries, native files, undo/redo, STL (milestone 7)
 `distance(a, b)` → `{distance, pointA, pointB, shapeA, shapeB}`: minimum distance between any two shapes, with the closest points and the sub-shapes (vertex, edge or face) they lie on; 0 when the shapes touch or one lies inside a solid (as OCCT BRepExtrema_DistShapeShape). `closestPoint(shape, p)` → `{distance, point, shape}`.
