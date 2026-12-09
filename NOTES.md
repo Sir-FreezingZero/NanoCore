@@ -708,3 +708,35 @@ The reverse-order retry of a blend's cut is gone. Its causes:
   the parity fallback, a gap below tolerance. Edges used by four faces (edge contact, e.g.
   a torus tangent to a face along a circle) and zero-length one-sided segments (near-
   coincident samples merged in one face only) are legitimate, not gaps.
+
+### Face boundaries that cross themselves in (u, v) (mesh::untangle)
+
+Edges are sampled once (shared by both faces), then each face's (u, v) boundary is
+triangulated. Where two boundary curves of a face meet tangentially the polygon could
+cross itself, and cdt then lost a constraint: open mesh edges, sometimes a whole straight
+edge (open length 25 to 60 on parts whose gap is 1e-9). Two causes, two remedies, before
+any face is triangulated:
+- Curves meeting tangentially sampled at different rates (a circle touching a larger one
+  from inside: the larger one's chords cut across the smaller one near the tangent
+  point). Where chords of a face's boundary cross, the longer one is halved in its own
+  edge (so both faces keep the same samples); up to 12 rounds. Chords whose ends are one
+  point (cdt's merge distance, or the entities' tolerance) do not count, nor pairs of
+  chords that are whole straight pcurves (they cannot cross in a valid face, and skipping
+  them keeps polyhedral parts at their old speed: a sweep over all chords cost model A
+  14 -> 25 ms in wasm; a uniform grid was worse on star-shaped boundaries).
+- Chords that only cross within tolerance (a flat tangency: a section curve weaving about
+  a straight edge by 1e-9; an edge ending within its vertex's tolerance): halving cannot
+  part them. The end of one chord lying across the other is moved back across it in that
+  face's (u, v) only; its 3D point, and the samples shared with the neighbour face, stay.
+  The moves are an alternative the triangulation decides on: a face is triangulated as
+  sampled, and only if cdt leaves constraints missing is it redone with the moves, kept if
+  fewer are missing. (Judging by a count of crossings and near-touches was not enough:
+  on f3_104, a torus touching a plane along a circle, the moves lowered the count but
+  left a straight edge of length 20 unrecoverable.)
+The triangulation reuses untangle's uses and (u, v) samples instead of evaluating them
+again. On the 54 fuzz parts that had open mesh edges: total open length 488 -> 52, 33 ->
+17 parts (f11_40: 38 open edges -> what lies within its tangent vertex's tolerance).
+Left: straight edges of length 5 to 15 on f11_64, f6_112, f2_118, f3_94, f3_46, f7_186,
+where a curve's samples lie on the straight edge itself (a torus touching a plane along a
+circle: no crossing to remove; cdt would have to split the constraint at those points,
+and the faces then meet along the edge without shared points).

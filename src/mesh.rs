@@ -230,9 +230,15 @@ impl Tri {
 /// Constrained Delaunay triangulation. `segs` are constraint edges (point indices);
 /// returns triangles inside the constraint loops (crossing parity), CCW.
 pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
+    Ok(cdt_n(p, segs)?.0)
+}
+
+/// cdt, and how many constraints it could not make edges (then the triangles are
+/// classified one by one, and the mesh is not closed along those).
+fn cdt_n(p: &[V2], segs: &[[u32; 2]]) -> R<(Vec<[u32; 3]>, usize)> {
     let n = p.len();
     if n < 3 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let mut lo = [INF2, INF2];
     let mut hi = [-INF2, -INF2];
@@ -448,9 +454,10 @@ pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
     // a constraint still missing would let the parity below leak across it: then each
     // triangle is classified on its own, by the parity of the boundary segments crossed
     // by a ray from its centroid
-    if cons.iter().any(|&cb| !t.has_edge((cb >> 32) as u32, cb as u32)) {
+    let missing = cons.iter().filter(|&&cb| !t.has_edge((cb >> 32) as u32, cb as u32)).count();
+    if missing > 0 {
         let sg: Vec<(V2, V2)> = cons.iter().map(|&cb| (pts[(cb >> 32) as usize], pts[(cb & 0xffff_ffff) as usize])).collect();
-        return Ok(t.v.iter().filter(|v| v.iter().all(|&q| q < n as u32)).filter(|v| {
+        return Ok((t.v.iter().filter(|v| v.iter().all(|&q| q < n as u32)).filter(|v| {
             let c = [(pts[v[0] as usize][0] + pts[v[1] as usize][0] + pts[v[2] as usize][0]) / 3.0, (pts[v[0] as usize][1] + pts[v[1] as usize][1] + pts[v[2] as usize][1]) / 3.0];
             let mut inside = false;
             for &(a, b) in &sg {
@@ -459,7 +466,7 @@ pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
                 }
             }
             inside
-        }).copied().collect());
+        }).copied().collect(), missing));
     }
     // inside/outside by crossing parity from the super triangle
     let is_con = |a: u32, b: u32| { let k = key(a, b); let i = lower_bound(&cons, k); i < cons.len() && cons[i] == k };
@@ -492,7 +499,7 @@ pub fn cdt(p: &[V2], segs: &[[u32; 2]]) -> R<Vec<[u32; 3]>> {
             }
         }
     }
-    Ok(t.v.iter().zip(depth.iter()).filter(|(v, d)| **d % 2 == 1 && v.iter().all(|&q| q < n as u32)).map(|(v, _)| *v).collect())
+    Ok((t.v.iter().zip(depth.iter()).filter(|(v, d)| **d % 2 == 1 && v.iter().all(|&q| q < n as u32)).map(|(v, _)| *v).collect(), 0))
 }
 
 const INF2: f64 = f64::INFINITY;
@@ -530,6 +537,213 @@ fn face_steps(st: &Store, s: u32, r: [f64; 4], defl: f64, ang: f64) -> [f64; 2] 
     h
 }
 
+/// Edge samples such that no face's boundary polygon crosses itself in (u, v): where two
+/// boundary chords cross (two curves of a loop meeting tangentially, sampled at different
+/// rates, e.g. a circle touching a larger one from inside), the longer chord is halved in
+/// its own edge, so both faces of that edge keep the same samples. A few rounds; what
+/// still crosses (curves with equal curvature at a tangency) is left to the parity
+/// classification in cdt.
+#[inline]
+fn sub2(a: V2, b: V2) -> V2 {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+/// Distance from p to the segment s.
+fn seg_dist3(p: V3, s: [V3; 2]) -> f64 {
+    let d = sub(s[1], s[0]);
+    let l2 = dot(d, d);
+    let t = if l2 > 0.0 { (dot(sub(p, s[0]), d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    len(sub(p, add(s[0], scale(d, t))))
+}
+
+/// A face's uses, the (u, v) of each use's samples, and moves of samples (use, sample,
+/// (u, v)) that take crossings within tolerance out of the polygon.
+type Bound = (Vec<mass::Use>, Vec<Vec<V2>>, Vec<(u32, u32, V2)>);
+
+/// Returns, per face (in mass::face_uses order), its uses and the (u, v) of each use's
+/// samples in edge order (a degenerate edge: its pcurve's two ends), for the
+/// triangulation to reuse.
+fn untangle(st: &Store, root: S, eslot: &crate::build::M, ets: &mut [Vec<f64>]) -> R<Vec<Bound>> {
+    let g = &st.g;
+    let faces = mass::face_uses(st, root);
+    let mut cache: Vec<Bound> = Vec::with_capacity(faces.len());
+    // a boundary chord: (u, v) ends, 3D ends, the tolerance its ends are known to (edge
+    // and vertex tolerances), and the edge slot and sample interval it can be halved in
+    struct Sg {
+        q: [V2; 2],
+        tol: f64,
+        slot: u32,
+        k: u32,
+        // 3D curve and parameters of the ends (NONE: a degenerate edge at vertex v)
+        c: u32,
+        t: [f64; 2],
+        v: u32,
+        // the chord is its whole edge and the edge's pcurve is a straight line: two such
+        // chords of a valid face do not cross
+        exact: bool,
+        // the face's use it belongs to, and that use's sample count (the chord joins the
+        // use's samples k and k + 1)
+        ui: u32,
+        ns: u32,
+    }
+    // the last round only records the samples of the final edges
+    const ROUNDS: usize = 12;
+    for round in 0..=ROUNDS {
+        let mut req: Vec<(u32, u32)> = Vec::new();
+        // (face, use, sample, new (u, v)) for crossings within tolerance
+        let mut nudge: Vec<(u32, u32, u32, V2)> = Vec::new();
+        cache.clear();
+        for (fi, f) in faces.iter().enumerate() {
+            let us = mass::uses(st, *f)?;
+            let mut sg: Vec<Sg> = Vec::new();
+            let mut uvs: Vec<Vec<V2>> = Vec::with_capacity(us.len());
+            for u in &us {
+                let ed = &st.e[u.e.i()];
+                let tol = ed.tol.max(st.v[ed.v[0] as usize].tol).max(st.v[ed.v[1] as usize].tol);
+                let slot = eslot.get(u.e.idx()).unwrap();
+                if ed.c == NONE {
+                    let a = eval::curve2(g, u.c2, u.t0)[0];
+                    let b = eval::curve2(g, u.c2, u.t1)[0];
+                    sg.push(Sg { q: [a, b], tol, slot: NONE, k: 0, c: NONE, t: [0.0; 2], v: ed.v[0], exact: matches!(g.curves2[u.c2 as usize], crate::geom::Curve2::Line { .. }), ui: uvs.len() as u32, ns: 2 });
+                    uvs.push(alloc::vec![a, b]);
+                    continue;
+                }
+                let ts = &ets[slot as usize];
+                let qs: Vec<V2> = ts.iter().map(|&t| eval::curve2(g, u.c2, t)[0]).collect();
+                let exact = ts.len() == 2 && matches!(g.curves2[u.c2 as usize], crate::geom::Curve2::Line { .. });
+                for k in 1..ts.len() {
+                    sg.push(Sg { q: [qs[k - 1], qs[k]], tol, slot, k: k as u32 - 1, c: ed.c, t: [ts[k - 1], ts[k]], v: NONE, exact, ui: uvs.len() as u32, ns: ts.len() as u32 });
+                }
+                uvs.push(qs);
+            }
+            cache.push((us, uvs, Vec::new()));
+            if sg.len() < 4 || round == ROUNDS || sg.iter().all(|x| x.exact) {
+                continue;
+            }
+            // ends that are one point: within cdt's merge distance in (u, v) (1e-8 of the
+            // face's extent), or within the entities' tolerance in space (two uses meeting
+            // at a vertex end within rounding, or within the vertex's tolerance, of each
+            // other; chords from that vertex do not cross beyond what the topology knows)
+            let (mut bl, mut bh) = ([INF2; 2], [-INF2; 2]);
+            for x in &sg {
+                for q in x.q {
+                    bl = [min(bl[0], q[0]), min(bl[1], q[1])];
+                    bh = [max(bh[0], q[0]), max(bh[1], q[1])];
+                }
+            }
+            let tuv = 1e-8 * max(bh[0] - bl[0], bh[1] - bl[1]);
+            let p3 = |x: &Sg| -> [V3; 2] {
+                if x.c == NONE {
+                    let p = st.v[x.v as usize].p;
+                    [p, p]
+                } else {
+                    [eval::curve(g, x.c, x.t[0]).p, eval::curve(g, x.c, x.t[1]).p]
+                }
+            };
+            let lo = |x: &Sg| min(x.q[0][0], x.q[1][0]);
+            let mut ord: Vec<u32> = (0..sg.len() as u32).collect();
+            ord.sort_by(|&i, &j| lo(&sg[i as usize]).partial_cmp(&lo(&sg[j as usize])).unwrap_or(core::cmp::Ordering::Equal));
+            for (oi, &i) in ord.iter().enumerate() {
+                let a = &sg[i as usize];
+                let (ax1, ay0, ay1) = (max(a.q[0][0], a.q[1][0]), min(a.q[0][1], a.q[1][1]), max(a.q[0][1], a.q[1][1]));
+                for &j in &ord[oi + 1..] {
+                    let b = &sg[j as usize];
+                    if lo(b) > ax1 {
+                        break;
+                    }
+                    if a.exact && b.exact {
+                        continue;
+                    }
+                    if max(b.q[0][1], b.q[1][1]) < ay0 || min(b.q[0][1], b.q[1][1]) > ay1 {
+                        continue;
+                    }
+                    let near = |i: usize, j: usize| abs(a.q[i][0] - b.q[j][0]) <= tuv && abs(a.q[i][1] - b.q[j][1]) <= tuv;
+                    if near(0, 0) || near(0, 1) || near(1, 0) || near(1, 1) {
+                        continue;
+                    }
+                    let (o1, o2) = (orient(a.q[0], a.q[1], b.q[0]), orient(a.q[0], a.q[1], b.q[1]));
+                    let (o3, o4) = (orient(b.q[0], b.q[1], a.q[0]), orient(b.q[0], b.q[1], a.q[1]));
+                    if !(o1 * o2 < 0.0 && o3 * o4 < 0.0) {
+                        continue;
+                    }
+                    let (pa, pb) = (p3(a), p3(b));
+                    let t = a.tol.max(b.tol);
+                    // ends within tolerance of each other, or chords that come within
+                    // tolerance of each other in space (a flat tangency: a section curve
+                    // weaving about a line), only cross within the accuracy the topology
+                    // knows: halving would not part them. The crossing is then taken out of
+                    // this face's (u, v) polygon instead: the end of one chord lying across
+                    // the other is moved back across it, in this face only (its 3D point
+                    // and the samples shared with the neighbour face stay)
+                    if (0..2).any(|i| (0..2).any(|j| len(sub(pa[i], pb[j])) <= t)) || seg_dist3(pa[0], pb) <= t || seg_dist3(pa[1], pb) <= t || seg_dist3(pb[0], pa) <= t || seg_dist3(pb[1], pa) <= t {
+                        let mut best: Option<(f64, u32, u32, V2)> = None;
+                        for (x, y) in [(a, b), (b, a)] {
+                            if x.c == NONE {
+                                continue;
+                            }
+                            let d = sub2(y.q[1], y.q[0]);
+                            let l = sqrt(d[0] * d[0] + d[1] * d[1]);
+                            if !(l > 0.0) {
+                                continue;
+                            }
+                            let nn = [-d[1] / l, d[0] / l];
+                            for i in 0..2 {
+                                let idx = x.k + i as u32;
+                                if idx == 0 || idx + 1 >= x.ns {
+                                    continue;
+                                }
+                                let p = x.q[i];
+                                let w = sub2(p, y.q[0]);
+                                let tt = (w[0] * d[0] + w[1] * d[1]) / (l * l);
+                                if !(-1e-9..=1.0 + 1e-9).contains(&tt) {
+                                    continue;
+                                }
+                                let h = w[0] * nn[0] + w[1] * nn[1];
+                                // over to the side of the chord's other end, clear of cdt's
+                                // merge distance
+                                let push = 2.0 * abs(h) + 4.0 * tuv;
+                                let q = [p[0] - h.signum() * push * nn[0], p[1] - h.signum() * push * nn[1]];
+                                if best.map_or(true, |bb| abs(h) < bb.0) {
+                                    best = Some((abs(h), x.ui, idx, q));
+                                }
+                            }
+                        }
+                        if let Some((_, ui, idx, q)) = best {
+                            nudge.push((fi as u32, ui, idx, q));
+                        }
+                        continue;
+                    }
+                    // halve the longer chord (one that can be halved)
+                    let (la, lb) = (len(sub(pa[1], pa[0])), len(sub(pb[1], pb[0])));
+                    let pick = if a.slot == NONE { b } else if b.slot == NONE { a } else if la >= lb { a } else { b };
+                    if pick.slot != NONE {
+                        req.push((pick.slot, pick.k));
+                    }
+                }
+            }
+        }
+        if req.is_empty() || round == ROUNDS {
+            // the moves are an alternative: the triangulation tries them where the
+            // samples as they are leave constraints it cannot make edges
+            for (fi, ui, idx, q) in nudge {
+                cache[fi as usize].2.push((ui, idx, q));
+            }
+            break;
+        }
+        req.sort_unstable();
+        req.dedup();
+        for &(slot, k) in req.iter().rev() {
+            let ts = &mut ets[slot as usize];
+            if ts.len() >= MAX_FACE_BOUNDARY {
+                continue;
+            }
+            let m = 0.5 * (ts[k as usize] + ts[k as usize + 1]);
+            ts.insert(k as usize + 1, m);
+        }
+    }
+    Ok(cache)
+}
+
 pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
     st.chk(root, None)?;
     if !(defl > 0.0) || !(ang > 0.0) {
@@ -547,10 +761,15 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
     // per edge: params and gids (endpoints are vertex gids)
     let edges = st.explore(root, Kind::Edge);
     let mut eslot = crate::build::M::default();
-    let mut eparams: Vec<(Vec<f64>, Vec<u32>, Vec<V3>)> = Vec::new();
+    let mut ets: Vec<Vec<f64>> = Vec::with_capacity(edges.len());
     for e in &edges {
+        eslot.set(e.idx(), ets.len() as u32);
+        ets.push(edge_params(st, *e, defl, ang));
+    }
+    let boundaries = untangle(st, root, &eslot, &mut ets)?;
+    let mut eparams: Vec<(Vec<f64>, Vec<u32>, Vec<V3>)> = Vec::with_capacity(edges.len());
+    for (e, ts) in edges.iter().zip(ets) {
         let ed = &st.e[e.i()];
-        let ts = edge_params(st, *e, defl, ang);
         if next_gid as usize + ts.len() > MAX_EDGE_POINTS {
             return fail(Code::Limit, e.0, ts.len() as f64);
         }
@@ -574,19 +793,14 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
             }
             m.edges.push([e.0, first, ps.len() as u32]);
         }
-        eslot.set(e.idx(), eparams.len() as u32);
         eparams.push((ts, gid, ps));
     }
-    for f in mass::face_uses(st, root) {
+    for (f, (us, uvs, moves)) in mass::face_uses(st, root).into_iter().zip(boundaries) {
         let s = st.f[f.i()].s;
-        let us = mass::uses(st, f)?;
-        // uv box from boundary samples
-        let loops0 = mass::uv_loops(st, f, 1)?;
+        // uv box from the boundary samples
         let mut r = [INF2, -INF2, INF2, -INF2];
-        for l in &loops0 {
-            for p in l {
-                r = [min(r[0], p[0]), max(r[1], p[0]), min(r[2], p[1]), max(r[3], p[1])];
-            }
+        for p in uvs.iter().flatten() {
+            r = [min(r[0], p[0]), max(r[1], p[0]), min(r[2], p[1]), max(r[3], p[1])];
         }
         let mut h = face_steps(st, s, r, defl, ang);
         // boundary points
@@ -596,6 +810,8 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
         let mut segs: Vec<[u32; 2]> = Vec::new();
         let mut wire = u32::MAX;
         let mut loop_start = 0usize;
+        // where each use's samples went in uv (for the moves)
+        let mut upos: Vec<Vec<u32>> = alloc::vec![Vec::new(); us.len()];
         for (ui, u) in us.iter().enumerate() {
             if u.wire != wire {
                 wire = u.wire;
@@ -618,9 +834,11 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
                     p3.push(ps[0]);
                 }
             } else {
+                upos[ui] = alloc::vec![u32::MAX; cnt];
                 for j in 0..cnt - 1 {
                     let idx = if rev { cnt - 1 - j } else { j };
-                    uv.push(eval::curve2(g, u.c2, ts[idx])[0]);
+                    upos[ui][idx] = uv.len() as u32;
+                    uv.push(uvs[ui][idx]);
                     gids.push(gs[idx]);
                     p3.push(ps[idx]);
                 }
@@ -739,7 +957,24 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
             return fail(Code::Limit, f.0, uv.len() as f64);
         }
         let mut scaled: Vec<V2> = uv.iter().map(|q| [q[0] * mu, q[1] * mv]).collect();
-        let mut tris = cdt(&scaled, &segs)?;
+        let (mut tris, miss) = cdt_n(&scaled, &segs)?;
+        if miss > 0 && !moves.is_empty() {
+            let mut alt = scaled.clone();
+            let mut uv2 = uv.clone();
+            for &(ui, idx, q) in &moves {
+                let k = upos[ui as usize].get(idx as usize).copied().unwrap_or(u32::MAX);
+                if k != u32::MAX {
+                    alt[k as usize] = [q[0] * mu, q[1] * mv];
+                    uv2[k as usize] = q;
+                }
+            }
+            let (t2, m2) = cdt_n(&alt, &segs)?;
+            if m2 < miss {
+                tris = t2;
+                scaled = alt;
+                uv = uv2;
+            }
+        }
         // refinement: a triangle whose middle is more than 1.5x the deflection off the
         // surface, along the normal (large triangles next to the boundary, where the grid
         // keeps its distance) gets a point there; a few rounds, each kept only if it

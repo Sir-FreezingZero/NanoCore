@@ -619,6 +619,38 @@ fn meshes_of_mirrored_and_hollowed_parts_close() {
     check(&st, a, 1);
 }
 
+/// A face whose boundary has two circles touching from inside: a torus cut by a plane
+/// through its axis leaves its tube's circle (r 2.5) inside a larger circle (r 5)
+/// touching it (blend seed 11 part 40). Sampled at different rates, the larger circle's
+/// chords cut across the smaller one near the tangent point; the boundary polygon
+/// crossed itself and the mesh had 38 open edges. Edge samples are now added where
+/// chords of a face's boundary cross (mesh::untangle); what is left lies within the
+/// tangent vertex's tolerance (the circles end 5e-7 from it).
+#[test]
+fn mesh_of_circles_touching_from_inside() {
+    let mut st = Store::new();
+    let mut a = mk(&mut st, T::Bx(32.5, 25., 30., [0.; 3]));
+    let c = mk(&mut st, T::To(5., 2.5, [25., 5., 12.5], [0., 1., 0.]));
+    a = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    let es = in_boxes(&st, a, Kind::Edge, &[[25. - 1e-6, 10. - 1e-6, 5. - 1e-6, 35. + 1e-6, 15. + 1e-6, 30. + 1e-6]]);
+    // (the fuzz part's chamfer was optional; its box selects no edge)
+    assert!(es.is_empty());
+    let c = mk(&mut st, T::Bx(10., 2.5, 25., [27.5, 0., 10.]));
+    a = boolean(&mut st, Op::Fuse, &[a, c], 0.0).unwrap();
+    let c = mk(&mut st, T::To(12.5, 2.5, [22.5, 22.5, 22.5], [0., 0., 1.]));
+    a = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    let c = mk(&mut st, T::Cy(5., 20., [5., 5., 20.], [1., 0., 0.]));
+    a = boolean(&mut st, Op::Cut, &[a, c], 0.0).unwrap();
+    assert!(nano_kernel::valid::check(&st, a).ok());
+    let v = mass::props(&st, a).unwrap().volume;
+    let m = nano_kernel::mesh::tessellate(&st, a, 0.01, 0.3).unwrap();
+    let (open, bad) = m.manifold_errors();
+    println!("volume {:.6} (OCCT 22035.287) mesh {:.6} manifold {:?}", v, m.volume(), (open, bad));
+    assert!((v - 22035.287).abs() < 1e-3);
+    assert!(open + bad <= 5, "{:?}", (open, bad));
+    assert!((m.volume() - v).abs() < 2e-4 * v);
+}
+
 /// Curves leaving a loop node are ordered where they part by more than their
 /// tolerances (exits from a disc around the node grown until they do), not by angle
 /// windows: a sphere fused over a box corner already cut by a torus and a cylinder, then
@@ -908,4 +940,22 @@ fn debug_open_mesh_edges() {
             println!("{:?} {:?} {:?} -> {:?}", k, v, p(k.0), p(k.1));
         }
     }
+}
+
+/// Timing: the benchmark's model A (an extruded 998-point star) tessellated at 0.1.
+#[test]
+#[ignore]
+fn time_mesh_model_a() {
+    let mut st = Store::new();
+    let pts: Vec<V3> = (0..998).map(|i| { let a = 2.0 * core::f64::consts::PI * i as f64 / 998.0; let r = if i % 2 == 1 { 30.0 } else { 50.0 }; [r * a.cos(), r * a.sin(), 0.0] }).collect();
+    let s = prism(&mut st, &pts, [0., 0., 10.]);
+    let mut t = Vec::new();
+    for _ in 0..15 {
+        let a = std::time::Instant::now();
+        let m = nano_kernel::mesh::tessellate(&st, s, 0.1, 0.5).unwrap();
+        t.push(a.elapsed().as_secs_f64() * 1e3);
+        assert!(m.tri.len() > 0);
+    }
+    t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!("model A tessellate median {:.3} ms", t[7]);
 }
