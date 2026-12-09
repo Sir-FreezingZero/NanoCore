@@ -129,7 +129,7 @@ pub fn nseg(g: &Geo, u: &Use, st: [f64; 2]) -> usize {
         }
         Curve2::Nurbs(h) => {
             let d = g.domain(h, 0);
-            (span / (d[1] - d[0]) * 3.0 * (h.n[0] - h.deg[0] as u32) as f64).max(span / SEG)
+            (span / (d[1] - d[0]) * (h.n[0] - h.deg[0] as u32) as f64).max(span / SEG)
         }
     };
     let n = if n.is_finite() { n } else { 1.0 };
@@ -247,6 +247,20 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
         }
     };
     let (ku, kv) = (sk(0), sk(1));
+    let trig = matches!(g.surfs[s as usize], Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Revolution { .. });
+    // the nine sample angles and sin, cos of m times them (m = 1..4); multiples of uref
+    let mut tab = ([0.0f64; 9], [[0.0f64; 9]; 4], [[0.0f64; 9]; 4]);
+    if trig {
+        for k in 0..9 {
+            tab.0[k] = 2.0 * PI * k as f64 / 9.0;
+            for m in 0..4 {
+                let (sn, cs) = sincos((m + 1) as f64 * tab.0[k]);
+                tab.1[m][k] = sn;
+                tab.2[m][k] = cs;
+            }
+        }
+    }
+    let mut ra: Option<[(f64, f64); 4]> = None;
     for u in &us {
         let n = if fast { nseg(g, u, stp).min(2) } else { nseg(g, u, stp) };
         // breakpoints: pcurve knots and the points where the pcurve crosses surface knots,
@@ -291,6 +305,47 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
                     }
                     let wv = w * d[1];
                     if wv == 0.0 {
+                        return;
+                    }
+                    // on a surface of revolution about its frame (u the angle) every
+                    // integrand is a trigonometric polynomial of degree <= 4 in u (points
+                    // and normals linear in cos u, sin u; |n| free of u): nine samples at
+                    // this v give it exactly, and its integral from uref to p[0] in closed form
+                    if trig {
+                        let mut c = [[0.0f64; 14]; 9];
+                        for (k, ck) in c.iter_mut().enumerate() {
+                            let e = eval::surf(g, s, tab.0[k], p[1]);
+                            integrand(&e, sgn, c0, 1.0, ck);
+                        }
+                        // sin m x, cos m x for m = 1..4 by the double-angle recurrence
+                        let mult = |x: f64| {
+                            let (s1, c1) = sincos(x);
+                            let mut r = [(s1, c1); 4];
+                            for m in 1..4 {
+                                let (sp, cp) = r[m - 1];
+                                r[m] = (sp * c1 + cp * s1, cp * c1 - sp * s1);
+                            }
+                            r
+                        };
+                        let ma = *ra.get_or_insert_with(|| mult(uref));
+                        let mb = mult(p[0]);
+                        for j in 0..14 {
+                            let mut mean = 0.0;
+                            for ck in &c {
+                                mean += ck[j];
+                            }
+                            let mut tot = mean / 9.0 * (p[0] - uref);
+                            for m in 0..4 {
+                                let (mut ac, mut bc) = (0.0, 0.0);
+                                for (k, ck) in c.iter().enumerate() {
+                                    ac += ck[j] * tab.2[m][k];
+                                    bc += ck[j] * tab.1[m][k];
+                                }
+                                let mf = (m + 1) as f64;
+                                tot += (2.0 / 9.0) * (ac * (mb[m].0 - ma[m].0) - bc * (mb[m].1 - ma[m].1)) / mf;
+                            }
+                            acc[j] += wv * tot;
+                        }
                         return;
                     }
                     // inner integral along u from uref to p[0] at fixed v, cut at u knots

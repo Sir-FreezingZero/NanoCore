@@ -11,6 +11,7 @@ Score = capabilities implemented AND verified by passing tests, divided by total
 - Transforms: translate, rotate, scale, mirror
 - STEP AP203/AP214 import and export (geometry and topology)
 - Tessellation with controllable deflection and angle
+- Realistic parts battery (tools/realistic_defs.json, 18 designer-style parts: brackets, flange, shaft, enclosure with bosses, pocketed plates, knob, shelled cup, ribbed housing, ...): all valid and equal to OCCT
 - Package: dist/ with nano.wasm, nano.js, TypeScript declarations (nano.d.ts, checked with tsc --strict) and package.json (installs and imports as `nano-kernel`); guide in docs/GETTING_STARTED.md
 - Mass properties (volume, area, center of mass, inertia), bounding boxes, point-in-solid
 - Shape validity checking

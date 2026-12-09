@@ -35,6 +35,13 @@ mkdir -p reports
   echo "== multi-feature and stacked-feature parts (tests/parts/parts.json) built again in OCCT; kernel STEP files read by OCCT (tools/occt_parts.py)"
   python3 tools/occt_parts.py 2>/dev/null
   echo
+  echo "== batteries against OCCT: everyday, free-form, features, corners, realistic parts (tools/*_defs.json)"
+  for d in everyday freeform features corners realistic; do
+    mkdir -p target/fuzz/bat_$d
+    node tools/fuzz_run.mjs tools/${d}_defs.json target/fuzz/bat_$d >/dev/null 2>&1
+    echo "$d: $(python3 tools/occt_fuzz.py tools/${d}_defs.json target/fuzz/bat_$d 2>/dev/null | tail -n 1)"
+  done
+  echo
   echo "== display meshes of the parts against their B-rep faces (tools/mesh_check.mjs)"
   node tools/mesh_check.mjs
   echo

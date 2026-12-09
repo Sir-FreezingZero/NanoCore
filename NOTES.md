@@ -825,3 +825,25 @@ there continue the edge's own faces: they are not walls, the blend ends square t
 an edge continuing a selected one when it borders one of its faces or a face on the same
 surface (before: the chain stopped at the split, 12 more volume than OCCT). e33 now
 9700.327742 vs OCCT 9700.150057 (1.8e-5: OCCT's approximated corner blends).
+
+### Realistic parts battery; mass properties on surfaces of revolution
+
+tools/realistic_defs.json: 18 parts built as a designer would (mounting bracket with hole
+grid and fillets, bracket with gusset and cross holes, flange with bolt circle, shaft
+with keyway and chamfers, pocketed plates with corner and floor fillets, enclosure with
+rounded edges, shell and screw bosses, rounded shelled box with a slot, clevis,
+countersunk plate, boss array, revolved knob with grooves, shelled cup, ribbed housing,
+slotted plate, stepped bore block, tee bracket, lofted handle). All 18 valid and equal to
+OCCT (tools/test_all.sh runs it with the other batteries).
+
+The knob showed mass properties as slow (790 ms; one grooved cone face 713 ms). Green's
+theorem integrates across u for every Gauss point of the boundary; that inner integral
+was Gauss over segments of pi/8 (256 surface evaluations for a full turn). On a cylinder,
+cone, sphere, torus or surface of revolution, u is the angle: points and normals are
+linear in cos u, sin u and |n| does not depend on u, so every integrand (area, volume,
+moments, inertia) is a trigonometric polynomial of degree <= 4 in u: nine samples give it
+exactly and its integral in closed form (sample angles' sines and cosines tabled per
+face, multiples of u by recurrence). Fitted pcurves also get one Gauss segment per knot
+span instead of three (the integrand is smooth within a span). Knob: mass 790 -> 146 ms,
+its Booleans 245/106 -> 144/63 ms (they use face integrals); every fuzz part and battery
+unchanged to 1e-9 in volume, 1e-8 in area.

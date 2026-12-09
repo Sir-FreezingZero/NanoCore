@@ -1392,3 +1392,37 @@ fn fillet_chain_across_coplanar_faces() {
     println!("volume {:.9} (OCCT 9700.150057)", v);
     assert!((v - 9700.150057).abs() < 2e-5 * v);
 }
+
+/// Timing: the realistic battery's knob (a revolved profile, eight grooves, a bore).
+#[test]
+#[ignore]
+fn time_knob() {
+    let mut st = Store::new();
+    let prof = [[0., 0., 0.], [20., 0., 0.], [20., 0., 6.], [16., 0., 14.], [6., 0., 16.], [6., 0., 26.], [0., 0., 26.]];
+    let w = polygon(&mut st, &prof, true).unwrap();
+    let f = planar_face(&mut st, &[w]).unwrap();
+    let k = revolve(&mut st, f, [0.; 3], [0., 0., 1.], 2.0 * core::f64::consts::PI).unwrap();
+    let t0 = std::time::Instant::now();
+    let mut tools = vec![k];
+    for i in 0..8 {
+        let a = i as f64 * core::f64::consts::PI / 4.0;
+        tools.push(cylinder(&mut st, fr([21. * a.cos(), 21. * a.sin(), -1.], [0., 0., 1.]), 2.5, 10.).unwrap());
+    }
+    let r = boolean(&mut st, Op::Cut, &tools, 0.0).unwrap();
+    let t1 = t0.elapsed().as_secs_f64() * 1e3;
+    let c = cylinder(&mut st, fr([0., 0., 16.], [0., 0., 1.]), 3., 12.).unwrap();
+    let t2 = std::time::Instant::now();
+    let r = boolean(&mut st, Op::Cut, &[r, c], 0.0).unwrap();
+    let tb = t2.elapsed().as_secs_f64() * 1e3;
+    let t3 = std::time::Instant::now();
+    let v = mass::props(&st, r).unwrap().volume;
+    println!("grooves {:.1} ms, bore {:.1} ms, mass {:.1} ms, volume {:.4}", t1, tb, t3.elapsed().as_secs_f64() * 1e3, v);
+    for f in mass::face_uses(&st, r) {
+        let t = std::time::Instant::now();
+        let a = mass::props(&st, f).unwrap().area;
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        if ms > 5.0 {
+            println!("  face {} {} area {:.4} {:.1} ms", f.idx(), format!("{:?}", st.g.surfs[st.f[f.i()].s as usize]).chars().take(50).collect::<String>(), a, ms);
+        }
+    }
+}
