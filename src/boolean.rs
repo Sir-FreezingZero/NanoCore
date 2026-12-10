@@ -644,7 +644,10 @@ impl<'a> B<'a> {
                                         Vec::new()
                                     }
                                 }
-                                _ => isect::curve_curve(&ca, ed.t, &cb, ed2.t, m),
+                                _ => match isect::coplanar(g, ed.c, ed.t, ed2.c, ed2.t, m) {
+                                    Some(v) => v,
+                                    None => isect::curve_curve(&ca, ed.t, &cb, ed2.t, m),
+                                },
                             };
                             for (ta, tb, _) in xs {
                                 let p = eval::curve(&self.st.g, ed.c, ta).p;
@@ -924,6 +927,11 @@ impl<'a> B<'a> {
                                 }
                                 v
                             }
+                            // boxes apart by more than tol: no crossing
+                            _ if match (eval::curve_hull(g, ci, brs[i].t[0], brs[i].t[1]), eval::curve_hull(g, cj, brs[j].t[0], brs[j].t[1])) {
+                                (Some(x), Some(y)) => (0..3).any(|k| x[k] > y[k + 3] + tol || y[k] > x[k + 3] + tol),
+                                _ => false,
+                            } => Vec::new(),
                             _ => isect::curve_curve(&fa_, brs[i].t, &fb_, brs[j].t, tol),
                         };
                         for (ti, tj, _) in xs {
@@ -1525,22 +1533,70 @@ impl<'a> B<'a> {
             let (t0, t1) = if from_end { (h.t[1], h.t[0]) } else { (h.t[0], h.t[1]) };
             let at = |t: f64| eval::curve2(g, h.c2, t)[0];
             let f = |q: V2| { let (x, y) = ((q[0] - p[0]) / un[0], (q[1] - p[1]) / un[1]); sqrt(x * x + y * y) };
-            // outward in halving steps from the node, then bisection to the crossing
+            // outward in halving steps from the node, then to the crossing by regula falsi
+            // (Illinois: the end kept twice has its value halved), the bracket kept
+            // (starting a few halvings inside where the curve's speed at the node says it
+            // leaves the disc, and further in while that is still outside)
+            let tk = |k: usize| t0 + (t1 - t0) * f64::from_bits((1023 - k as u64) << 52);
+            let d0 = eval::curve2(g, h.c2, t0)[1];
+            let sp = sqrt((d0[0] / un[0]) * (d0[0] / un[0]) + (d0[1] / un[1]) * (d0[1] / un[1])) * abs(t1 - t0);
+            let mut ks = 52usize;
+            if sp > 0.0 && sp.is_finite() {
+                let (mut x, q) = (1.0f64, rho / sp / 8.0);
+                ks = 0;
+                while x > q && ks < 52 {
+                    x *= 0.5;
+                    ks += 1;
+                }
+            }
             let mut lo = t0;
-            for k in (0..=52).rev() {
-                let t = t0 + (t1 - t0) * f64::from_bits((1023 - k as u64) << 52);
-                if f(at(t)) >= rho {
-                    let mut hi = t;
-                    for _ in 0..60 {
-                        let m = 0.5 * (lo + hi);
+            let mut glo = f(at(t0)) - rho;
+            while ks < 52 {
+                let g_ = f(at(tk(ks))) - rho;
+                if g_ < 0.0 {
+                    lo = tk(ks);
+                    glo = g_;
+                    break;
+                }
+                ks += 1;
+            }
+            let top = if ks < 52 { ks } else { 53 };
+            for k in (0..top).rev() {
+                let t = tk(k);
+                let gt = f(at(t)) - rho;
+                if gt >= 0.0 {
+                    let (mut hi, mut ghi) = (t, gt);
+                    let mut side = 0i8;
+                    for _ in 0..100 {
+                        let m = if glo < 0.0 && ghi > 0.0 { (lo * ghi - hi * glo) / (ghi - glo) } else { 0.5 * (lo + hi) };
+                        let m = if m > lo.min(hi) && m < lo.max(hi) { m } else { 0.5 * (lo + hi) };
                         if m == lo || m == hi {
                             break;
                         }
-                        if f(at(m)) >= rho { hi = m } else { lo = m }
+                        let gm = f(at(m)) - rho;
+                        if gm >= 0.0 {
+                            hi = m;
+                            ghi = gm;
+                            if side == 1 {
+                                glo *= 0.5;
+                            }
+                            side = 1;
+                        } else {
+                            lo = m;
+                            glo = gm;
+                            if side == -1 {
+                                ghi *= 0.5;
+                            }
+                            side = -1;
+                        }
+                        if ghi == 0.0 || abs(hi - lo) <= 1e-15 * abs(t1 - t0) {
+                            break;
+                        }
                     }
                     return (at(hi), false);
                 }
                 lo = t;
+                glo = gt;
             }
             (at(t1), true)
         };

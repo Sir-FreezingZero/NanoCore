@@ -379,7 +379,8 @@ pub fn dist(a: V3, b: V3) -> f64 {
 /// Unit vector, or None if shorter than `eps`.
 /// Real roots of the polynomial c[0] + c[1] x + ... (sorted): each monotone stretch
 /// between its derivative's roots (inside the Cauchy bound) holding a sign change is
-/// bisected to the last bit.
+/// narrowed to the last bit: Newton steps while they stay inside the bracket and halve
+/// it at least, bisection otherwise (the bracket always shrinks, signs decide).
 pub fn poly_roots(c: &[f64]) -> alloc::vec::Vec<f64> {
     let mut n = c.len();
     while n > 0 && c[n - 1] == 0.0 {
@@ -413,14 +414,36 @@ pub fn poly_roots(c: &[f64]) -> alloc::vec::Vec<f64> {
         if (pl < 0.0) == (ph < 0.0) {
             continue;
         }
+        let dp = |x: f64| d.iter().rev().fold(0.0, |s, &k| s * x + k);
+        let (mut x, mut dx) = (0.5 * (lo + hi), hi - lo);
         loop {
-            let x = 0.5 * (lo + hi);
-            if x == lo || x == hi {
+            let px = p(x);
+            if px == 0.0 {
+                lo = x;
+                hi = x;
                 break;
             }
-            if (p(x) < 0.0) == (pl < 0.0) { lo = x } else { hi = x }
+            if (px < 0.0) == (pl < 0.0) { lo = x } else { hi = x }
+            let dpx = dp(x);
+            let nx = x - px / dpx;
+            // Newton when it lands inside and moves less than half the step before
+            if nx > lo && nx < hi && abs(2.0 * px) <= abs(dx * dpx) {
+                dx = abs(nx - x);
+                if nx == x {
+                    break;
+                }
+                x = nx;
+            } else {
+                let mid = 0.5 * (lo + hi);
+                if mid == lo || mid == hi {
+                    break;
+                }
+                dx = 0.5 * (hi - lo);
+                x = mid;
+            }
         }
-        out.push(if abs(p(lo)) <= abs(p(hi)) { lo } else { hi });
+        let best = [x, lo, hi].into_iter().fold((lo, f64::MAX), |b, y| if abs(p(y)) < b.1 { (y, abs(p(y))) } else { b });
+        out.push(best.0);
     }
     out
 }

@@ -1496,3 +1496,15 @@ fn fillet_every_rib_edge() {
     println!("volume {:.9} (reference {:.9})", v, want);
     assert!((v - want).abs() < 1e-9 * v);
 }
+
+/// Timing: every edge of a box filleted (blends battery b01).
+#[test]
+#[ignore]
+fn time_box_fillet() {
+    let mut st = Store::new();
+    let b = mk(&mut st, T::Bx(40., 30., 20., [0.; 3]));
+    let es = in_boxes(&st, b, Kind::Edge, &[[-1., -1., -1., 41., 31., 21.]]);
+    let t0 = std::time::Instant::now();
+    let r = nano_kernel::blend::blend(&mut st, b, &es, nano_kernel::blend::Blend::Fillet(3.0), &[]).unwrap();
+    println!("fillet {:.1} ms, volume {:.9}", t0.elapsed().as_secs_f64() * 1e3, mass::props(&st, r).unwrap().volume);
+}

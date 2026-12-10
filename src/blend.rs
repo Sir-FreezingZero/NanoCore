@@ -1389,6 +1389,16 @@ fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
         let n = if f.rev() { scale(pf.z, -1.0) } else { pf.z };
         Some((n, m.area_center, m.area))
     };
+    // (each face's key worked out once: the search starts over after every merge)
+    let mut keys: Vec<(u32, Option<(V3, V3, f64)>)> = Vec::new();
+    let mut key_of = |st: &Store, f: S| -> Option<(V3, V3, f64)> {
+        if let Some(k) = keys.iter().find(|k| k.0 == f.0) {
+            return k.1;
+        }
+        let k = key(st, f);
+        keys.push((f.0, k));
+        k
+    };
     'outer: loop {
         for i in 0..tools.len() {
             for j in i + 1..tools.len() {
@@ -1396,9 +1406,9 @@ fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
                 // every cap the two share (a chain closing into a ring shares two)
                 let mut caps: Vec<u32> = Vec::new();
                 for &a in &fi {
-                    let Some((na, ca, aa)) = key(st, a) else { continue };
+                    let Some((na, ca, aa)) = key_of(st, a) else { continue };
                     for &b in &fj {
-                        let Some((nb, cb, ab)) = key(st, b) else { continue };
+                        let Some((nb, cb, ab)) = key_of(st, b) else { continue };
                         if dot(na, nb) < -1.0 + 1e-12 && dist(ca, cb) <= 10.0 * tol && abs(aa - ab) <= 1e-9 * aa.max(1.0) {
                             caps.push(a.idx());
                             caps.push(b.idx());

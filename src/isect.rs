@@ -153,18 +153,22 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
             continue;
         }
         let (mut a, mut b) = (ts[il], ts[ir]);
+        let (mut fa, mut fb) = (sg * hs[il], sg * hs[ir]);
         const R: f64 = 0.618_033_988_749_894_8;
         let (mut c, mut d) = (b - R * (b - a), a + R * (b - a));
         let (mut fc, mut fd) = (sg * h(c), sg * h(d));
+        let mut clear = false;
         for _ in 0..120 {
             if fc < fd {
                 b = d;
+                fb = fd;
                 d = c;
                 fd = fc;
                 c = b - R * (b - a);
                 fc = sg * h(c);
             } else {
                 a = c;
+                fa = fc;
                 c = d;
                 fc = fd;
                 d = a + R * (b - a);
@@ -173,6 +177,19 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
             if b - a < eps {
                 break;
             }
+            // the valley (convex this close in) stays above the tolerance: outside
+            // [c, d] it lies over the secant through c and d, inside it over the secants
+            // through a, c and through d, b
+            let sec = |x0: f64, f0: f64, x1: f64, f1: f64, x: f64| f0 + (f1 - f0) / (x1 - x0) * (x - x0);
+            let lo = sec(c, fc, d, fd, a).min(sec(c, fc, d, fd, b)).min(fc).min(fd);
+            let mid = if a < c && d < b { fc.min(sec(a, fa, c, fc, d)).max(fd.min(sec(d, fd, b, fb, c))) } else { fc.min(fd) };
+            if lo.min(mid) > 2.0 * tol {
+                clear = true;
+                break;
+            }
+        }
+        if clear {
+            continue;
         }
         let mut m = 0.5 * (a + b);
         // at an end sample, only a contact strictly inside the range
@@ -398,6 +415,100 @@ pub fn line_surf(g: &Geo, o: V3, d: V3, t0: f64, t1: f64, s: u32, tol: f64) -> V
 /// Points where two parameterised curves (3D, or 2D embedded with z = 0) come within
 /// `tol`: minima of the distance from samples of `a` to `b`, refined by alternating
 /// projection. Overlapping stretches give their end points. Returns (ta, tb, distance).
+/// Crossings of two curves of g lying in one plane, exactly: a line and a conic (the
+/// quadratic in the line's parameter), or two circles. Ranges as `curve_curve` (points
+/// past an end by no more than tol count, at that end). None when the pair is not of
+/// that kind, or when the curves come within tol of touching (tangent, or crossing at
+/// points that close together): the general search decides those.
+pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64) -> Option<Vec<(f64, f64, f64)>> {
+    // a conic parameter of point (cos, sin) into range (within tol / radius)
+    let conic_t = |r: [f64; 2], th: f64, rad: f64| -> Option<f64> {
+        let t = r[0] + eval::rem(th - r[0], TAU);
+        let slack = tol / rad.max(1e-300);
+        if t <= r[1] + slack {
+            Some(t.min(r[1]))
+        } else if t - TAU >= r[0] - slack {
+            Some(r[0])
+        } else {
+            None
+        }
+    };
+    match (g.curves[ca as usize], g.curves[cb as usize]) {
+        (Curve::Line { o, d }, Curve::Conic { f, a, b }) | (Curve::Conic { f, a, b }, Curve::Line { o, d }) => {
+            let line_first = matches!(g.curves[ca as usize], Curve::Line { .. });
+            let (rl, rc) = if line_first { (ra, rb) } else { (rb, ra) };
+            if abs(dot(d, f.z)) > 1e-12 || abs(dot(sub(o, f.o), f.z)) > 0.1 * tol {
+                return None;
+            }
+            let y = f.y();
+            let w = sub(o, f.o);
+            let (x0, y0, dx, dy) = (dot(w, f.x) / a, dot(w, y) / b, dot(d, f.x) / a, dot(d, y) / b);
+            let qa = dx * dx + dy * dy;
+            let qb = 2.0 * (x0 * dx + y0 * dy);
+            let qc = x0 * x0 + y0 * y0 - 1.0;
+            let disc = qb * qb - 4.0 * qa * qc;
+            if qa <= 0.0 {
+                return None;
+            }
+            // the line's closest approach to the conic, in the conic's normalised metric
+            let tm = -qb / (2.0 * qa);
+            let half = if disc > 0.0 { sqrt(disc) / (2.0 * qa) } else { 0.0 };
+            // tangent or nearly: the general search
+            if half <= 1e3 * tol {
+                let p = madd(o, d, tm);
+                if eval::project_curve(g, if line_first { cb } else { ca }, rc[0], rc[1], p).1 <= 1e3 * tol + 1e3 * tol * half {
+                    return None;
+                }
+                if disc <= 0.0 {
+                    return Some(Vec::new());
+                }
+            }
+            let mut out = Vec::new();
+            for tl in [tm - half, tm + half] {
+                if tl < rl[0] - tol || tl > rl[1] + tol {
+                    continue;
+                }
+                let tl = tl.clamp(rl[0], rl[1]);
+                let q = sub(madd(o, d, tl), f.o);
+                let Some(tc) = conic_t(rc, atan2(dot(q, y) / b, dot(q, f.x) / a), a.max(b)) else { continue };
+                let dd = dist(madd(o, d, tl), eval::curve(g, if line_first { cb } else { ca }, tc).p);
+                out.push(if line_first { (tl, tc, dd) } else { (tc, tl, dd) });
+            }
+            Some(out)
+        }
+        (Curve::Conic { f: f1, a: a1, b: b1 }, Curve::Conic { f: f2, a: a2, b: b2 }) if a1 == b1 && a2 == b2 => {
+            if 1.0 - abs(dot(f1.z, f2.z)) > 1e-12 || abs(dot(sub(f2.o, f1.o), f1.z)) > 0.1 * tol {
+                return None;
+            }
+            let dv = sub(f2.o, f1.o);
+            let dl = len(dv);
+            // the same circle, or concentric, or (nearly) touching: the general search
+            if dl <= 1e3 * tol || abs(dl - (a1 + a2)) <= 1e3 * tol || abs(dl - abs(a1 - a2)) <= 1e3 * tol {
+                return None;
+            }
+            if dl > a1 + a2 || dl < abs(a1 - a2) {
+                return Some(Vec::new());
+            }
+            let u = scale(dv, 1.0 / dl);
+            let v = cross(f1.z, u);
+            let xa = (dl * dl + a1 * a1 - a2 * a2) / (2.0 * dl);
+            let h = sqrt((a1 * a1 - xa * xa).max(0.0));
+            let mut out = Vec::new();
+            for sg in [-1.0, 1.0] {
+                let p = add(madd(f1.o, u, xa), scale(v, sg * h));
+                let (q1, q2) = (sub(p, f1.o), sub(p, f2.o));
+                let t1 = conic_t(ra, atan2(dot(q1, f1.y()), dot(q1, f1.x)), a1);
+                let t2 = conic_t(rb, atan2(dot(q2, f2.y()), dot(q2, f2.x)), a2);
+                if let (Some(t1), Some(t2)) = (t1, t2) {
+                    out.push((t1, t2, dist(eval::curve(g, ca, t1).p, eval::curve(g, cb, t2).p)));
+                }
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) -> (V3, V3), rb: [f64; 2], tol: f64) -> Vec<(f64, f64, f64)> {
     let proj = |q: V3, t: f64| -> f64 {
         // Newton on the foot point of q on b from t, clamped to rb
@@ -425,11 +536,15 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
     const N: usize = 64;
     // coarse foot points of samples of a on b
     let nb = 64;
+    // (b's samples once, not per point of a)
+    let bs: Vec<(f64, V3)> = (0..=nb).map(|j| {
+        let t = rb[0] + (rb[1] - rb[0]) * j as f64 / nb as f64;
+        (t, b(t).0)
+    }).collect();
     let seed_b = |q: V3| -> f64 {
         let mut best = (rb[0], f64::MAX);
-        for j in 0..=nb {
-            let t = rb[0] + (rb[1] - rb[0]) * j as f64 / nb as f64;
-            let d = dist(b(t).0, q);
+        for &(t, p) in &bs {
+            let d = dist(p, q);
             if d < best.1 {
                 best = (t, d);
             }

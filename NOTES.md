@@ -892,3 +892,30 @@ First run: 16 equal to OCCT, 2 errors, 1 difference, 1 that OCCT cannot build. R
 
 Battery now: 20/20 valid; 17 equal to OCCT, b16 (rib) in closed form, b12 (stepped block,
 every edge) without a reference (OCCT segfaults), b18 the chamfer corner convention.
+
+### Blend speed (box every edge 501 -> ~120 ms native; 2.87G -> 1.00G instructions)
+
+Profiling the box with every edge filleted showed four costs, all in the Booleans of the
+blend tools, none in the blend itself:
+
+- math::poly_roots bisected every bracket to the last bit (about 60 halvings, through
+  each derivative level): now safeguarded Newton (Newton while it stays inside the
+  bracket and at least halves the step, bisection otherwise; signs keep the bracket), the
+  same roots. project_curve on a circle no longer solves the conic quartic at all: the
+  feet are along the point's direction (atan2) and opposite.
+- The loop walk's node exits (where each curve leaves a small disc about the node) went
+  outward from 2^-52 of the curve in halvings, then bisected 60 times: now the scan
+  starts a few halvings inside where the curve's speed at the node says it leaves (and
+  goes further in while still outside), and regula falsi (Illinois) finds the crossing.
+- isect::curve_curve sampled curve b 65 times for each of a's 65 samples: once now. Two
+  branches of one surface intersection whose boxes (eval::curve_hull: exact for lines
+  and conics, control points for B-splines) lie apart skip the crossing search.
+- isect::roots' golden-section search of a valley of |h| ran 120 steps even where the
+  valley clearly stays above the tolerance: it stops once the secant bounds of a convex
+  valley (through the bracket's and inner points) are above twice the tolerance.
+- blend::merge_chains recomputed every cap's area and centre for every pair of tools on
+  every restart: each face's key is worked out once.
+
+Also isect::coplanar: a line and a conic, or two circles, in one plane cross in closed
+form (the general search kept for near-tangent pairs). Every fuzz part and battery
+unchanged to 1e-9; blends battery 8.8 s -> 3.5 s, realistic 3.7 s -> 2.1 s (wasm).

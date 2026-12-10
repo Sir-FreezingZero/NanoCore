@@ -605,7 +605,13 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
         let k = a * a - b * b;
         let full = t1 - t0 >= TAU * (1.0 - 1e-12);
         let mut ts = alloc::vec![t0, t1, PI];
-        ts.extend(poly_roots(&[y, 2.0 * (k - x), 0.0, -2.0 * (k + x), -y]).into_iter().map(|u| 2.0 * atan(u)));
+        if k == 0.0 {
+            // a circle: the stationary points are along q's direction and opposite
+            let t = atan2(y, x);
+            ts.extend_from_slice(&[t, t + PI]);
+        } else {
+            ts.extend(poly_roots(&[y, 2.0 * (k - x), 0.0, -2.0 * (k + x), -y]).into_iter().map(|u| 2.0 * atan(u)));
+        }
         let (mut bt, mut bd) = (t0, f64::MAX);
         for t in ts {
             // into [t0, t0 + 2 PI): in range when not past t1
@@ -643,6 +649,49 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
     }
     let d = dist(curve(g, c, t).p, q);
     if d < bd { (t, d) } else { (bt, bd) }
+}
+
+/// A box holding curve c over [t0, t1] (conservative: a B-spline's control points),
+/// None when not known (non-positive weights).
+pub fn curve_hull(g: &Geo, c: u32, t0: f64, t1: f64) -> Option<[f64; 6]> {
+    let mut b = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+    let mut grow = |p: &[f64]| for k in 0..3 {
+        b[k] = b[k].min(p[k]);
+        b[k + 3] = b[k + 3].max(p[k]);
+    };
+    match &g.curves[c as usize] {
+        Curve::Line { .. } => {
+            grow(&curve(g, c, t0).p);
+            grow(&curve(g, c, t1).p);
+        }
+        Curve::Conic { f, a, b: bb } => {
+            grow(&curve(g, c, t0).p);
+            grow(&curve(g, c, t1).p);
+            // each coordinate's extremes in range
+            let y = f.y();
+            for k in 0..3 {
+                let base = atan2(bb * y[k], a * f.x[k]);
+                for j in -4..=4 {
+                    let t = base + PI * j as f64;
+                    if t > t0 && t < t1 {
+                        grow(&curve(g, c, t).p);
+                    }
+                }
+            }
+        }
+        Curve::Nurbs(h) => {
+            if h.dim != 3 {
+                return None;
+            }
+            for j in 0..h.n[0] as usize {
+                if h.rational && !(g.reals[h.weights() + j] > 0.0) {
+                    return None;
+                }
+                grow(&g.reals[h.cps() + 3 * j..h.cps() + 3 * j + 3]);
+            }
+        }
+    }
+    Some(b)
 }
 
 fn newton_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3, mut t: f64, full: bool) -> (f64, f64) {
