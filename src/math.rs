@@ -40,9 +40,14 @@ pub fn floor(x: f64) -> f64 {
 pub fn ceil(x: f64) -> f64 {
     fm::ceil(x)
 }
+/// Nearest integer, halves away from zero (from floor, a wasm instruction: the library
+/// round is a software routine there). x - floor(x) is exact.
 #[inline]
 pub fn round(x: f64) -> f64 {
-    fm::round(x)
+    let a = abs(x);
+    let t = floor(a);
+    let r = if a - t >= 0.5 { t + 1.0 } else { t };
+    if x < 0.0 { -r } else { r }
 }
 #[inline]
 pub fn abs(x: f64) -> f64 {
@@ -65,8 +70,10 @@ pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
 #[inline]
 fn horner(x: f64, c: &[f64]) -> f64 {
     let mut r = 0.0;
-    for &k in c {
-        r = r * x + k;
+    let mut i = 0;
+    while i < c.len() {
+        r = r * x + c[i];
+        i += 1;
     }
     r
 }
