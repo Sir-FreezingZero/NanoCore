@@ -164,6 +164,10 @@ fn near(x: [f64; 4], sides: &[Side; 2], rf: [f64; 4]) -> [f64; 4] {
 fn arc(sec: &Section) -> Option<([V3; 3], f64)> {
     let (a, b) = (sub(sec.q[0], sec.c), sub(sec.q[1], sec.c));
     let r = 0.5 * (len(a) + len(b));
+    // a nil section (at a pinch): the point, as a flat arc
+    if len(sub(sec.q[0], sec.q[1])) <= 1e-12 * r {
+        return Some(([sec.q[0], sec.q[0], sec.q[1]], 1.0));
+    }
     let cosf = (dot(a, b) / (len(a) * len(b))).clamp(-1.0, 1.0);
     let half = 0.5 * acos(cosf);
     if !(half > 1e-9) || half > 0.5 * PI - 1e-6 {
@@ -230,7 +234,9 @@ fn curve(g: &mut Geo, tau: &[f64], pts: &[f64], dim: usize) -> R<u32> {
     g.nurbs(if dim == 3 { 0 } else { 1 }, [(kn.len() - n - 1) as u32, 0], [n as u32, 1], &c, None, &kn, &[])
 }
 
-/// Fillet a closed chain of edges between two faces of `solid` (a single shell).
+/// Fillet a chain of edges between two faces of `solid` (a single shell): closed, or open
+/// with both ends at pinches (vertices where the two faces are tangent: the strip narrows
+/// to the vertex there, as between two equal holes crossing).
 pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: [crate::blend::EUse; 2]) -> R<S> {
     let unsup = |x: u32, i: f64| Error::new(Code::Unsupported, x, i);
     let bb = mass::bbox(st, solid)?;
@@ -241,22 +247,42 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         let s = st.f[f.i()].s;
         Side { f, s, per: eval::periods(&st.g, s) }
     });
-    // the chain in order: (edge, forward?) with vertices between
+    // the chain in order: (edge, forward?) with vertices between; an open chain starts at
+    // one of its ends (a vertex of one chain edge)
     let n = chain.len();
-    let mut ord: Vec<(S, bool)> = alloc::vec![(chain[0].fwd(), true)];
+    let ends: Vec<(usize, bool)> = (0..n).flat_map(|k| [(k, true), (k, false)]).filter(|&(k, f)| {
+        let v = st.e[chain[k].i()].v[if f { 0 } else { 1 }];
+        chain.iter().map(|c| st.e[c.i()].v.iter().filter(|&&x| x == v).count()).sum::<usize>() == 1
+    }).collect();
+    let open = !ends.is_empty();
+    if open && ends.len() != 2 {
+        return Err(unsup(chain[0].0, 10.0));
+    }
+    let (k0, f0) = if open { ends[0] } else { (0, true) };
+    let mut ord: Vec<(S, bool)> = alloc::vec![(chain[k0].fwd(), f0)];
     let mut used = alloc::vec![false; n];
-    used[0] = true;
-    loop {
+    used[k0] = true;
+    while ord.len() < n {
         let (le, lf) = *ord.last().unwrap();
         let ed = st.e[le.i()];
         let end = if lf { ed.v[1] } else { ed.v[0] };
-        if end == st.e[ord[0].0.i()].v[0] && ord.len() == n {
-            break;
-        }
         let k = (0..n).find(|&k| !used[k] && st.e[chain[k].i()].v.contains(&end)).ok_or(unsup(end, 10.0))?;
         used[k] = true;
         ord.push((chain[k].fwd(), st.e[chain[k].i()].v[0] == end));
     }
+    let tail = |o: &(S, bool)| st.e[o.0.i()].v[if o.1 { 1 } else { 0 }];
+    if !open && tail(&ord[n - 1]) != st.e[ord[0].0.i()].v[if ord[0].1 { 0 } else { 1 }] {
+        return Err(unsup(chain[0].0, 10.0));
+    }
+    // vertex sections: one per vertex, the end's too on an open chain
+    let nv = n + open as usize;
+    let nxt = |i: usize| if open { i + 1 } else { (i + 1) % n };
+    // (edge, parameter) of vertex i
+    let vat = |i: usize| -> (S, f64) {
+        let (e, f) = if i < n { ord[i] } else { (ord[n - 1].0, !ord[n - 1].1) };
+        let ed = st.e[e.i()];
+        (e, if f { ed.t[0] } else { ed.t[1] })
+    };
     // convex (ball inside, s = 1) or concave
     let e0 = ord[0].0;
     let t0m = 0.5 * (st.e[e0.i()].t[0] + st.e[e0.i()].t[1]);
@@ -266,8 +292,22 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     // vertices: the chain's, each with its seam (if a face's seam ends there)
     let all: Vec<S> = st.explore(solid, Kind::Edge);
     let mut vinfo: Vec<(u32, Option<(usize, S)>)> = Vec::new();
-    for &(e, f) in &ord {
-        let v = if f { st.e[e.i()].v[0] } else { st.e[e.i()].v[1] };
+    let mut pinch: Vec<bool> = Vec::new();
+    for i in 0..nv {
+        let (e, t) = vat(i);
+        let v = if i < n { if ord[i].1 { st.e[e.i()].v[0] } else { st.e[e.i()].v[1] } } else { tail(&ord[n - 1]) };
+        // an open chain's ends: the faces tangent there (their normals agree)
+        if open && (i == 0 || i == n) {
+            let (na, _) = crate::blend::frame_at(st, &faces[0], e, t)?;
+            let (nb, _) = crate::blend::frame_at(st, &faces[1], e, t)?;
+            if dot(na, nb) < 1.0 - 1e-9 {
+                return Err(unsup(v, 24.0));
+            }
+            vinfo.push((v, None));
+            pinch.push(true);
+            continue;
+        }
+        pinch.push(false);
         let mut seam = None;
         for x in &all {
             let xe = st.e[x.i()];
@@ -311,9 +351,16 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     };
     // vertex sections
     let mut vsec: Vec<Section> = Vec::new();
-    for (i, &(e, f)) in ord.iter().enumerate() {
-        let ed = st.e[e.i()];
-        let t = if f { ed.t[0] } else { ed.t[1] };
+    for i in 0..nv {
+        let (e, t) = vat(i);
+        if pinch[i] {
+            // the strip's width is nil: both contacts at the vertex, the centre r inside
+            let x = uv_on(st, e, t).ok_or(unsup(e.0, 13.0))?;
+            let p = st.v[vinfo[i].0 as usize].p;
+            let (_, na) = point_normal(st, &sides[0], [x[0], x[1]]).ok_or(unsup(e.0, 13.0))?;
+            vsec.push(Section { x, c: madd(p, na, -s * r), q: [p, p] });
+            continue;
+        }
         let cond = match vinfo[i].1 {
             None => station_cond(st, e, t),
             Some((k, sm)) => {
@@ -344,7 +391,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     }
     let total = sb[n];
     let at = |s_: f64| -> (S, f64) {
-        let mut x = s_ % total;
+        let mut x = if open { s_.clamp(0.0, total) } else { s_ % total };
         if x < 0.0 {
             x += total;
         }
@@ -387,10 +434,10 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     // sections are within tolerance
     let mut strips: Vec<Strip> = Vec::new();
     for i in 0..n {
-        let (sa, sb_) = (vsec[i], vsec[(i + 1) % n]);
+        let (sa, sb_) = (vsec[i], vsec[nxt(i)]);
         let s0 = sstar[i];
-        let mut s1 = sstar[(i + 1) % n];
-        if i + 1 == n {
+        let mut s1 = sstar[nxt(i)];
+        if i + 1 == n && !open {
             s1 += total;
         }
         if !(s1 > s0) {
@@ -425,7 +472,11 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
             let mut err: f64 = 0.0;
             for k in 0..m {
                 let sm_ = 0.5 * (t[k] + t[k + 1]);
-                let Some(sec) = section(st, &sides, r, s, cond_at(st, sm_), secs[k].x, size) else {
+                // from between the neighbours (not from one of them: a pinch's nil section is
+                // a singular start)
+                let (xa, xb) = (secs[k].x, near(secs[k + 1].x, &sides, secs[k].x));
+                let x0 = [0, 1, 2, 3].map(|j| 0.5 * (xa[j] + xb[j]));
+                let Some(sec) = section(st, &sides, r, s, cond_at(st, sm_), x0, size) else {
                     err = f64::INFINITY;
                     break;
                 };
@@ -449,14 +500,25 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     // geometry and topology (all in the chain's direction)
     let mut va: Vec<S> = Vec::new();
     let mut vb: Vec<S> = Vec::new();
-    for sec in &vsec {
+    for (i, sec) in vsec.iter().enumerate() {
+        if pinch[i] {
+            // the vertex itself, kept (the other faces meeting there still use it)
+            let v = S::new(Kind::Vertex, vinfo[i].0);
+            va.push(v);
+            vb.push(v);
+            continue;
+        }
         va.push(st.vertex(sec.q[0], tol)?);
         vb.push(st.vertex(sec.q[1], tol)?);
     }
-    // arcs at the vertices (v: 0 at side 0, 1 at side 1)
+    // arcs at the vertices (v: 0 at side 0, 1 at side 1); at a pinch a degenerate edge
     let mut arcs: Vec<S> = Vec::new();
     for (i, sec) in vsec.iter().enumerate() {
-        let (p, w) = arc(sec).ok_or(unsup(vinfo[i].0, 18.0))?;
+        if pinch[i] {
+            arcs.push(st.edge(NONE, 0.0, 1.0, va[i], vb[i], tol)?);
+            continue;
+        }
+        let (p, w) = arc(sec).filter(|_| len(sub(sec.q[0], sec.q[1])) > tol).ok_or(unsup(vinfo[i].0, 18.0))?;
         let c = st.g.bezier_curve(&p, Some(&[1.0, w, 1.0]))?;
         arcs.push(st.edge(c, 0.0, 1.0, va[i], vb[i], tol)?);
     }
@@ -468,7 +530,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         let m = strip.t.len() - 1;
         let tau: Vec<f64> = (0..=m).map(|k| k as f64 / m as f64).collect();
         let sf = surface(&mut st.g, &tau, &strip.secs)?;
-        let (ia, ib) = (i, (i + 1) % n);
+        let (ia, ib) = (i, nxt(i));
         let mut cs = [S::NONE; 2];
         for k in 0..2 {
             let pts: Vec<f64> = strip.secs.iter().flat_map(|x| x.q[k]).collect();
@@ -528,7 +590,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         let f = sides[k].f;
         let mut wires: Vec<S> = Vec::new();
         let mut seam_new: Vec<(u32, S)> = Vec::new();
-        for (i, vi) in vinfo.iter().enumerate() {
+        for (i, vi) in vinfo.iter().enumerate().take(n) {
             if let Some((kk, sm)) = vi.1 {
                 if kk != k {
                     continue;

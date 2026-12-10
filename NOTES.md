@@ -847,3 +847,48 @@ face, multiples of u by recurrence). Fitted pcurves also get one Gauss segment p
 span instead of three (the integrand is smooth within a span). Knob: mass 790 -> 146 ms,
 its Booleans 245/106 -> 144/63 ms (they use face integrals); every fuzz part and battery
 unchanged to 1e-9 in volume, 1e-8 in area.
+
+### Blends battery (tools/blends_defs.json); pinches, mixed selections, rib ends
+
+20 fillet/chamfer parts a designer makes (every edge of a box, plate holes, pocket and
+round pocket rims, boss, cylinder and tube ends, cross cylinders, slot, stepped block,
+L-bracket, drilled block, counterbore, rib, wedge, hex prism, sphere on a box, cone boss).
+First run: 16 equal to OCCT, 2 errors, 1 difference, 1 that OCCT cannot build. Root causes:
+
+- A fillet mixing free-form edges (two holes' intersection: rolling ball) with sectioned
+  ones (the holes' rims) was refused: the two dispatches each wanted every edge. Now
+  (blend::apart) when the two kinds share no vertex (nor do their tangent chains) the
+  free-form chains go first and the rims are found again on the result (blend::refind,
+  shared with the staged corners).
+- Two equal holes crossing: the intersection is two ellipses crossing where the walls are
+  tangent. The strip along each arc narrows to nothing there (pinch). Chains now part at
+  pinches (blend::free_form) and the rolling ball takes open chains whose two ends are
+  pinches: the end section is the vertex itself (nil arc), the patch's end edge is
+  degenerate (as at a pole) and the vertex is kept for the other faces meeting there.
+  Midway sections start between their neighbours (a pinch's nil section is a singular
+  Newton start). OCCT's B-spline fillet agrees within 2e-7 (its approximation).
+- Rib with every edge rounded (OCCT fails): at each rib end a convex vertical edge meets
+  the concave base with the plate's front edge untreated. stages() now takes that corner
+  (two treated edges, one of each kind) convex first. The base's tangent chain then ran
+  on from the corner's arc into the front face's edge, convex: tangent chains now keep to
+  one kind (a ball cannot roll from a concave edge onto a convex one). The arc's end is
+  on a wall tangent to its own cylinder (blend::tangent_end): nothing to fill past it, no
+  extension, the wall trims the fill. Walls on one plane (a fuse leaves the plate's and
+  rib's fronts apart) count once. Volume equal to OCCT's convex-only result plus the fills
+  in closed form to 5e-13. Only for fillets: with chamfers the base would end on the
+  other chamfer's narrow face, and the fill, trimmed by that face's plane, reaches past
+  the face (fuzz f11_72 came out 8.5e-5 from OCCT, which builds a corner patch there):
+  that corner stays Unsupported for chamfers.
+- Side effects on the fuzz seeds: f12_78 (fillet, was Unsupported) now equal to OCCT;
+  f24_24 and f24_58 (fillets with such rib-end corners, OCCT fails) now built and checked
+  by eye (brep_view); f12_28's hollow (arc join gap fills) changed by 6.5 in 4966: Monte
+  Carlo against the hollow's definition (20000 samples) went from 3 disagreements to 0.
+- Hex prism, every edge chamfered: 8.4e-5 from OCCT. Not an error: where the two square
+  top edges meet the 120 degree side edge, the kernel ends the three chamfers on the
+  triangle through their rails' meeting points (the half-spaces less 12 tetrahedra:
+  closed form, equal to 1e-12, tests/m9_fuzz.rs chamfer_hex_prism_corners); OCCT ends each
+  chamfer square to its edge and closes the corner with a four-sided patch. On square
+  corners the two agree (box chamfers equal OCCT).
+
+Battery now: 20/20 valid; 17 equal to OCCT, b16 (rib) in closed form, b12 (stepped block,
+every edge) without a reference (OCCT segfaults), b18 the chamfer corner convention.

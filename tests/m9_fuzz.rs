@@ -1426,3 +1426,73 @@ fn time_knob() {
         }
     }
 }
+
+
+/// Two equal holes crossing: their intersection is two ellipses crossing where the walls
+/// are tangent (pinches). The fillets along the four arcs narrow to those points; with a
+/// rim of each hole in the selection too (sectioned edges apart from the free-form ones,
+/// done after them).
+#[test]
+fn fillet_equal_cross_holes_with_rims() {
+    let mut st = Store::new();
+    let b = mk(&mut st, T::Bx(40., 40., 40., [0.; 3]));
+    let h1 = mk(&mut st, T::Cy(6., 50., [20., 20., -5.], [0., 0., 1.]));
+    let h2 = mk(&mut st, T::Cy(6., 50., [-5., 20., 20.], [1., 0., 0.]));
+    let s = boolean(&mut st, Op::Cut, &[b, h1, h2], 0.0).unwrap();
+    for (boxes, occt) in [
+        (vec![[13., 13., 13., 27., 27., 27.]], 56097.775619687),
+        (vec![[13., 13., 13., 27., 27., 27.], [13.9, 13.9, 39.9, 26.1, 26.1, 40.1], [-0.1, 13.9, 13.9, 0.1, 26.1, 26.1]], 56080.992651702),
+    ] {
+        let es = in_boxes(&st, s, Kind::Edge, &boxes);
+        let r = nano_kernel::blend::blend(&mut st, s, &es, nano_kernel::blend::Blend::Fillet(1.0), &[]).unwrap();
+        assert!(nano_kernel::valid::check(&st, r).ok());
+        let v = mass::props(&st, r).unwrap().volume;
+        println!("volume {:.9} (OCCT {occt})", v);
+        assert!((v - occt).abs() < 2e-5 * v);
+    }
+}
+
+/// Chamfer of every edge of a hexagonal prism: at each corner (two edges square to each
+/// other, one at 120 degrees) the three chamfers end on the triangle through their rails'
+/// meeting points in the three faces, so the solid is the half-spaces' intersection less
+/// 12 tetrahedra (closed form). OCCT ends each chamfer square to its edge and closes the
+/// corner with a four-sided patch instead (15434.2109: a convention, not an error).
+#[test]
+fn chamfer_hex_prism_corners() {
+    let mut st = Store::new();
+    let pts: Vec<V3> = (0..6).map(|i| { let a = i as f64 * core::f64::consts::PI / 3.0; [20. * a.cos(), 20. * a.sin(), 0.] }).collect();
+    let w = polygon(&mut st, &pts, true).unwrap();
+    let f = planar_face(&mut st, &[w]).unwrap();
+    let p = extrude(&mut st, f, [0., 0., 15.]).unwrap();
+    let es = in_boxes(&st, p, Kind::Edge, &[[-21., -18., -1., 21., 18., 16.]]);
+    let r = nano_kernel::blend::blend(&mut st, p, &es, nano_kernel::blend::Blend::Chamfer(1., 1.), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    assert_eq!(st.counts(r)[3], 38);
+    println!("volume {:.9} (closed form 15435.259627641)", v);
+    assert!((v - 15435.259627641).abs() < 1e-9 * v);
+}
+
+/// Every edge of a rib on a plate rounded in one go (OCCT fails): at the rib's ends a
+/// convex vertical edge meets the concave base edge (the third edge, the plate's front,
+/// untreated). The convex edges go first; the base fillet then follows the rounded corner
+/// (a torus quarter) and ends where that corner runs tangentially into the front face,
+/// trimmed by it. Reference: OCCT's volume after the convex fillets (15121.140463617)
+/// plus the fills in closed form: straight 37 (2.25 - 2.25 pi / 4) per side, and per
+/// corner the fill's profile swept about the corner's axis as far as the front plane,
+/// int rho asin(1.5 / rho) h(rho) over [1.5, 3] (0.883148053627).
+#[test]
+fn fillet_every_rib_edge() {
+    let mut st = Store::new();
+    let a = mk(&mut st, T::Bx(60., 40., 5., [0.; 3]));
+    let b = mk(&mut st, T::Bx(4., 40., 20., [28., 0., 5.]));
+    let s = boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap();
+    let es = in_boxes(&st, s, Kind::Edge, &[[27.9, -0.1, 4.9, 32.1, 40.1, 25.1]]);
+    let r = nano_kernel::blend::blend(&mut st, s, &es, nano_kernel::blend::Blend::Fillet(1.5), &[]).unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    let pi = core::f64::consts::PI;
+    let want = 15121.140463617 + 2.0 * (37.0 * (2.25 - 2.25 * pi / 4.0) + 2.0 * 0.883148053627);
+    println!("volume {:.9} (reference {:.9})", v, want);
+    assert!((v - want).abs() < 1e-9 * v);
+}

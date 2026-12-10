@@ -115,6 +115,30 @@ pub(crate) fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
     Ok((n, into))
 }
 
+/// A concave edge's end on a wall (normal n there) tangent to one of the edge's own faces
+/// (a rounded corner's cylinder running into a flat face): the hollow the fill fills ends
+/// there, nothing to fill past it; the wall trims the fill's section where it reaches
+/// past.
+fn tangent_end(st: &Store, uses: &[EUse; 2], e: S, t: f64, n: V3) -> R<bool> {
+    for u in uses {
+        let (no, _) = frame_at(st, u, e, t)?;
+        if abs(dot(no, n)) > 1.0 - 1e-9 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether edge e of solid is convex (its faces' material angle under 180 degrees),
+/// taken half way along it.
+fn convex_mid(st: &Store, solid: S, e: S) -> R<bool> {
+    let u = edge_faces(st, solid, e)?;
+    let ed = st.e[e.i()];
+    let t = 0.5 * (ed.t[0] + ed.t[1]);
+    let ((n1, _), (_, i2)) = (frame_at(st, &u[0], e, t)?, frame_at(st, &u[1], e, t)?);
+    Ok(dot(n1, i2) < 0.0)
+}
+
 /// The section frame and the 2D problem for one edge.
 struct Sec {
     /// 3D point of the 2D origin and axes; for revolved sections `axis` is the axis
@@ -464,14 +488,79 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
             return r;
         }
     }
-    let r = match stages(st, solid, edges, refs) {
-        Some(first) => staged(st, solid, edges, &first, b, rad),
-        None => run(st, solid, edges, b, refs, rad),
+    let r = match (b, refs.is_empty()) {
+        (Blend::Fillet(fr), true) => match apart(st, solid, edges) {
+            Some((free, rest)) => (|| {
+                let geo = curves_of(st, &rest);
+                let r1 = free_form(st, solid, &free, fr).unwrap_or_else(|| fail(Code::Unsupported, solid.0, 22.0))?;
+                let next = refind(st, r1, &geo, rad);
+                if next.is_empty() {
+                    return fail(Code::Unsupported, solid.0, 22.0);
+                }
+                sectioned(st, r1, &next, b, &[], rad)
+            })(),
+            None => sectioned(st, solid, edges, b, refs, rad),
+        },
+        _ => sectioned(st, solid, edges, b, refs, rad),
     };
     if r.is_err() && !cfg!(feature = "debug") {
         let _ = st.rollback(mark);
     }
     r
+}
+
+/// Edges with a constant section (straight, or circles about an axis of their faces):
+/// rounded by sweeping that section, two kinds of edges meeting at corners in stages.
+fn sectioned(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) -> R<S> {
+    match stages(st, solid, edges, refs, b) {
+        Some(first) => staged(st, solid, edges, &first, b, rad),
+        None => run(st, solid, edges, b, refs, rad),
+    }
+}
+
+/// A fillet selection mixing free-form edges (rolling ball) with sectioned ones, where the
+/// two kinds share no vertex (nor do the tangent chains grown from them): the blends are
+/// apart and independent, so the free-form ones go first and the others follow on the
+/// result. Returns (free-form edges, the others), or None when not of that kind.
+fn apart(st: &Store, solid: S, edges: &[S]) -> Option<(Vec<S>, Vec<S>)> {
+    let free = |e: S| edge_faces(st, solid, e).and_then(|u| section(st, e.fwd(), &u)).is_err();
+    let (f, s): (Vec<S>, Vec<S>) = edges.iter().partition(|e| free(**e));
+    if f.is_empty() || s.is_empty() {
+        return None;
+    }
+    let vs = |es: &[S]| -> Option<Vec<u32>> { Some(tangent_chains(st, solid, es).ok()?.iter().flat_map(|e| st.e[e.i()].v).collect()) };
+    let (vf, vsec) = (vs(&f)?, vs(&s)?);
+    if vf.iter().any(|v| vsec.contains(v)) {
+        return None;
+    }
+    Some((f, s))
+}
+
+/// The curves (with ranges) of edges, to find them again after another operation.
+fn curves_of(st: &Store, es: &[S]) -> Vec<(u32, [f64; 2])> {
+    es.iter().map(|e| (st.e[e.i()].c, st.e[e.i()].t)).collect()
+}
+
+/// The edges of `solid` lying along one of the curves `geo` (within its range): what is
+/// left of those edges after another blend trimmed or split them.
+fn refind(st: &Store, solid: S, geo: &[(u32, [f64; 2])], rad: f64) -> Vec<S> {
+    let tol = 1e-7 * (1.0 + rad);
+    let mut next: Vec<S> = Vec::new();
+    for e in st.explore(solid, Kind::Edge) {
+        let ed = st.e[e.i()];
+        if ed.c == NONE {
+            continue;
+        }
+        let ps = [0.2, 0.5, 0.8].map(|k| eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * k).p);
+        let on = geo.iter().any(|(c, t)| ps.iter().all(|p| {
+            let (u, d) = eval::project_curve(&st.g, *c, t[0], t[1], *p);
+            d <= tol && u >= min(t[0], t[1]) - 1e-9 && u <= max(t[0], t[1]) + 1e-9
+        }));
+        if on {
+            next.push(e);
+        }
+    }
+    next
 }
 
 /// Fillets along free-form edges (neither straight nor circles with a constant section):
@@ -483,14 +572,27 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64) -> Option<R<S>> {
     if !crate::rollball::FORCE.load(core::sync::atomic::Ordering::Relaxed) && !grown.iter().all(|e| free(st, solid, *e)) {
         return None;
     }
-    // chains: connected components
+    // chains: connected components, apart at pinches (where an edge's two faces are
+    // tangent: its strip ends there in a point, and the next edge's strip starts anew)
+    let pinched = |st: &Store, e: S, v: u32| -> bool {
+        let ed = st.e[e.i()];
+        let t = if ed.v[0] == v { ed.t[0] } else { ed.t[1] };
+        match edge_faces(st, solid, e) {
+            Ok(u) => match (frame_at(st, &u[0], e, t), frame_at(st, &u[1], e, t)) {
+                (Ok(a), Ok(b)) => dot(a.0, b.0) > 1.0 - 1e-9,
+                _ => false,
+            },
+            Err(_) => false,
+        }
+    };
     let mut comps: Vec<Vec<S>> = Vec::new();
     let mut left = grown.clone();
     while let Some(e) = left.pop() {
         let mut comp = alloc::vec![e];
         let mut k = 0;
         while k < comp.len() {
-            let v = st.e[comp[k].i()].v;
+            let ce = comp[k];
+            let v: Vec<u32> = st.e[ce.i()].v.into_iter().filter(|&x| !pinched(st, ce, x)).collect();
             let mut j = 0;
             while j < left.len() {
                 if st.e[left[j].i()].v.iter().any(|x| v.contains(x)) {
@@ -525,12 +627,13 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64) -> Option<R<S>> {
 }
 
 /// Mixed corners: where a convex and concave treated edges meet at a vertex of three
-/// edges, two of one kind and one of the other, the odd one is rounded first (a pocket's
+/// edges, two of one kind and one of the other (or one of each, the third untreated: the
+/// convex one counts as odd), the odd one is rounded first (a pocket's
 /// vertical edge before its rim, a boss's before its base); the others then follow the
 /// rounded outline, a tangent chain of lines and arcs, as the rolling ball does. Returns
 /// the edges to round first (every treated edge of the odd ones' kind), if any vertex is
 /// mixed and all mixed vertices agree.
-fn stages(st: &Store, solid: S, edges: &[S], refs: &[S]) -> Option<Vec<S>> {
+fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec<S>> {
     if !refs.is_empty() {
         return None;
     }
@@ -551,10 +654,16 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S]) -> Option<Vec<S>> {
             continue;
         }
         let degree = all.iter().filter(|e| st.e[e.i()].v.contains(&v)).count();
-        if degree != 3 || at.len() != 3 {
+        // (two treated edges only for fillets: the base then runs on along the corner's
+        // arc into a face tangent to it; a chamfer's base would end on the other chamfer's
+        // narrow face, its fill reaching past that face)
+        if degree != 3 || at.len() < 2 || (at.len() == 2 && !matches!(b, Blend::Fillet(_))) {
             return None;
         }
-        // the odd one's kind (convex when one convex edge meets two concave ones)
+        // the odd one's kind (convex when one convex edge meets two concave ones); with two
+        // treated edges, one of each kind (a rib's end: its vertical edge and its base,
+        // the third edge untreated), the convex one first: the base fillet then follows the
+        // rounded outline round the corner, as the rolling ball would
         let kind = cx == 1;
         match odd_kind {
             None => odd_kind = Some(kind),
@@ -576,31 +685,10 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S]) -> Option<Vec<S>> {
 /// Round `first`, then the rest: each remaining edge is found again in the result as the
 /// edges lying along it (trimmed by the first blends); tangent chains add the new arcs.
 fn staged(st: &mut Store, solid: S, edges: &[S], first: &[S], b: Blend, rad: f64) -> R<S> {
-    let rest: Vec<(u32, [f64; 2], [V3; 2])> = edges
-        .iter()
-        .filter(|e| !first.iter().any(|x| x.idx() == e.idx()))
-        .map(|e| {
-            let ed = st.e[e.i()];
-            (ed.c, ed.t, [st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p])
-        })
-        .collect();
+    let rest: Vec<S> = edges.iter().filter(|e| !first.iter().any(|x| x.idx() == e.idx())).copied().collect();
+    let geo = curves_of(st, &rest);
     let r1 = run(st, solid, first, b, &[], rad)?;
-    let tol = 1e-7 * (1.0 + rad);
-    let mut next: Vec<S> = Vec::new();
-    for e in st.explore(r1, Kind::Edge) {
-        let ed = st.e[e.i()];
-        if ed.c == NONE {
-            continue;
-        }
-        let ps = [0.2, 0.5, 0.8].map(|k| eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * k).p);
-        let on = rest.iter().any(|(c, t, _)| ps.iter().all(|p| {
-            let (u, d) = eval::project_curve(&st.g, *c, t[0], t[1], *p);
-            d <= tol && u >= min(t[0], t[1]) - 1e-9 && u <= max(t[0], t[1]) + 1e-9
-        }));
-        if on {
-            next.push(e);
-        }
-    }
+    let next = refind(st, r1, &geo, rad);
     if next.is_empty() {
         return fail(Code::Unsupported, solid.0, 5.0);
     }
@@ -673,9 +761,12 @@ fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
                 if abs(abs(dot(d, dd)) - 1.0) > 1e-9 {
                     continue;
                 }
-                // (or a face continuing one of them: a fuse leaves coplanar faces apart)
+                // (or a face continuing one of them: a fuse leaves coplanar faces apart),
+                // and of the same kind: a concave edge running tangentially into a convex
+                // one (a base fillet's outline reaching a face's front edge) is no smooth
+                // continuation, the ball cannot roll on from one to the other
                 let fo = edge_faces(st, solid, o)?;
-                if fo.iter().any(|u| fe.contains(&u.f.idx()) || continues(st, u.f, &fe)) {
+                if fo.iter().any(|u| fe.contains(&u.f.idx()) || continues(st, u.f, &fe)) && convex_mid(st, solid, o)? == convex_mid(st, solid, e)? {
                     sel.push(o.fwd());
                 }
             }
@@ -892,9 +983,10 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                         continue;
                     }
                     let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
+                    // (faces on one surface count once: a fuse leaves coplanar faces apart)
                     let mut ws: Vec<S> = Vec::new();
                     for f in &walls {
-                        if !ws.iter().any(|w| st.f[w.i()].s == st.f[f.i()].s) {
+                        if !ws.iter().any(|w| continues(st, *f, &[w.idx()])) {
                             ws.push(*f);
                         }
                     }
@@ -912,11 +1004,15 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                     let sd = eval::surf(&st.g, ws_, u, w);
                     let Some(n) = unit(cross(sd.su, sd.sv), 1e-300) else { return fail(Code::Unsupported, v, 4.0) };
                     let c = abs(dot(n, d));
-                    let ext_ = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
-                    if !ext_.is_finite() {
-                        return fail(Code::Unsupported, v, 4.0);
-                    }
-                    *m = ext_;
+                    *m = if tangent_end(st, &uses, *e, if k == 0 { ed.t[0] } else { ed.t[1] }, n)? {
+                        0.0
+                    } else {
+                        let ext_ = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
+                        if !ext_.is_finite() {
+                            return fail(Code::Unsupported, v, 4.0);
+                        }
+                        ext_
+                    };
                     let inward = if k == 0 { ed.t[0] + 0.25 * len_ } else { ed.t[1] - 0.25 * len_ };
                     side_trims.push((ws[0], eval::curve(&st.g, ed.c, inward).p, pv));
                 }
@@ -1049,7 +1145,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                     let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|g| !own.contains(&g.idx()) && st.explore(*g, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
                     let mut ws: Vec<S> = Vec::new();
                     for g in &walls {
-                        if !ws.iter().any(|w| st.f[w.i()].s == st.f[g.i()].s) {
+                        if !ws.iter().any(|w| continues(st, *g, &[w.idx()])) {
                             ws.push(*g);
                         }
                     }
@@ -1067,11 +1163,15 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                     let tk = if k == 0 { ed.t[0] } else { ed.t[1] };
                     let (Some(n), Some(dk)) = (unit(cross(sd.su, sd.sv), 1e-300), unit(eval::curve(&st.g, ed.c, tk).d1, 1e-300)) else { return fail(Code::Unsupported, v, 4.0) };
                     let c = abs(dot(n, dk));
-                    let ext_ = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
-                    if !ext_.is_finite() {
-                        return fail(Code::Unsupported, v, 4.0);
-                    }
-                    cm[k] = min(ext_ / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0])));
+                    cm[k] = if tangent_end(st, &uses, *e, tk, n)? {
+                        0.0
+                    } else {
+                        let ext_ = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
+                        if !ext_.is_finite() {
+                            return fail(Code::Unsupported, v, 4.0);
+                        }
+                        min(ext_ / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0])))
+                    };
                     let inward = if k == 0 { ed.t[0] + 0.25 * (ed.t[1] - ed.t[0]) } else { ed.t[1] - 0.25 * (ed.t[1] - ed.t[0]) };
                     side_trims.push((ws[0], eval::curve(&st.g, ed.c, inward).p, pv));
                 }
