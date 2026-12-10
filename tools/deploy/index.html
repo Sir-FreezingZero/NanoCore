@@ -1,0 +1,7 @@
+<!DOCTYPE html><html><body><pre id="o">loading</pre><script type="module">
+import { init } from './nano.js';
+const k = await init(fetch('./nano.wasm'));
+let b = k.box(40, 30, 20); b = k.cut(b, k.cylinder(5, 30, { origin: [20, 15, -5] }));
+const t0 = performance.now(); const m = k.tessellate(b, {});
+document.getElementById('o').textContent = 'ok ' + k.massProperties(b).volume.toFixed(4) + ' tris ' + m.indices.length / 3 + ' ' + (performance.now() - t0).toFixed(1) + 'ms';
+</script></body></html>
