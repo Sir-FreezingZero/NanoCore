@@ -190,8 +190,11 @@ fn station_cond(st: &Store, e: S, t: f64) -> Cond {
 }
 
 /// Interpolating data along u (parameters `tau`) of `dim` values per station.
+/// (Quintic along the edge: the sections are smooth in it, and the blend's tangency to
+/// its faces, which a cubic reaches only with hundreds of stations, comes with a few
+/// dozen.)
 fn interp(tau: &[f64], pts: &[f64], dim: usize) -> R<(Vec<f64>, Vec<f64>)> {
-    fit::interpolate(tau, pts, dim, if tau.len() > 3 { 3 } else { tau.len() - 1 })
+    fit::interpolate(tau, pts, dim, (tau.len() - 1).min(5))
 }
 
 /// The fillet surface of a strip (u: tau along the edge, v: arc from side 0 to side 1).
@@ -237,6 +240,9 @@ fn curve(g: &mut Geo, tau: &[f64], pts: &[f64], dim: usize) -> R<u32> {
 /// Fillet a chain of edges between two faces of `solid` (a single shell): closed, or open
 /// with both ends at pinches (vertices where the two faces are tangent: the strip narrows
 /// to the vertex there, as between two equal holes crossing).
+/// Tangency a blend keeps with its faces (between the normals, sine of the angle).
+const ANG: f64 = 1e-6;
+
 pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: [crate::blend::EUse; 2]) -> R<S> {
     let unsup = |x: u32, i: f64| Error::new(Code::Unsupported, x, i);
     let bb = mass::bbox(st, solid)?;
@@ -470,6 +476,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
             let mark = st.g.surfs.len();
             let sf = surface(&mut st.g, &tau, &secs)?;
             let mut err: f64 = 0.0;
+            let mut ang: f64 = 0.0;
             for k in 0..m {
                 let sm_ = 0.5 * (t[k] + t[k + 1]);
                 // from between the neighbours (not from one of them: a pinch's nil section is
@@ -481,13 +488,19 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                     break;
                 };
                 let um = (k as f64 + 0.5) / m as f64;
-                for (vv, q) in [(0.0, sec.q[0]), (1.0, sec.q[1])] {
-                    err = err.max(dist(eval::surf(&st.g, sf, um, vv).p, q));
+                for (kk, (vv, q)) in [(0.0, sec.q[0]), (1.0, sec.q[1])].into_iter().enumerate() {
+                    let e = eval::surf(&st.g, sf, um, vv);
+                    err = err.max(dist(e.p, q));
+                    // tangency to the face there, as a distance at the radius: a blend is
+                    // smooth with its faces (later work, an offset above all, relies on it)
+                    if let (Some(nf), Some(np)) = (point_normal(st, &sides[kk], [sec.x[2 * kk], sec.x[2 * kk + 1]]), unit(eval::normal(&e), 1e-300)) {
+                        ang = ang.max(len(cross(nf.1, np)));
+                    }
                 }
                 err = err.max(abs(dist(eval::surf(&st.g, sf, um, 0.5).p, sec.c) - r));
             }
             st.g.surfs.truncate(mark);
-            if err <= 10.0 * tol || m >= 512 {
+            if (err <= 10.0 * tol && ang <= ANG) || m >= 512 {
                 if err > 1e-4 * size {
                     return Err(unsup(ord[i].0 .0, 17.0));
                 }
@@ -515,7 +528,9 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     let mut arcs: Vec<S> = Vec::new();
     for (i, sec) in vsec.iter().enumerate() {
         if pinch[i] {
+            // (the vertex holds its degenerate edge's tolerance)
             arcs.push(st.edge(NONE, 0.0, 1.0, va[i], vb[i], tol)?);
+            crate::pcurve::raise_vtol(st, va[i], tol);
             continue;
         }
         let (p, w) = arc(sec).filter(|_| len(sub(sec.q[0], sec.q[1])) > tol).ok_or(unsup(vinfo[i].0, 18.0))?;

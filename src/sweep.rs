@@ -18,7 +18,7 @@ use crate::build::{self, oriented_shell, planar_face};
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
 use crate::fit::{self, Hc};
-use crate::geom::Curve;
+use crate::geom::{Curve, Surf};
 use crate::isect;
 use crate::lineage::H;
 use crate::math::*;
@@ -87,8 +87,16 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
         }
         let mut es = Vec::new();
         for j in 0..ne {
-            let c = secs[b][j].to_geo(&mut st.g)?;
-            let e = st.edge(c, 0.0, 1.0, vs[j], vs[(j + 1) % nv], 0.0)?;
+            // a straight section edge is a line (exact: a degree-1 two-point spline is
+            // linear in its parameter)
+            let h = &secs[b][j];
+            let (c, l) = if h.p == 1 && h.n() == 2 && abs(h.cw[3] - 1.0) < 1e-15 && abs(h.cw[7] - 1.0) < 1e-15 && h.kn[1] == 0.0 && h.kn[2] == 1.0 {
+                let (a, z) = (h.point(0.0), h.point(1.0));
+                (st.g.line(a, sub(z, a))?, dist(a, z))
+            } else {
+                (h.to_geo(&mut st.g)?, 1.0)
+            };
+            let e = st.edge(c, 0.0, l, vs[j], vs[(j + 1) % nv], 0.0)?;
             es.push(e);
         }
         ev.push(es);
@@ -133,18 +141,42 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
             }
             let rat = w.iter().any(|x| abs(x - w[0]) > 1e-15 * w[0]);
             let hc = &secs[b0][j];
-            let s = st.g.nurbs_surf([hc.p as u32, (kv.len() - m - 1) as u32], [n as u32, m as u32], &cps, if rat { Some(&w) } else { None }, &hc.kn, &kv)?;
+            // a ruled strip between two straight edges in one plane is that plane (a
+            // B-spline there would make every later operation treat it as free-form)
+            let flat = (hc.p == 1 && n == 2 && m == 2 && !rat)
+                .then(|| {
+                    let (a, b, c, d) = (cps[0], cps[m], cps[1], cps[m + 1]);
+                    let z = unit(cross(sub(b, a), sub(c, a)), 1e-300)?;
+                    let size = dist(a, b).max(dist(a, c)).max(dist(a, d));
+                    (abs(dot(sub(d, a), z)) <= 1e-12 * size + 0.01 * tol).then(|| Frame::new(a, z, Some(sub(b, a)))).flatten()
+                })
+                .flatten();
+            let s = match flat {
+                Some(f) => st.g.plane(f)?,
+                None => st.g.nurbs_surf([hc.p as u32, (kv.len() - m - 1) as u32], [n as u32, m as u32], &cps, if rat { Some(&w) } else { None }, &hc.kn, &kv)?,
+            };
             let col = |st: &mut Store, i: usize| -> R<u32> {
+                if m == 2 && !rat && kv.len() == 4 {
+                    // straight side: a line, by length from the bottom
+                    let (a, z) = (cps[i * m], cps[i * m + 1]);
+                    return st.g.line(a, sub(z, a));
+                }
                 let ps: Vec<V3> = (0..m).map(|r| cps[i * m + r]).collect();
                 let ws: Vec<f64> = (0..m).map(|r| w[i * m + r]).collect();
                 st.g.nurbs_curve((kv.len() - m - 1) as u32, &ps, if rat { Some(&ws) } else { None }, &kv)
             };
+            // (a line runs by length from the bottom; a spline column by v)
+            let range = |st: &Store, c: u32, i: usize| -> [f64; 2] {
+                if matches!(st.g.curves[c as usize], Curve::Line { .. }) { [0.0, dist(cps[i * m], cps[i * m + 1])] } else { [t[0], t[t.len() - 1]] }
+            };
             let c0 = col(st, 0)?;
-            let e = st.edge(c0, t[0], t[t.len() - 1], ev[g][j].pick(st, 0), ev[g + 1][j].pick(st, 0), 0.0)?;
+            let r0 = range(st, c0, 0);
+            let e = st.edge(c0, r0[0], r0[1], ev[g][j].pick(st, 0), ev[g + 1][j].pick(st, 0), 0.0)?;
             side.push(e);
             if j == ne - 1 && !cl {
                 let c1 = col(st, n - 1)?;
-                let e = st.edge(c1, t[0], t[t.len() - 1], ev[g][j].pick(st, 1), ev[g + 1][j].pick(st, 1), 0.0)?;
+                let r1 = range(st, c1, n - 1);
+                let e = st.edge(c1, r1[0], r1[1], ev[g][j].pick(st, 1), ev[g + 1][j].pick(st, 1), 0.0)?;
                 side.push(e);
             }
             surf.push(s);
@@ -154,10 +186,30 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
             let s = surf[j];
             let (l0, l1) = (side[j], side[(j + 1) % nv]);
             let (e0, e1) = (ev[g][j], ev[g + 1][j]);
-            let pb = st.g.line2([0.0, t[0]], [1.0, 0.0])?;
-            let pt = st.g.line2([0.0, t[t.len() - 1]], [1.0, 0.0])?;
-            let pl = st.g.line2([0.0, 0.0], [0.0, 1.0])?;
-            let pr = st.g.line2([1.0, 0.0], [0.0, 1.0])?;
+            // pcurves uv = from + x (to - from) over the edge's range: a straight line
+            // edge's parameter is its length, a spline edge's the surface's own
+            let pc = |st: &mut Store, e: S, from: V2, to: V2| -> R<u32> {
+                let ed = st.e[e.i()];
+                if matches!(st.g.curves[ed.c as usize], Curve::Line { .. }) {
+                    st.g.nurbs_curve2(1, &[from, to], None, &[ed.t[0], ed.t[0], ed.t[1], ed.t[1]])
+                } else {
+                    let d = [(to[0] - from[0]) / (ed.t[1] - ed.t[0]), (to[1] - from[1]) / (ed.t[1] - ed.t[0])];
+                    st.g.line2([from[0] - d[0] * ed.t[0], from[1] - d[1] * ed.t[0]], d)
+                }
+            };
+            if matches!(st.g.surfs[s as usize], Surf::Plane { .. }) {
+                let w = st.wire(&[e0, l1, e1.flip(), l0.flip()])?;
+                for e in [e0, l1, e1, l0] {
+                    crate::build::pcurve_plane(st, e, s)?;
+                }
+                faces.push(st.face(s, &[w], 0.0)?);
+                continue;
+            }
+            let (v0, v1) = (t[0], t[t.len() - 1]);
+            let pb = pc(st, e0, [0.0, v0], [1.0, v0])?;
+            let pt = pc(st, e1, [0.0, v1], [1.0, v1])?;
+            let pl = pc(st, l0, [0.0, v0], [0.0, v1])?;
+            let pr = pc(st, l1, [1.0, v0], [1.0, v1])?;
             st.add_pcurve(e0, s, [pb, NONE])?;
             st.add_pcurve(e1, s, [pt, NONE])?;
             if l0 == l1 {

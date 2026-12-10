@@ -219,6 +219,36 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
     }
 }
 
+/// Closed spline curve c (one period over [r0, r0 + per]) as a new spline over [ta, tb],
+/// tb past r0 + per: interpolated through its points at t wrapped into the period,
+/// refined to a tenth of the approximation tolerance (as image_curve).
+fn rewrap(st: &mut Store, c: u32, r0: f64, per: f64, ta: f64, tb: f64) -> R<u32> {
+    let g = &st.g;
+    let at = |t: f64| eval::curve(g, c, r0 + eval::rem(t - r0, per)).p;
+    let tol = st.tol.approx * 0.1;
+    let mut n = match &g.curves[c as usize] {
+        Curve::Nurbs(h) => h.n[0] as usize,
+        _ => 16,
+    };
+    loop {
+        let ts: Vec<f64> = (0..=n).map(|i| ta + (tb - ta) * i as f64 / n as f64).collect();
+        let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t)).collect();
+        let (kn, cp) = fit::interpolate(&ts, &pts, 3, 3)?;
+        let mut q = [0.0; 3];
+        let mut err: f64 = 0.0;
+        for i in 0..n {
+            let t = 0.5 * (ts[i] + ts[i + 1]);
+            fit::value(&kn, 3, &cp, 3, t, &mut q);
+            err = err.max(dist(q, at(t)));
+        }
+        if err <= tol || n >= 4096 {
+            let cps: Vec<V3> = cp.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+            return st.g.nurbs_curve(3, &cps, None, &kn);
+        }
+        n *= 2;
+    }
+}
+
 /// The same curve run backwards: (curve, new range).
 fn reversed(st: &mut Store, c: u32, t0: f64, t1: f64) -> R<(u32, f64, f64)> {
     Ok(match st.g.curves[c as usize] {
@@ -297,6 +327,25 @@ fn edge_kind(st: &Store, e: S, uses: &[EUse]) -> u8 {
     kind
 }
 
+/// Largest angle (as |n1 x n2|) between the two faces' normals along edge e, None where
+/// they face apart (a fold) or cannot be evaluated.
+fn kink(st: &Store, e: S, uses: &[EUse]) -> Option<f64> {
+    let ed = st.e[e.i()];
+    if uses.len() < 2 || uses[0].f == uses[1].f || ed.c == NONE {
+        return Some(0.0);
+    }
+    let mut m: f64 = 0.0;
+    for i in 0..5 {
+        let t = ed.t[0] + (ed.t[1] - ed.t[0]) * (0.1 + 0.2 * i as f64);
+        let ((n1, _), (n2, _)) = (side(st, e, &uses[0], t)?, side(st, e, &uses[1], t)?);
+        if dot(n1, n2) <= 0.0 {
+            return None;
+        }
+        m = m.max(len(cross(n1, n2)));
+    }
+    Some(m)
+}
+
 /// The rebuilt shape and the images of the old edges (edge idx -> new edge ref).
 pub struct Rebuilt {
     pub shape: S,
@@ -350,7 +399,12 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
             ss.push(nw.map_or(s, |x| x.s));
             ds.push(nw.map_or(0.0, |x| x.d));
         }
-        let smooth = ns.iter().all(|n| len(cross(*n, ns[0])) < 1e-9 && dot(*n, ns[0]) > 0.0) && ds.iter().all(|d| *d == ds[0]);
+        // smooth: the faces share a normal there (to 1e-9, or nearly enough, as at a
+        // rolling-ball blend's fitted tangency, that offsetting along it strays from the
+        // new surfaces' meeting point less (d times the angle) than solving for that
+        // point, where they are all but tangent, can be trusted to: as for edges)
+        let ang = ns.iter().map(|n| if dot(*n, ns[0]) > 0.0 { len(cross(*n, ns[0])) } else { f64::INFINITY }).fold(0.0, max);
+        let smooth = (ang < 1e-9 || ang * ang * abs(ds[0]).max(tol) <= ltol) && ds.iter().all(|d| *d == ds[0]);
         let q = if smooth && fs.iter().all(|f| new_of(*f).is_some()) {
             madd(p, ns[0], ds[0])
         } else {
@@ -362,7 +416,10 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
             }
             solve_point(st, &u, madd(p, ns[0], ds[0] * 0.0), ltol).map_err(|e| Error::new(e.code, S::new(Kind::Vertex, *v).0, e.info))?
         };
-        let nv = st.vertex(q, st.v[*v as usize].tol)?;
+        // (offset along a shared normal that is only nearly shared: the new surfaces meet
+        // within d times the angle of it)
+        let vt = if smooth && ang >= 1e-9 { st.v[*v as usize].tol.max(1.1 * abs(ds[0]) * ang) } else { st.v[*v as usize].tol };
+        let nv = st.vertex(q, vt)?;
         vmap.set(*v, nv.idx());
         let (a, b) = (st.v[*v as usize].tag, st.v[nv.i()].tag);
         st.op_rec(op, H::Modified, a, b)?;
@@ -545,7 +602,21 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
                 _ => false,
             }
         };
-        let carry = (!distinct || kind == 0) && same_d && !forced.contains(e);
+        // carried as the image of one face's pcurve where the faces are smooth across it:
+        // exactly (kind 0), or so nearly (a rolling-ball blend's fitted tangency) that the
+        // image strays less from the other new surface (about d times the angle) than an
+        // intersection of the two, nearly tangent there, could be trusted to (tol / angle)
+        // (the image strays from the other new surface by up to d times the angle: the
+        // new edge's tolerance covers that)
+        let mut stray = 0.0;
+        let nearly = kind != 0 && same_d && {
+            let d = [us[0].f, us[1].f].iter().filter_map(|f| new_of(*f)).map(|x| abs(x.d)).fold(0.0, max);
+            kink(st, es, us).map_or(false, |a| {
+                stray = 1.1 * d * a;
+                a * a * d.max(tol) <= ltol
+            })
+        };
+        let carry = (!distinct || kind == 0 || nearly) && same_d && !forced.contains(e);
         let (c, t0, t1, flip, keep_pc) = if !changed.iter().any(|c| *c) || carry {
             // same pcurves: the curve is the image of the first use's pcurve
             let u0 = us[0];
@@ -559,7 +630,9 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
             // parameters of the moved ends on the (same-parameter) curve
             let span = ed.t[1] - ed.t[0];
             // near the old parameters (a closed curve has other copies a period away)
-            let w = if matches!(st.g.curves[c as usize], Curve::Line { .. }) { 1e12 } else { 1.0 };
+            // (within a quarter of the span: a closed edge's two ends are one point, and
+            // the far end's parameter would run the edge past its curve)
+            let w = if matches!(st.g.curves[c as usize], Curve::Line { .. }) { 1e12 } else { min(1.0, 0.25 * abs(span)) };
             let pr = |st: &Store, t: f64, q: V3| eval::project_curve(&st.g, c, t - w, t + w, q).0;
             let ta = if vmap.get(ed.v[0]).is_some() { pr(st, ed.t[0], p0) } else { ed.t[0] };
             let mut tb = if vmap.get(ed.v[1]).is_some() { pr(st, ed.t[1], p1) } else { ed.t[1] };
@@ -630,6 +703,11 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
                         tb += per;
                     }
                 }
+                // a closed spline is not periodic in its parameter: past r1 it would be
+                // extrapolated, so the run from ta is refitted on [ta, tb]
+                if tb > r1 + 1e-12 * per.max(1.0) && matches!(st.g.curves[c as usize], Curve::Nurbs(_)) {
+                    c = rewrap(st, c, r0, per, ta, tb)?;
+                }
             } else if tb <= ta {
                 // ends crossed over: as above, a change of topology
                 return fail(Code::Unsupported, *e, 4.0);
@@ -639,6 +717,7 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
         let _ = flip;
         let dev = if keep_pc { 0.0 } else { isect::deviation(&st.g, c, [t0, t1], new_of(us[0].f).map_or(st.f[us[0].f as usize].s, |x| x.s), new_of(us[us.len() - 1].f).map_or(st.f[us[us.len() - 1].f as usize].s, |x| x.s)) };
         let etol = if dev > tol { dev * 1.05 } else { ed.tol };
+        let etol = if nearly { etol.max(stray) } else { etol };
         // an edge the offset turns inside out (shorter than the distance, its ends cross):
         // the offset changes the topology there, which this rebuild does not do
         if !(t1 - t0 > st.tol.par) {
@@ -887,6 +966,10 @@ fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join
         let dist_of = |f: u32| if rm.contains(&f) { if t > 0.0 { 0.0 } else { t } } else { -t };
         let (other, gap) = offset_faces(st, solid, &dist_of, op, join)?;
         st.op_end(op, other);
+        #[cfg(feature = "debug")]
+        unsafe {
+            LAST_INNER = other.0;
+        }
         let other = valid_or(st, other)?;
         let other = if gap.is_empty() { other } else { gap_fill(st, other, &gap, abs(t))? };
         #[cfg(feature = "debug")]

@@ -1152,7 +1152,12 @@ fn debug_fillet_file() {
     let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap_or("/tmp/kr/a.nk".into())).unwrap()).unwrap();
     let b: Vec<f64> = std::env::var("BOX").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
     let r: f64 = std::env::var("R").unwrap().parse().unwrap();
-    let es = in_boxes(&st, s, Kind::Edge, &[[b[0] - 1e-6, b[1] - 1e-6, b[2] - 1e-6, b[3] + 1e-6, b[4] + 1e-6, b[5] + 1e-6]]);
+    let mut es = in_boxes(&st, s, Kind::Edge, &[[b[0] - 1e-6, b[1] - 1e-6, b[2] - 1e-6, b[3] + 1e-6, b[4] + 1e-6, b[5] + 1e-6]]);
+    // EDGES: edge indices instead of the box
+    if let Ok(list) = std::env::var("EDGES") {
+        let want: Vec<u32> = list.split(',').map(|x| x.parse().unwrap()).collect();
+        es = st.explore(s, Kind::Edge).into_iter().filter(|e| want.contains(&e.idx())).collect();
+    }
     println!("edges {}", es.len());
     let out = nano_kernel::blend::blend(&mut st, s, &es, nano_kernel::blend::Blend::Fillet(r), &[]).unwrap();
     println!("valid {} volume {:.9}", nano_kernel::valid::check(&st, out).ok(), mass::props(&st, out).unwrap().volume);
@@ -1197,9 +1202,13 @@ fn debug_face_loops() {
 fn debug_hollow_file() {
     let mut st = Store::new();
     let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
-    let b: Vec<f64> = std::env::var("BOX").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+    // BOX: one or more boxes x0,y0,z0,x1,y1,z1 separated by ';'
+    let boxes: Vec<[f64; 6]> = std::env::var("BOX").unwrap().split(';').map(|bx| {
+        let b: Vec<f64> = bx.split(',').map(|x| x.parse().unwrap()).collect();
+        [b[0] - 1e-6, b[1] - 1e-6, b[2] - 1e-6, b[3] + 1e-6, b[4] + 1e-6, b[5] + 1e-6]
+    }).collect();
     let t: f64 = std::env::var("T").unwrap().parse().unwrap();
-    let fs = in_boxes(&st, s, Kind::Face, &[[b[0] - 1e-6, b[1] - 1e-6, b[2] - 1e-6, b[3] + 1e-6, b[4] + 1e-6, b[5] + 1e-6]]);
+    let fs = in_boxes(&st, s, Kind::Face, &boxes);
     println!("faces {} valid in {}", fs.len(), nano_kernel::valid::check(&st, s).ok());
     let join = if std::env::var("JOIN").map_or(false, |x| x == "int") { nano_kernel::offset::Join::Intersection } else { nano_kernel::offset::Join::Arc };
     let res = nano_kernel::offset::hollow(&mut st, s, &fs, t, join);
@@ -1207,7 +1216,7 @@ fn debug_hollow_file() {
     {
         let inner = S(unsafe { nano_kernel::offset::LAST_INNER });
         if inner.0 != 0 {
-            println!("inner valid {}", nano_kernel::valid::check(&st, inner).ok());
+            println!("inner valid {} {:?}", nano_kernel::valid::check(&st, inner).ok(), nano_kernel::valid::check(&st, inner));
             std::fs::write("/tmp/kr/inner.nk", nano_kernel::serial::write(&st, inner).unwrap()).ok();
             std::fs::write("/tmp/kr/outer.nk", nano_kernel::serial::write(&st, s).unwrap()).ok();
         }
@@ -1516,4 +1525,75 @@ fn time_box_fillet() {
     let t0 = std::time::Instant::now();
     let r = nano_kernel::blend::blend(&mut st, b, &es, nano_kernel::blend::Blend::Fillet(3.0), &[]).unwrap();
     println!("fillet {:.1} ms, volume {:.9}", t0.elapsed().as_secs_f64() * 1e3, mass::props(&st, r).unwrap().volume);
+}
+
+#[test]
+#[ignore]
+fn debug_list_edges() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    for e in st.explore(s, Kind::Edge) {
+        let ed = st.e[e.i()];
+        if ed.c == u32::MAX { println!("e{} degenerate", e.idx()); continue; }
+        let (a, b) = (st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p);
+        println!("e{} v{:?} {:?} -> {:?} {}", e.idx(), ed.v, a, b, format!("{:?}", st.g.curves[ed.c as usize]).chars().take(60).collect::<String>());
+    }
+}
+
+/// Largest angle between the two faces' normals along each smooth-ish edge (NK file).
+#[test]
+#[ignore]
+fn debug_edge_kinks() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    for f in mass::face_uses(&st, s) {
+        for u in mass::uses(&st, f).unwrap() {
+            // the other face through this edge
+            for g in mass::face_uses(&st, s) {
+                if g.idx() <= f.idx() { continue; }
+                let Some(u2) = mass::uses(&st, g).unwrap().into_iter().find(|x| x.e.idx() == u.e.idx()) else { continue };
+                let mut m: f64 = 0.0;
+                for k in 0..=40 {
+                    let t = u.t0 + (u.t1 - u.t0) * k as f64 / 40.0;
+                    let n = |ff: S, uu: &mass::Use| { let q = nano_kernel::eval::curve2(&st.g, uu.c2, t)[0]; let e = nano_kernel::eval::surf(&st.g, st.f[ff.i()].s, q[0], q[1]); nano_kernel::math::unit(nano_kernel::math::cross(e.su, e.sv), 0.0).unwrap() };
+                    let (a, b) = (n(f, &u), n(g, &u2));
+                    let c = nano_kernel::math::len(nano_kernel::math::cross(a, b));
+                    if c < 0.1 { m = m.max(c); }
+                }
+                if m > 0.0 { println!("e{} faces {} {} max |n1 x n2| {:.3e}", u.e.idx(), f.idx(), g.idx(), m); }
+            }
+        }
+    }
+}
+
+/// A pipe tee: two tubes fused, the joint rounded, then shelled open at its three ends.
+/// The offset of the round meets the offsets of the tubes along its (nearly exact)
+/// tangency: carried along the normal, not intersected.
+#[test]
+fn shell_of_a_rounded_pipe_tee() {
+    let mut st = Store::new();
+    let a = mk(&mut st, T::Cy(10., 80., [0.; 3], [1., 0., 0.]));
+    let b = mk(&mut st, T::Cy(8., 30., [40., 0., 0.], [0., 0., 1.]));
+    let s = boolean(&mut st, Op::Fuse, &[a, b], 0.0).unwrap();
+    let es = in_boxes(&st, s, Kind::Edge, &[[29., -11., -1., 51., 11., 12.]]);
+    let f = nano_kernel::blend::blend(&mut st, s, &es, nano_kernel::blend::Blend::Fillet(2.0), &[]).unwrap();
+    let open = in_boxes(&st, f, Kind::Face, &[[-0.1, -11., -11., 0.1, 11., 11.], [79.9, -11., -11., 80.1, 11., 11.], [31., -9., 29.9, 49., 9., 30.1]]);
+    assert_eq!(open.len(), 3);
+    let r = nano_kernel::offset::hollow(&mut st, f, &open, 1.5, nano_kernel::offset::Join::Arc);
+    #[cfg(feature = "debug")]
+    {
+        let inner = S(unsafe { nano_kernel::offset::LAST_INNER });
+        println!("inner {:?} {:?}", inner.0, nano_kernel::valid::check(&st, inner));
+        std::fs::write("/tmp/kr/tee_inner.nk", nano_kernel::serial::write(&st, inner).unwrap()).ok();
+        std::fs::write("/tmp/kr/tee_f.nk", nano_kernel::serial::write(&st, f).unwrap()).ok();
+        println!("{:?}", r.map(|_| ()));
+        return;
+    }
+    let r = r.unwrap();
+    assert!(nano_kernel::valid::check(&st, r).ok());
+    let v = mass::props(&st, r).unwrap().volume;
+    // OCCT (MakeFillet then MakeThickSolid): 8199.786141827, its blend a B-spline
+    // approximation as ours is
+    println!("volume {v:.9} (OCCT 8199.786141827)");
+    assert!((v - 8199.786141827).abs() < 1e-5 * v);
 }

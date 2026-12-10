@@ -36,7 +36,7 @@ mkdir -p reports
   python3 tools/occt_parts.py 2>/dev/null
   echo
   echo "== batteries against OCCT: everyday, free-form, features, corners, realistic parts, blends (tools/*_defs.json)"
-  for d in everyday freeform features corners realistic blends; do
+  for d in everyday freeform features corners realistic blends workflows; do
     mkdir -p target/fuzz/bat_$d
     node tools/fuzz_run.mjs tools/${d}_defs.json target/fuzz/bat_$d >/dev/null 2>&1
     echo "$d: $(python3 tools/occt_fuzz.py tools/${d}_defs.json target/fuzz/bat_$d 2>/dev/null | tail -n 1)"

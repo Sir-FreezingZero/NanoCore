@@ -972,3 +972,42 @@ the triangle structure's opp / touch are now plain code marked inline(always), a
 point-location walk a while loop. Same triangles (orient's canonical-order evaluation
 unchanged); the wasm is 2 KB smaller. (opt-level "s" for the whole crate would have been
 1.6x faster everywhere but 115 KB bigger: size comes first.)
+
+### Deployment checks; workflows battery (fillet then shell, pipe fittings, lofts)
+
+tools/deploy_check.sh packs dist/, installs it into a scratch project, type-checks
+consumer code against nano.d.ts (tsc, strict), runs a 400-edit session (memory flat at
+24 KB used with compact) and loads the package in headless Chromium (playwright).
+
+tools/workflows_defs.json: 18 multi-feature parts as a designer builds them (enclosure
+rounded then shelled, cup with chamfered rim, boss and rib shelled, flange, revolved
+shaft with groove, mirrored bracket, loft then fillet, pocketed plate, rounded pipe tee
+shelled, knob shelled, counterbored block, cone spout, slotted lever, sphere handle,
+offset rounded box, plain tee shelled, cross fitting shelled). 17 valid: 15 equal to
+OCCT, the offset rounded box in closed form (Minkowski sum: 31038.145596345, OCCT gives an
+empty shape), the cross fitting (equal tubes) fails in both kernels. Root causes found:
+
+- Loft: a ruled strip between two straight edges in one plane was a B-spline, its
+  edges degree-1 splines: a fillet then saw free-form edges and refused the corners. Such
+  strips are now planes, straight section and side edges lines (parameter by length; the
+  pcurves on curved strips follow it).
+- Offset (hollow): a closed traced edge whose vertex sits mid-period was given the range
+  [ta, ta + period], past the end of its (non-periodic) spline: evaluated by
+  extrapolation, 100 units off, and its tolerance raised to match. Such a run is now
+  refitted on [ta, tb] (offset::rewrap). Carried closed edges look for their ends within a
+  quarter of their span (the far end is the same point).
+- Rolling-ball blends met their faces at up to 2.4e-4 rad (cubic along the edge, checked
+  on position only). Strips are now quintic along the edge and refined until the blend's
+  normal agrees with the face's to 1e-6 at every midpoint: 4e-7 on the tee, fewer
+  stations than before. All free-form fillets moved by 1e-9..1e-8 relative, still equal
+  to OCCT.
+- Offset of such a blend: vertices and edges where the faces are smooth to within an
+  angle a are carried along the normal when a^2 d is below the approximation tolerance
+  (offsetting strays d a, intersecting nearly tangent surfaces ltol / a).
+- A pinch vertex now holds its degenerate edge's tolerance.
+
+Tried and dropped: refusing section/offset edges whose deviation from their surfaces
+exceeds 1e3 times the approximation tolerance. Three fuzz hollows that OCCT cannot build
+carry such edges (0.37..0.48), yet one checked by Monte Carlo against the hollow's
+definition agrees at all 8000 samples: the deviation measure overstates there; refusing
+would trade usable results for errors.
