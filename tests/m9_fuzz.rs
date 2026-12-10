@@ -1627,3 +1627,21 @@ fn debug_face_normals_out() {
         println!("f{} rev {} surf {} out-side {:?} in-side {:?}", f.idx(), f.rev(), format!("{:?}", st.g.surfs[fs as usize]).chars().take(30).collect::<String>(), out, inn);
     }
 }
+
+#[test]
+#[ignore]
+fn debug_step_pcurves() {
+    let mut st = Store::new();
+    let s = nano_kernel::step::read::import(&mut st, &std::fs::read(std::env::var("STP").unwrap()).unwrap()).unwrap();
+    println!("{:?}", nano_kernel::valid::check(&st, s));
+    for f in mass::face_uses(&st, s) {
+        let fs = st.f[f.i()].s;
+        for u in mass::uses(&st, f).unwrap_or_default() {
+            let ed = st.e[u.e.i()];
+            if ed.c == u32::MAX { continue; }
+            let mut m: f64 = 0.0;
+            for k in 0..=64 { let t = u.t0 + (u.t1 - u.t0) * k as f64 / 64.0; let q = nano_kernel::eval::curve2(&st.g, u.c2, t)[0]; m = m.max(nano_kernel::math::dist(nano_kernel::eval::surf(&st.g, fs, q[0], q[1]).p, nano_kernel::eval::curve(&st.g, ed.c, t).p)); }
+            if m > st.tol.eff(ed.tol) + st.tol.eff(st.f[f.i()].tol) { println!("  e{} on f{} gap {:.3e} edge tol {:.3e} surf {} curve {}", u.e.idx(), f.idx(), m, ed.tol, format!("{:?}", st.g.surfs[fs as usize]).chars().take(40).collect::<String>(), format!("{:?}", st.g.curves[ed.c as usize]).chars().take(40).collect::<String>()); }
+        }
+    }
+}

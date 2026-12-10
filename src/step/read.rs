@@ -600,7 +600,12 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             x
         };
-        let n = 32;
+        // (four samples a span of the curve at least: a long fitted curve deviates
+        // between coarse samples)
+        let n = match &g.curves[ed.c as usize] {
+            crate::geom::Curve::Nurbs(h) => (4 * h.n[0] as usize).max(32),
+            _ => 32,
+        };
         let mut sgap: f64 = 0.0;
         for i in 0..=n {
             let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
@@ -2543,5 +2548,7 @@ pub fn compose(a: &Tr, b: &Tr) -> Tr {
 pub fn import(st: &mut Store, src: &[u8]) -> R<S> {
     let p = P21::parse(src)?;
     let mut r = Reader::new(&p, st);
-    r.run()
+    let s = r.run()?;
+    crate::pcurve::settle_tol(st, s);
+    Ok(s)
 }

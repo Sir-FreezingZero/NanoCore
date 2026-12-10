@@ -1028,3 +1028,14 @@ the blend). not_an_edge now takes the faces from one pass over the wires (as edg
 face_uses stops at faces. isect::coplanar also takes a line crossing a conic's plane
 (well away from lying in it): the one crossing point, kept if on the conic. All results
 unchanged.
+
+### STEP round trip of every battery part
+
+tools/step_roundtrip.mjs (in test_all.sh) builds each battery part, writes STEP, reads it
+back: valid and the same volume to 1e-9. 124 parts. One failed: the rounded pipe tee
+shelled, whose offset-blend edges carry raised tolerances that STEP does not hold; the
+import measured its pcurve gaps at 32 samples, too coarse for a 65-span curve. Import now
+ends by settling tolerances as a same-parameter fix does (pcurve::settle_tol: every
+pcurve against its curve, four samples a span, at least 16). Rolling-ball tangency to
+1e-6 (above) costs about 2x on free-form fillets (drilled block 544 -> 846 ms): kept, the
+shell of a rounded part needs it (1e-5 breaks the tee).

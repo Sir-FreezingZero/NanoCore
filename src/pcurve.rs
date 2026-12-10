@@ -12,6 +12,38 @@ use crate::math::*;
 use crate::topo::{Kind, Store, S};
 use alloc::vec::Vec;
 
+/// Edge tolerances made to cover each pcurve's gap to its 3D curve (sampled four times a
+/// span of the longer of the two, at least 16 times), vertices raised with them: what a
+/// file that carries no tolerances needs after import (same-parameter, as ShapeFix).
+pub fn settle_tol(st: &mut Store, root: S) {
+    for f in crate::mass::face_uses(st, root) {
+        let s = st.f[f.i()].s;
+        let Ok(us) = crate::mass::uses(st, f) else { continue };
+        for u in us {
+            let ed = st.e[u.e.i()];
+            if ed.c == crate::err::NONE {
+                continue;
+            }
+            let spans = |n: Option<u32>| n.map_or(0, |x| x as usize);
+            let n3 = match &st.g.curves[ed.c as usize] { crate::geom::Curve::Nurbs(h) => Some(h.n[0]), _ => None };
+            let n2 = match &st.g.curves2[u.c2 as usize] { crate::geom::Curve2::Nurbs(h) => Some(h.n[0]), _ => None };
+            let n = (4 * spans(n3).max(spans(n2))).max(16);
+            let mut gap: f64 = 0.0;
+            for k in 0..=n {
+                let t = u.t0 + (u.t1 - u.t0) * k as f64 / n as f64;
+                let q = eval::curve2(&st.g, u.c2, t)[0];
+                gap = gap.max(dist(eval::surf(&st.g, s, q[0], q[1]).p, eval::curve(&st.g, ed.c, t).p));
+            }
+            if gap > st.tol.eff(ed.tol) {
+                st.e[u.e.i()].tol = gap * 1.05;
+                for v in ed.v {
+                    raise_vtol(st, S::new(Kind::Vertex, v), gap * 1.06);
+                }
+            }
+        }
+    }
+}
+
 pub fn raise_vtol(st: &mut Store, v: S, d: f64) {
     let lin = st.tol.lin;
     let t = &mut st.v[v.i()].tol;
