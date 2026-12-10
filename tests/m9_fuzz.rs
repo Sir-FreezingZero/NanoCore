@@ -1414,6 +1414,9 @@ fn time_knob() {
     let t2 = std::time::Instant::now();
     let r = boolean(&mut st, Op::Cut, &[r, c], 0.0).unwrap();
     let tb = t2.elapsed().as_secs_f64() * 1e3;
+    let tm = std::time::Instant::now();
+    let m = nano_kernel::mesh::tessellate(&st, r, 0.1, 0.5).unwrap();
+    println!("mesh {:.1} ms, {} triangles", tm.elapsed().as_secs_f64() * 1e3, m.tri.len() / 3);
     let t3 = std::time::Instant::now();
     let v = mass::props(&st, r).unwrap().volume;
     println!("grooves {:.1} ms, bore {:.1} ms, mass {:.1} ms, volume {:.4}", t1, tb, t3.elapsed().as_secs_f64() * 1e3, v);
@@ -1423,6 +1426,12 @@ fn time_knob() {
         let ms = t.elapsed().as_secs_f64() * 1e3;
         if ms > 5.0 {
             println!("  face {} {} area {:.4} {:.1} ms", f.idx(), format!("{:?}", st.g.surfs[st.f[f.i()].s as usize]).chars().take(50).collect::<String>(), a, ms);
+            for u in mass::uses(&st, f).unwrap() {
+                let ed = st.e[u.e.i()];
+                let c3 = if ed.c == u32::MAX { String::new() } else { match st.g.curves[ed.c as usize] { nano_kernel::geom::Curve::Nurbs(h) => format!("3D nurbs n {}", h.n[0]), ref c => format!("{:?}", c).chars().take(12).collect() } };
+                let c2 = match st.g.curves2[u.c2 as usize] { nano_kernel::geom::Curve2::Nurbs(h) => format!("2D nurbs n {}", h.n[0]), ref c => format!("{:?}", c).chars().take(12).collect() };
+                println!("    e{} {} | {}", u.e.idx(), c3, c2);
+            }
         }
     }
 }

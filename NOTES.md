@@ -952,3 +952,13 @@ deviation, it still moved two fragile results: a plane tangent to a torus at a c
 end (f3_84, where any change of the curve moves the touching point by the square root
 of it) and a hollow whose slab fallback has coincident walls (f11_81). Correctness
 first; the dense fit stays.
+
+### CDT insertion order (knob mesh 99 -> 44 ms native)
+
+Points went into the Delaunay triangulation in input order: boundary samples one after
+another along each curve. Inserting a curve's samples in order builds fans that later
+points have to flip apart (flips were 15% of all instructions on the knob, the CDT 94%
+of meshing). Points now go in along a Z-order curve (Morton keys sorted with sort_u64):
+each next point is near the last (short walks), no long runs along one curve. Same
+triangles counted on every part checked; mesh_check all within deflection; mesh sweeps
+of seeds 1, 22, 24 flag the same parts as before.

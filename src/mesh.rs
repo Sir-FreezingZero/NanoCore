@@ -260,7 +260,22 @@ fn cdt_n(p: &[V2], segs: &[[u32; 2]]) -> R<(Vec<[u32; 3]>, usize)> {
     let eps = 1e-14;
     // coincident points are merged onto an existing vertex when inserted
     let mut alias: Vec<u32> = (0..n as u32).collect();
-    for i in 0..n as u32 {
+    // inserted along a Z-order curve: each point near the last (a short walk), and no
+    // long runs along one boundary curve (inserting a curve's samples in order builds fans
+    // that every later point has to flip apart)
+    let mut order: Vec<u64> = (0..n).map(|i| {
+        let q = pts[i];
+        let spread = |x: f64| -> u64 {
+            let mut v = ((x.clamp(0.0, 1.0) * 65535.0) as u64) & 0xffff;
+            v = (v | (v << 8)) & 0x00ff_00ff;
+            v = (v | (v << 4)) & 0x0f0f_0f0f;
+            v = (v | (v << 2)) & 0x3333_3333;
+            (v | (v << 1)) & 0x5555_5555
+        };
+        ((spread(q[0]) | (spread(q[1]) << 1)) << 32) | i as u64
+    }).collect();
+    sort_u64(&mut order);
+    for i in order.iter().map(|k| (k & 0xffff_ffff) as u32) {
         let q = pts[i as usize];
         // walk to the containing triangle
         let mut cur = last;
