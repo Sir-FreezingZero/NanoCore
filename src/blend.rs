@@ -717,16 +717,24 @@ fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
     if st.e[e.i()].c == NONE {
         return true;
     }
-    let mut fs: Vec<u32> = Vec::new();
+    // the faces using it (one walk over the faces' wires, as edge_faces)
+    let mut us: Vec<EUse> = Vec::new();
     for f in mass::face_uses(st, solid) {
-        if st.explore(f, Kind::Edge).iter().any(|x| x.idx() == e.idx()) {
-            fs.push(f.idx());
+        for w in st.kids(f.fwd()) {
+            for x in st.kids(*w) {
+                if x.idx() == e.idx() {
+                    us.push(EUse { f, rev: x.rev() ^ w.rev() });
+                }
+            }
         }
     }
-    if fs.len() == 1 || (fs.len() == 2 && fs[0] == fs[1]) {
+    if us.len() == 1 || (us.len() == 2 && us[0].f.idx() == us[1].f.idx()) {
         return true;
     }
-    let Ok(u) = edge_faces(st, solid, e) else { return false };
+    if us.len() != 2 {
+        return false;
+    }
+    let u = [us[0], us[1]];
     let ed = st.e[e.i()];
     [0.25, 0.5, 0.75].iter().all(|k| {
         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k;

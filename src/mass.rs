@@ -403,12 +403,20 @@ pub struct Mass {
 
 /// Faces under root with composed orientation, one entry per use.
 pub fn face_uses(st: &Store, root: S) -> Vec<S> {
-    let mut v = Vec::new();
-    st.walk(root, &mut |s, _| {
-        if s.kind() == Kind::Face {
-            v.push(s)
+    // (down to the faces only: their wires, edges and vertices are not visited)
+    fn rec(st: &Store, s: S, v: &mut Vec<S>) {
+        match s.kind() {
+            Kind::Face => v.push(s),
+            Kind::Wire | Kind::Edge | Kind::Vertex => {}
+            _ => {
+                for &k in st.kids(s) {
+                    rec(st, k.xor(s.rev()), v);
+                }
+            }
         }
-    });
+    }
+    let mut v = Vec::new();
+    rec(st, root, &mut v);
     v
 }
 

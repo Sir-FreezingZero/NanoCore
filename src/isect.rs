@@ -437,7 +437,21 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
         (Curve::Line { o, d }, Curve::Conic { f, a, b }) | (Curve::Conic { f, a, b }, Curve::Line { o, d }) => {
             let line_first = matches!(g.curves[ca as usize], Curve::Line { .. });
             let (rl, rc) = if line_first { (ra, rb) } else { (rb, ra) };
-            if abs(dot(d, f.z)) > 1e-12 || abs(dot(sub(o, f.o), f.z)) > 0.1 * tol {
+            let cc = if line_first { cb } else { ca };
+            let dz = dot(d, f.z);
+            if abs(dz) > 1e-3 {
+                // the line crosses the conic's plane once (well away from lying in it): the
+                // crossing point, if on the conic
+                let tl = -dot(sub(o, f.o), f.z) / dz;
+                if tl < rl[0] - tol || tl > rl[1] + tol {
+                    return Some(Vec::new());
+                }
+                let tl = tl.clamp(rl[0], rl[1]);
+                let p = madd(o, d, tl);
+                let (tc, dd) = eval::project_curve(g, cc, rc[0], rc[1], p);
+                return Some(if dd <= tol { alloc::vec![if line_first { (tl, tc, dd) } else { (tc, tl, dd) }] } else { Vec::new() });
+            }
+            if abs(dz) > 1e-12 || abs(dot(sub(o, f.o), f.z)) > 0.1 * tol {
                 return None;
             }
             let y = f.y();

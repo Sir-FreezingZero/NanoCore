@@ -1018,3 +1018,13 @@ would trade usable results for errors.
   all. Equal tee shelled without the round: valid, equal to OCCT.
 - Open rolling-ball chains start at the end where their edge runs forward (as closed
   chains follow their edges' direction).
+
+### Pocketed plate chamfer 801 -> 391 ms (wasm)
+
+Profile of the workflows battery's slowest part: blend::not_an_edge explored every face's
+edges for every edge it judged (41% of the chamfer), and mass::face_uses walked the
+whole tree, wires, edges and vertices included, to list faces (called per edge across
+the blend). not_an_edge now takes the faces from one pass over the wires (as edge_faces);
+face_uses stops at faces. isect::coplanar also takes a line crossing a conic's plane
+(well away from lying in it): the one crossing point, kept if on the conic. All results
+unchanged.
