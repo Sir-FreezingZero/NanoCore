@@ -1,7 +1,7 @@
 # Getting started with Nano Kernel
 
 Nano Kernel is a B-rep solid modelling kernel compiled to WebAssembly: one `.wasm` file
-(about 690 KB, 300 KB gzipped) and one small ES module with TypeScript declarations. It
+(about 720 KB, 310 KB gzipped) and one small ES module with TypeScript declarations. It
 runs in browsers, Web Workers and Node, with no dependencies.
 
 The package (`dist/` after `tools/build.sh`):

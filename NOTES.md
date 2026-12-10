@@ -919,3 +919,19 @@ blend tools, none in the blend itself:
 Also isect::coplanar: a line and a conic, or two circles, in one plane cross in closed
 form (the general search kept for near-tangent pairs). Every fuzz part and battery
 unchanged to 1e-9; blends battery 8.8 s -> 3.5 s, realistic 3.7 s -> 2.1 s (wasm).
+
+### Trimming a spline next to one of its knots (fit::Hc::trim)
+
+A trimmed curve keeps the interior knots that fall inside the trim, mapped to [0, 1].
+The test was 1e-12 in the original parameter, so a knot just inside an end (an edge
+ending 1e-11 past a joint of its curve) became a span of 1e-11 at the end of the new
+knot vector: two collocation sites equal, a singular system (Degenerate). Hollow's slab
+fallback hit it on a fillet's torus face (fuzz f22_63, side walls of the slab). Knots are
+now judged in the trimmed parameter and dropped within 1e-9 of an end (the piece they
+bound is the neighbour's polynomial far below any tolerance). Side effect: hollows f11_81
+and f12_63 now build (OCCT fails both; f11_81 agrees with the hollow's definition at
+every one of 20000 Monte Carlo samples, and its volume with a 25000-sample estimate to
+0.5 sigma). tools/mc_hollow.mjs now draws from xorshift64: its 31-bit LCG put
+consecutive triples on a few planes, and its volume estimates of thin axis-aligned walls
+were several sigma off (the per-sample agreement it reports was not affected). f22_63 itself still fails later, in a cut of
+the slabs (coincident sphere faces).

@@ -422,11 +422,14 @@ impl Hc {
             return Ok(self.clone());
         }
         let p = self.p;
-        let (lo, hi) = (s0.min(s1), s0.max(s1));
         let mut tk = alloc::vec![0.0; p + 1];
+        // (interior knots in the trimmed parameter; one within 1e-9 of an end is dropped:
+        // its span would be too short to tell its sites apart, and the piece it bounds is
+        // the neighbour's polynomial to far below any tolerance)
         for &k in &self.kn {
-            if k > lo + 1e-12 && k < hi - 1e-12 {
-                tk.push(if s1 > s0 { (k - s0) / (s1 - s0) } else { (s0 - k) / (s0 - s1) });
+            let x = if s1 > s0 { (k - s0) / (s1 - s0) } else { (s0 - k) / (s0 - s1) };
+            if x > 1e-9 && x < 1.0 - 1e-9 {
+                tk.push(x);
             }
         }
         if s1 < s0 {
@@ -566,6 +569,20 @@ mod tests {
 mod fit_tests {
     use super::*;
     use crate::geom::Geo;
+    #[test]
+    fn trim_ending_next_to_a_knot() {
+        // a cubic with a knot at 0.5, trimmed to end 1e-11 past it (an edge ending just
+        // after a joint): the knot is dropped, not kept as a span no site can tell apart
+        let cw: Vec<f64> = [[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [2.0, -1.0, 1.0], [3.0, 1.0, 0.0], [4.0, 0.0, 2.0]].iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect();
+        let h = Hc { p: 3, kn: alloc::vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0], cw };
+        for (a, b) in [(0.1, 0.5 + 1e-11), (0.5 + 1e-11, 0.1), (0.5 - 1e-11, 0.9)] {
+            let t = h.trim(a, b).unwrap();
+            for k in 0..=10 {
+                let s = k as f64 / 10.0;
+                assert!(dist(t.point(s), h.point(a + (b - a) * s)) < 1e-9);
+            }
+        }
+    }
     fn cubic(t: f64) -> V3 {
         [1.0 + 2.0 * t - t * t * t, 3.0 * t * t, 0.5 - t + 2.0 * t * t * t]
     }

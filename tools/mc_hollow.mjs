@@ -20,7 +20,10 @@ const bnd = k.compound(keep);
 const r = step(k, p, hs);
 const bb = k.boundingBox ? k.boundingBox(p) : null;
 const box = bb ? [...bb.min, ...bb.max] : JSON.parse(process.argv[5]);
-let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+// xorshift64 (a 31-bit LCG's consecutive triples lie on a few planes: its volume
+// estimates of thin axis-aligned walls came out several sigma off)
+let s64 = 0x9E3779B97F4A7C15n; const M64 = 0xFFFFFFFFFFFFFFFFn;
+const rnd = () => { s64 ^= (s64 << 13n) & M64; s64 ^= s64 >> 7n; s64 ^= (s64 << 17n) & M64; return Number(s64 >> 11n) / 9007199254740992; };
 let mism = 0, inW = 0, conv = 0;
 // edges and vertices bordering an opened face: there the wall ends flush with the open
 // face's plane (CAD convention), not rounded as the bare distance definition has it

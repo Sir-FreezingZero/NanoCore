@@ -1,7 +1,7 @@
 # Nano Kernel
 
 A B-rep CAD kernel written from scratch in Rust (`no_std`), compiled to WebAssembly:
-about 690 KB of wasm plus a small ES module with TypeScript declarations. Solids,
+about 720 KB of wasm plus a small ES module with TypeScript declarations. Solids,
 Booleans, fillets and chamfers, shells, offsets, drafts, lofts and sweeps, patterns,
 healing, exact mass properties, queries, history, tessellation, and STEP / STL / glTF /
 OBJ / native files.
