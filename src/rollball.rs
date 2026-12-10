@@ -264,7 +264,9 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     if open && ends.len() != 2 {
         return Err(unsup(chain[0].0, 10.0));
     }
-    let (k0, f0) = if open { ends[0] } else { (0, true) };
+    // (an open chain from the end where its edge runs forward: the sides, and with them
+    // the blend's orientation, follow the edges' own direction, as on a closed chain)
+    let (k0, f0) = if open { ends.iter().copied().find(|e| e.1).unwrap_or(ends[0]) } else { (0, true) };
     let mut ord: Vec<(S, bool)> = alloc::vec![(chain[k0].fwd(), f0)];
     let mut used = alloc::vec![false; n];
     used[k0] = true;

@@ -1217,6 +1217,16 @@ fn debug_hollow_file() {
         let inner = S(unsafe { nano_kernel::offset::LAST_INNER });
         if inner.0 != 0 {
             println!("inner valid {} {:?}", nano_kernel::valid::check(&st, inner).ok(), nano_kernel::valid::check(&st, inner));
+            for f in mass::face_uses(&st, inner) {
+                let fs = st.f[f.i()].s;
+                for u in mass::uses(&st, f).unwrap_or_default() {
+                    let ed = st.e[u.e.i()];
+                    if ed.c == u32::MAX { continue; }
+                    let mut m: f64 = 0.0;
+                    for k in 0..=8 { let t = u.t0 + (u.t1 - u.t0) * k as f64 / 8.0; let q = nano_kernel::eval::curve2(&st.g, u.c2, t)[0]; m = m.max(nano_kernel::math::dist(nano_kernel::eval::surf(&st.g, fs, q[0], q[1]).p, nano_kernel::eval::curve(&st.g, ed.c, t).p)); }
+                    if m > 1e-4 { println!("  bad pc e{} on f{} {:.3e} surf {} curve {} t {:?}", u.e.idx(), f.idx(), m, format!("{:?}", st.g.surfs[fs as usize]).chars().take(40).collect::<String>(), format!("{:?}", st.g.curves[ed.c as usize]).chars().take(40).collect::<String>(), ed.t); }
+                }
+            }
             std::fs::write("/tmp/kr/inner.nk", nano_kernel::serial::write(&st, inner).unwrap()).ok();
             std::fs::write("/tmp/kr/outer.nk", nano_kernel::serial::write(&st, s).unwrap()).ok();
         }
@@ -1596,4 +1606,24 @@ fn shell_of_a_rounded_pipe_tee() {
     // approximation as ours is
     println!("volume {v:.9} (OCCT 8199.786141827)");
     assert!((v - 8199.786141827).abs() < 1e-5 * v);
+}
+
+#[test]
+#[ignore]
+fn debug_face_normals_out() {
+    let mut st = Store::new();
+    let s = nano_kernel::serial::read(&mut st, &std::fs::read(std::env::var("NK").unwrap()).unwrap()).unwrap();
+    for f in mass::face_uses(&st, s) {
+        let fs = st.f[f.i()].s;
+        let us = mass::uses(&st, f).unwrap();
+        // a point inside the face: middle of the first use's pcurve, nudged
+        let u = us[0];
+        let q = nano_kernel::eval::curve2(&st.g, u.c2, 0.5 * (u.t0 + u.t1))[0];
+        let e = nano_kernel::eval::surf(&st.g, fs, q[0], q[1]);
+        let mut n = nano_kernel::math::unit(nano_kernel::math::cross(e.su, e.sv), 0.0).unwrap();
+        if f.rev() { n = nano_kernel::math::scale(n, -1.0); }
+        let out = nano_kernel::boolean::classify(&st, s, nano_kernel::math::madd(e.p, n, 0.01), 1e-7);
+        let inn = nano_kernel::boolean::classify(&st, s, nano_kernel::math::madd(e.p, n, -0.01), 1e-7);
+        println!("f{} rev {} surf {} out-side {:?} in-side {:?}", f.idx(), f.rev(), format!("{:?}", st.g.surfs[fs as usize]).chars().take(30).collect::<String>(), out, inn);
+    }
 }

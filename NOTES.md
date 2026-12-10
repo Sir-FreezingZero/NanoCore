@@ -1011,3 +1011,10 @@ exceeds 1e3 times the approximation tolerance. Three fuzz hollows that OCCT cann
 carry such edges (0.37..0.48), yet one checked by Monte Carlo against the hollow's
 definition agrees at all 8000 samples: the deviation measure overstates there; refusing
 would trade usable results for errors.
+- Offset vertex where a blend narrows to a pinch: the collapsing blend face has no normal
+  of its own there (its limit is its neighbours'), so it no longer spoils the smoothness
+  test (it put the solve 5000 units off). Equal-diameter tee rounded then shelled still
+  fails later (edges on the pinched blends' offsets 2d off); OCCT cannot round that tee at
+  all. Equal tee shelled without the round: valid, equal to OCCT.
+- Open rolling-ball chains start at the end where their edge runs forward (as closed
+  chains follow their edges' direction).

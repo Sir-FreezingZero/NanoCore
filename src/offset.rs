@@ -403,10 +403,16 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
         // rolling-ball blend's fitted tangency, that offsetting along it strays from the
         // new surfaces' meeting point less (d times the angle) than solving for that
         // point, where they are all but tangent, can be trusted to: as for edges)
-        let ang = ns.iter().map(|n| if dot(*n, ns[0]) > 0.0 { len(cross(*n, ns[0])) } else { f64::INFINITY }).fold(0.0, max);
+        // (a face that collapses to this vertex, a blend narrowing to a pinch, has no
+        // normal of its own there: its limit is its neighbours', so it does not count)
+        let pole: Vec<bool> = fs.iter().map(|&f| {
+            adj.e.iter().any(|(e, us)| { let ed = st.e[*e as usize]; ed.c == NONE && ed.v[0] == *v && us.iter().any(|u| u.f == f) })
+        }).collect();
+        let n0 = (0..ns.len()).find(|&i| !pole[i]).map_or(ns[0], |i| ns[i]);
+        let ang = ns.iter().zip(&pole).filter(|x| !*x.1).map(|(n, _)| if dot(*n, n0) > 0.0 { len(cross(*n, n0)) } else { f64::INFINITY }).fold(0.0, max);
         let smooth = (ang < 1e-9 || ang * ang * abs(ds[0]).max(tol) <= ltol) && ds.iter().all(|d| *d == ds[0]);
         let q = if smooth && fs.iter().all(|f| new_of(*f).is_some()) {
-            madd(p, ns[0], ds[0])
+            madd(p, n0, ds[0])
         } else {
             let mut u: Vec<u32> = Vec::new();
             for s in ss {
