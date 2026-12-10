@@ -192,7 +192,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
         // interpolation, refined until the midpoints are within tolerance
         let etol = st.tol.eff(ed.tol).max(1e-7);
         let mut n = match &g.curves[ed.c as usize] {
-            Curve::Nurbs(h) => (2 * (h.n[0] as usize) + 8).max(16),
+            Curve::Nurbs(h) => (h.n[0] as usize + 8).max(16),
             Curve::Conic { .. } => 16 + (ceil((t1 - t0) / (PI / 8.0)) as usize) * 2,
             Curve::Line { .. } => 16,
         };

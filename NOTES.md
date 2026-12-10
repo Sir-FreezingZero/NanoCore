@@ -935,3 +935,20 @@ every one of 20000 Monte Carlo samples, and its volume with a 25000-sample estim
 consecutive triples on a few planes, and its volume estimates of thin axis-aligned walls
 were several sigma off (the per-sample agreement it reports was not affected). f22_63 itself still fails later, in a cut of
 the slabs (coincident sphere faces).
+
+### Long fitted curves: pcurve samples and Gauss order (knob: mass 159 -> ~50 ms)
+
+The knob's grooves meet its cone in traced curves of about 300 control points; their
+pcurves started from twice as many samples as the 3D curve has control points (611
+spans) and mass properties put 8 Gauss points on each span. Now pcurves start from as
+many samples as the 3D curve has control points (doubling as before while off tolerance:
+310), and a pcurve with four or more spans per angular step of its surface takes 4 Gauss
+points a span (each span is then a smooth piece that 4 points take to rounding). Every
+fuzz part and battery unchanged to 1e-9.
+
+Tried and dropped: thinning the traced points under a quintic fit (151 control points,
+grooves 130 -> 50 ms). Within the 1e-9 target, and within twice the dense fit's own
+deviation, it still moved two fragile results: a plane tangent to a torus at a curve's
+end (f3_84, where any change of the curve moves the touching point by the square root
+of it) and a hollow whose slab fallback has coincident walls (f11_81). Correctness
+first; the dense fit stays.

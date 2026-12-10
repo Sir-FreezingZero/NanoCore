@@ -289,6 +289,17 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
             bk.reverse();
         }
         let tot = u.t1 - u.t0;
+        // a fitted pcurve's spans resolve its curve to the fit's accuracy: where they are
+        // many (four or more per the step the surface needs), the integrand over one is a
+        // smooth function that 4 Gauss points take to rounding, as 8 would
+        let fine = match &g.curves2[u.c2 as usize] {
+            Curve2::Nurbs(h) => {
+                let d = g.domain(h, 0);
+                let spans = abs(tot) / (d[1] - d[0]) * (h.n[0] - h.deg[0] as u32) as f64;
+                spans >= 4.0 * (abs(tot) / SEG).max(1.0)
+            }
+            _ => false,
+        };
         for b in bk.windows(2) {
             let piece = b[1] - b[0];
             if abs(piece) <= 1e-15 * (1.0 + abs(tot)) {
@@ -298,7 +309,7 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
             let dt = piece / np as f64;
             for k in 0..np {
                 let a = b[0] + dt * k as f64;
-                gauss_n(a, a + dt, low && !matches!(g.curves2[u.c2 as usize], Curve2::Nurbs(_)), &mut |t, w| {
+                gauss_n(a, a + dt, fine || (low && !matches!(g.curves2[u.c2 as usize], Curve2::Nurbs(_))), &mut |t, w| {
                     let [p, d, _] = eval::curve2(g, u.c2, t);
                     if uref.is_nan() {
                         uref = p[0];
