@@ -113,21 +113,32 @@ struct Tri {
 /// (lexicographic) order and signed by the permutation, so the rounded value is exactly
 /// antisymmetric: the two triangles sharing an edge never both see a point on it as
 /// outside (which left point location without a triangle).
-#[inline]
+/// (Hot in triangulation: plain code, inlined; the size profile leaves core's iterators
+/// as calls.)
+#[inline(always)]
 fn orient(a: V2, b: V2, c: V2) -> f64 {
-    let lt = |p: V2, q: V2| p[0] < q[0] || (p[0] == q[0] && p[1] < q[1]);
-    let (mut p, mut neg) = ([a, b, c], false);
-    for (i, j) in [(0, 1), (1, 2), (0, 1)] {
-        if lt(p[j], p[i]) {
-            p.swap(i, j);
-            neg = !neg;
-        }
+    #[inline(always)]
+    fn lt(p: V2, q: V2) -> bool {
+        p[0] < q[0] || (p[0] == q[0] && p[1] < q[1])
     }
-    let [a, b, c] = p;
+    let (mut a, mut b, mut c, mut neg) = (a, b, c, false);
+    if lt(b, a) {
+        (a, b) = (b, a);
+        neg = !neg;
+    }
+    if lt(c, b) {
+        (b, c) = (c, b);
+        neg = !neg;
+    }
+    if lt(b, a) {
+        (a, b) = (b, a);
+        neg = !neg;
+    }
     let r = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if neg { -r } else { r }
 }
 
+#[inline(always)]
 fn incircle(a: V2, b: V2, c: V2, d: V2) -> f64 {
     let (adx, ady) = (a[0] - d[0], a[1] - d[1]);
     let (bdx, bdy) = (b[0] - d[0], b[1] - d[1]);
@@ -139,9 +150,19 @@ fn incircle(a: V2, b: V2, c: V2, d: V2) -> f64 {
 }
 
 impl Tri {
+    #[inline(always)]
     fn opp(&self, t: u32, a: u32, b: u32) -> usize {
+        // the vertex that is neither a nor b
         let v = self.v[t as usize];
-        (0..3).find(|&k| (v[(k + 1) % 3] == a && v[(k + 2) % 3] == b) || (v[(k + 1) % 3] == b && v[(k + 2) % 3] == a)).unwrap_or(0)
+        if v[0] != a && v[0] != b {
+            0
+        } else if v[1] != a && v[1] != b {
+            1
+        } else if v[2] != a && v[2] != b {
+            2
+        } else {
+            0
+        }
     }
     /// set t's neighbour across edge k to u, and u's back link
     fn link(&mut self, t: u32, k: usize, u: u32) {
@@ -159,7 +180,7 @@ impl Tri {
     /// flip the edge opposite vertex k of t; afterwards t = (a, b, d), u = (a, d, c)
     fn flip(&mut self, t: u32, k: usize) -> u32 {
         let ([a, b, c], [u, n_ca, n_ab]) = self.rot(t, k);
-        let j = (0..3).find(|&j| { let x = self.v[u as usize][j]; x != b && x != c }).unwrap();
+        let j = self.opp(u, b, c);
         let ([d, _, _], [_, n_bd, n_dc]) = self.rot(u, j);
         self.v[t as usize] = [a, b, d];
         self.v[u as usize] = [a, d, c];
@@ -178,10 +199,12 @@ impl Tri {
         self.touch(t);
         t
     }
+    #[inline(always)]
     fn touch(&mut self, t: u32) {
-        for q in self.v[t as usize] {
-            self.vt[q as usize] = t;
-        }
+        let v = self.v[t as usize];
+        self.vt[v[0] as usize] = t;
+        self.vt[v[1] as usize] = t;
+        self.vt[v[2] as usize] = t;
     }
     /// The triangle holding edge (a, b) with the index of its vertex opposite the edge.
     fn find_edge(&self, a: u32, b: u32) -> Option<(u32, usize)> {
@@ -287,8 +310,9 @@ fn cdt_n(p: &[V2], segs: &[[u32; 2]]) -> R<(Vec<[u32; 3]>, usize)> {
             }
             let v = t.v[cur as usize];
             let mut moved = false;
-            for k in 0..3 {
-                let (a, b) = (pts[v[(k + 1) % 3] as usize], pts[v[(k + 2) % 3] as usize]);
+            let mut k = 0;
+            while k < 3 {
+                let (a, b) = (pts[v[if k == 2 { 0 } else { k + 1 }] as usize], pts[v[if k == 0 { 2 } else { k - 1 }] as usize]);
                 if orient(a, b, q) < 0.0 {
                     let nb = t.n[cur as usize][k];
                     if nb != NONE {
@@ -297,6 +321,7 @@ fn cdt_n(p: &[V2], segs: &[[u32; 2]]) -> R<(Vec<[u32; 3]>, usize)> {
                         break;
                     }
                 }
+                k += 1;
             }
             if !moved {
                 break Some(cur);

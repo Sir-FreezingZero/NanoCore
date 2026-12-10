@@ -962,3 +962,13 @@ of meshing). Points now go in along a Z-order curve (Morton keys sorted with sor
 each next point is near the last (short walks), no long runs along one curve. Same
 triangles counted on every part checked; mesh_check all within deflection; mesh sweeps
 of seeds 1, 22, 24 flag the same parts as before.
+
+### Triangulation in the size profile (knob mesh in wasm 195 -> 82 ms)
+
+Profiling the wasm build (node --cpu-prof on dist/nano.names.wasm) showed the -Oz profile
+leaving core's iterators (Range::next, array iterators) and core::mem::swap as calls,
+and the CDT's helpers with them: orient alone was the top function. orient, incircle and
+the triangle structure's opp / touch are now plain code marked inline(always), and the
+point-location walk a while loop. Same triangles (orient's canonical-order evaluation
+unchanged); the wasm is 2 KB smaller. (opt-level "s" for the whole crate would have been
+1.6x faster everywhere but 115 KB bigger: size comes first.)
