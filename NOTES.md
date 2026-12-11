@@ -1039,3 +1039,20 @@ ends by settling tolerances as a same-parameter fix does (pcurve::settle_tol: ev
 pcurve against its curve, four samples a span, at least 16). Rolling-ball tangency to
 1e-6 (above) costs about 2x on free-form fillets (drilled block 544 -> 846 ms): kept, the
 shell of a rounded part needs it (1e-5 breaks the tee).
+
+### Offsets of NURBS: projected inside the base's domain (tee shell 8.4 s -> 1.2 s, wasm)
+
+Found while benchmarking against OCCT (tools/bench). Shelling the rounded pipe tee took
+8.4 s in wasm, all in one section curve: the inner offset of the fillet against the branch
+cylinder. Its refinement doubled the points every round (236 -> 3703) and never reached
+its 1e-8 target. Cause: project_surf_n sampled a NURBS over its own domain, but an Offset
+of one over the caller's box (fval passes +-1e9). On the fillet, periodic in u with period
+1, the best seed lay near u = -1.7e8, and newton_uv converged there. Reducing such a u
+modulo the period keeps about 1e-8 of it, so every foot was off by ~1e-6 mm, and the
+residual floor sat above the target. newton_uv likewise clamped only plain NURBS.
+Fix: eval::param_nurbs resolves an offset to the NURBS whose parameters it uses; sampling
+domain, sample counts and Newton limits all come from it. onto_both also takes the
+caller's hints (the neighbouring foot), not a fresh global search per point. Results:
+identical at 1e-9 on all seeds and batteries; the refinement converges in 4 rounds
+(236 -> 357 points). Unit test eval::offset_of_closed_nurbs_projects_inside_its_domain
+fails on the old code.

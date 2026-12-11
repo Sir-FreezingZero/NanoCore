@@ -1526,12 +1526,13 @@ pub fn restart_closed(g: &mut Geo, br: &Branch, t: f64, s1: u32, s2: u32, tol: f
         _ => 128,
     };
     let mut pts: Vec<V3> = Vec::with_capacity(n + 1);
+    let (mut h1, mut h2) = (None, None);
     for k in 0..=n {
         let mut u = t + per * k as f64 / n as f64;
         if u > br.t[1] {
             u -= per;
         }
-        let x = onto_both(g, s1, s2, eval::curve(g, br.c, u.clamp(br.t[0], br.t[1])).p);
+        let x = onto_both(g, s1, s2, eval::curve(g, br.c, u.clamp(br.t[0], br.t[1])).p, &mut h1, &mut h2);
         if pts.last().map_or(true, |q| dist(*q, x) > 1e-9 * (1.0 + len(x))) || k == n {
             pts.push(x);
         }
@@ -1540,13 +1541,13 @@ pub fn restart_closed(g: &mut Geo, br: &Branch, t: f64, s1: u32, s2: u32, tol: f
     Ok(Branch { c, t: tt, closed: true, tangent: br.tangent })
 }
 
-/// Point on both surfaces nearest to x (Newton on the two distance functions).
-fn onto_both(g: &Geo, s1: u32, s2: u32, x: V3) -> V3 {
+/// Point on both surfaces nearest to x (Newton on the two distance functions), the
+/// projections started from the hints (a nearby point's feet), which it updates.
+fn onto_both(g: &Geo, s1: u32, s2: u32, x: V3, h1: &mut Option<V2>, h2: &mut Option<V2>) -> V3 {
     let mut x = x;
-    let (mut h1, mut h2) = (None, None);
     for _ in 0..8 {
-        let (f1, n1) = fval(g, s1, x, &mut h1);
-        let (f2, n2) = fval(g, s2, x, &mut h2);
+        let (f1, n1) = fval(g, s1, x, h1);
+        let (f2, n2) = fval(g, s2, x, h2);
         let (a, b, c) = (dot(n1, n1), dot(n1, n2), dot(n2, n2));
         let det = a * c - b * b;
         if abs(det) < 1e-24 {
@@ -1596,7 +1597,7 @@ fn fit_refined(g: &mut Geo, s1: u32, s2: u32, pts: Vec<V3>, tol: f64) -> R<(u32,
             if e > target {
                 // (the solve can fail where a surface is singular, e.g. at a cone's apex:
                 // a non-finite point, or one thrown far from the interval, is no refinement)
-                let x = onto_both(gr, s1, s2, m);
+                let x = onto_both(gr, s1, s2, m, &mut h1, &mut h2);
                 let span = dist(pts[k], pts[k + 1]);
                 if x.iter().all(|c| c.is_finite()) && dist(x, m) <= span && dist(x, pts[k]) > 1e-9 * scale_ && dist(x, pts[k + 1]) > 1e-9 * scale_ {
                     add_.push((k + 1, x));

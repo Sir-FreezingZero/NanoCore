@@ -536,15 +536,22 @@ fn pick(g: &Geo, s: u32, p: V3, hint: Option<V2>, a: (f64, f64), b: (f64, f64)) 
     a
 }
 
+/// The NURBS whose parameters a surface uses: itself, or the base of an offset (an
+/// offset shares its base's parameters, domain included).
+pub fn param_nurbs(g: &Geo, s: u32) -> Option<&Nurbs> {
+    match &g.surfs[s as usize] {
+        Surf::Nurbs(h) => Some(h),
+        Surf::Offset { s: b, .. } => param_nurbs(g, *b),
+        _ => None,
+    }
+}
+
 /// Local Newton projection from a starting (u, v). Directions with a bounded domain
 /// (NURBS, closed-form surfaces' natural limits excepted) are clamped to it; periodic
 /// directions are not.
 pub fn newton_uv(g: &Geo, s: u32, uv: V2, q: V3) -> (f64, f64) {
     let per = periods(g, s);
-    let lim: Option<[[f64; 2]; 2]> = match &g.surfs[s as usize] {
-        Surf::Nurbs(h) => Some([g.domain(h, 0), g.domain(h, 1)]),
-        _ => None,
-    };
+    let lim: Option<[[f64; 2]; 2]> = param_nurbs(g, s).map(|h| [g.domain(h, 0), g.domain(h, 1)]);
     let (mut u, mut v) = (uv[0], uv[1]);
     for _ in 0..16 {
         let e = surf(g, s, u, v);
@@ -721,9 +728,10 @@ pub fn project_surf(g: &Geo, s: u32, r: [f64; 4], q: V3) -> (f64, f64, f64) {
 
 /// As `project_surf`, with at most `cap` seed samples per direction on a B-spline.
 pub fn project_surf_n(g: &Geo, s: u32, r: [f64; 4], q: V3, cap: usize) -> (f64, f64, f64) {
-    // a NURBS is sampled over its own domain at most (extrapolation is meaningless)
-    let r = match &g.surfs[s as usize] {
-        Surf::Nurbs(h) => {
+    // a NURBS (or an offset of one) is sampled over its own domain at most
+    // (extrapolation is meaningless)
+    let r = match param_nurbs(g, s) {
+        Some(h) => {
             let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
             let c = |a: f64, b: [f64; 2]| a.clamp(b[0], b[1]);
             let r2 = [c(r[0], du), c(r[1], du), c(r[2], dv), c(r[3], dv)];
@@ -733,8 +741,8 @@ pub fn project_surf_n(g: &Geo, s: u32, r: [f64; 4], q: V3, cap: usize) -> (f64, 
     };
     // samples: 12 per direction, or two per knot span of a long B-spline (a seed must
     // land on the right turn of a helical sweep)
-    let (nu, nv) = match &g.surfs[s as usize] {
-        Surf::Nurbs(h) => ((2 * (h.n[0] as usize - h.deg[0] as usize) + 2).clamp(12, cap.max(12)), (2 * (h.n[1] as usize - h.deg[1] as usize) + 2).clamp(12, cap.max(12))),
+    let (nu, nv) = match param_nurbs(g, s) {
+        Some(h) => ((2 * (h.n[0] as usize - h.deg[0] as usize) + 2).clamp(12, cap.max(12)), (2 * (h.n[1] as usize - h.deg[1] as usize) + 2).clamp(12, cap.max(12))),
         _ => (12, 12),
     };
     let mut seeds: [(f64, f64, f64); 4] = [(0.0, 0.0, f64::MAX); 4];
@@ -824,6 +832,24 @@ mod tests {
         for (i, w) in worst.iter().enumerate() {
             assert!(*w < 1e-6, "surface {} deriv {} err {}", s, i, w);
         }
+    }
+
+    /// A projection onto an offset of a closed NURBS from an unbounded search box stays
+    /// in the base's domain (sampled there, not over the box: a parameter far out in a
+    /// periodic direction keeps only ~1e-8 of its precision).
+    #[test]
+    fn offset_of_closed_nurbs_projects_inside_its_domain() {
+        let mut g = Geo::default();
+        let sq = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [1.0, 1.0]];
+        let cps: Vec<V3> = sq.iter().flat_map(|c| [[c[0], c[1], 0.0], [c[0], c[1], 1.0]]).collect();
+        let b = g.nurbs_surf([1, 1], [5, 2], &cps, None, &[0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0], &[0.0, 0.0, 1.0, 1.0]).unwrap();
+        assert_eq!(periods(&g, b), [1.0, 0.0]);
+        let s = g.offset(b, 0.1).unwrap();
+        let p = [-1.5, 0.3, 0.4];
+        let (u, v, d) = invert(&g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
+        assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v), "u {} v {}", u, v);
+        let foot = surf(&g, s, u, v).p;
+        assert!(abs(foot[1] - 0.3) < 1e-12 && abs(foot[2] - 0.4) < 1e-12 && abs(d - abs(-1.5 - foot[0])) < 1e-12, "{:?} {}", foot, d);
     }
 
     #[test]
