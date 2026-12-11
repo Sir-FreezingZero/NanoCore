@@ -1056,3 +1056,12 @@ caller's hints (the neighbouring foot), not a fresh global search per point. Res
 identical at 1e-9 on all seeds and batteries; the refinement converges in 4 rounds
 (236 -> 357 points). Unit test eval::offset_of_closed_nurbs_projects_inside_its_domain
 fails on the old code.
+
+### Open: cross fitting shell fails slowly in wasm
+
+w18 (equal-diameter cross, shelled 1 mm; OCCT fails too) ends Unsupported in both
+builds, but takes 19.9 s in wasm (time in isect::trace, inside the shell's Boolean) and
+85 ms natively, failing at different entities. The two builds take different paths on
+this input; the cause is not yet known. To find: trace the wasm run (names build) and
+compare the per-call section results with the native run on the saved shape
+(/tmp/kr/w18.nk, from tools/workflows_defs.json steps 1-2).

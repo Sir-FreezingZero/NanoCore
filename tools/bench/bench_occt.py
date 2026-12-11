@@ -40,17 +40,20 @@ for f in sys.argv[2:]:
             for s in d['steps']:
                 t0 = time.perf_counter(); p = op.step(p, s); dt = time.perf_counter() - t0
                 r['steps'].append([s[0], dt * 1e3])
-            if p is None or p.IsNull() or not BRepCheck_Analyzer(p).IsValid():
+            t0 = time.perf_counter(); ok = p is not None and not p.IsNull() and BRepCheck_Analyzer(p).IsValid(); r['check_ms'] = (time.perf_counter() - t0) * 1e3
+            if not ok:
                 r['error'] = 'invalid'; out[d['name']] = r; continue
         except Exception as e:
             r['error'] = str(e)[:80]; out[d['name']] = r; continue
-        t0 = time.perf_counter(); g = GProp_GProps(); BRepGProp.VolumeProperties_s(p, g); r['mass_ms'] = (time.perf_counter() - t0) * 1e3; r['volume'] = g.Mass()
+        t0 = time.perf_counter(); g = GProp_GProps(); BRepGProp.VolumeProperties_s(p, g); r['mass_ms'] = (time.perf_counter() - t0) * 1e3; r['volume_default'] = g.Mass()
+        # adaptive integration to 1e-12 (the default rule is off by up to 1e-6; Nano's is ~1e-9)
+        t0 = time.perf_counter(); g = GProp_GProps(); BRepGProp.VolumeProperties_s(p, g, 1e-12, False); r['mass_precise_ms'] = (time.perf_counter() - t0) * 1e3; r['volume'] = g.Mass()
         t0 = time.perf_counter(); BRepMesh_IncrementalMesh(p, 0.1, False, 0.5, False); r['mesh_ms'] = (time.perf_counter() - t0) * 1e3; r['tris'] = tris(p)
         fn = os.path.join(tmp, d['name'] + '.step')
         t0 = time.perf_counter(); w = STEPControl_Writer(); w.Transfer(p, STEPControl_AsIs); w.Write(fn); r['step_write_ms'] = (time.perf_counter() - t0) * 1e3
         r['step_bytes'] = os.path.getsize(fn)
         t0 = time.perf_counter(); rd = STEPControl_Reader(); rd.ReadFile(fn); rd.TransferRoots(); q = rd.OneShape(); r['step_read_ms'] = (time.perf_counter() - t0) * 1e3
-        bfn = os.path.join(tmp, d['name'] + '.brep'); BRepTools.Write_s(p, bfn); r['brep_bytes'] = os.path.getsize(bfn)
+        bfn = os.path.join(tmp, d['name'] + '.brep'); t0 = time.perf_counter(); BRepTools.Write_s(p, bfn); r['save_ms'] = (time.perf_counter() - t0) * 1e3; r['brep_bytes'] = os.path.getsize(bfn)
         bbn = os.path.join(tmp, d['name'] + '.bbrep'); BinTools.Write_s(p, bbn); r['binbrep_bytes'] = os.path.getsize(bbn)
         out[d['name']] = r
 json.dump(out, open(sys.argv[1], 'w'))
