@@ -947,6 +947,23 @@ pub extern "C" fn nk_offset(kind: u32, s: u32, n: u32, d: f64, join: u32) -> u32
         _ => crate::heal::unify(st, S(s)),
     }))
 }
+/// Sketch tools on a planar wire or face. kind 0: offset by a in its plane (join 1 sharp,
+/// else arcs; n = 1: the plane's normal in the buffer, for an open wire); kind 1: corners
+/// at the n vertices in the buffer filleted by radius a; kind 2: chamfered by a (back
+/// along the incoming edge) and b (along the outgoing one).
+#[no_mangle]
+pub extern "C" fn nk_sketch(kind: u32, s: u32, n: u32, a: f64, b: f64, join: u32) -> u32 {
+    use crate::sketch::{corners2d, offset2d, Corner};
+    let st = k();
+    ret(guard().and_then(|_| match kind {
+        0 => {
+            let nm = if n == 1 { let p = buf_f64(3); Some([p[0], p[1], p[2]]) } else { None };
+            offset2d(st, S(s), a, if join == 1 { crate::offset::Join::Intersection } else { crate::offset::Join::Arc }, nm)
+        }
+        1 => corners2d(st, S(s), &buf_refs(n as usize), Corner::Fillet(a)),
+        _ => corners2d(st, S(s), &buf_refs(n as usize), Corner::Chamfer(a, b)),
+    }))
+}
 /// Pattern of `s`, n copies fused: kind 0 linear (step in the buffer), 1 circular
 /// (origin, axis, angle step in the buffer).
 #[no_mangle]

@@ -25,6 +25,7 @@ pub mod query;
 pub mod rollball;
 pub mod math;
 pub mod serial;
+pub mod sketch;
 pub mod step;
 pub mod sweep;
 pub mod tol;

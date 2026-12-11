@@ -1131,18 +1131,28 @@ fn thicken_raw(st: &mut Store, shape: S, t: f64) -> R<S> {
 }
 
 /// Side wall between edge a and its offset image b (same direction): planar when the
-/// four boundary edges are coplanar, otherwise a ruled B-spline surface.
+/// four boundary edges are coplanar (for a closed edge and its image, a flat ring
+/// bounded by both: the seam s0 = s1 is no boundary of a plane), otherwise a ruled
+/// B-spline surface.
 fn wall(st: &mut Store, a: S, b: S, s0: S, s1: S) -> R<S> {
     let (ea, eb) = (st.e[a.i()], st.e[b.i()]);
     let loop_ = [a, s1, b.flip(), s0.flip()];
-    if s0 != s1 {
-        let m = st.mark();
+    let m = st.mark();
+    let flat = if s0 != s1 {
         let w = st.wire(&loop_)?;
-        if let Ok(f) = planar_face(st, &[w]) {
-            return Ok(f);
-        }
-        let _ = st.rollback(m);
+        planar_face(st, &[w])
+    } else {
+        // the ring's boundary is a and b reversed; the larger one goes first (the outer
+        // boundary sets the plane's normal, as the ruled wall's loop would orient it)
+        let (wa, wb) = (st.wire(&[a])?, st.wire(&[b.flip()])?);
+        let area = |st: &Store, w: S| len(crate::build::newell(&crate::build::wire_samples(st, w, 16)));
+        let ws = if area(st, wa) >= area(st, wb) { [wa, wb] } else { [wb, wa] };
+        planar_face(st, &ws)
+    };
+    if let Ok(f) = flat {
+        return Ok(f);
     }
+    let _ = st.rollback(m);
     let mut hs = [fit::to_hc(&st.g, ea.c, ea.t[0], ea.t[1])?, fit::to_hc(&st.g, eb.c, eb.t[0], eb.t[1])?];
     fit::compat(&mut hs)?;
     let n = hs[0].n();

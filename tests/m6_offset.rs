@@ -169,7 +169,14 @@ fn hollow_and_thicken() {
     let r = thicken(&mut st, side, 1.0);
     check(&st, "thicken cylinder side by 1 (tube)", r, PI * (36.0 - 25.0) * 10.0, Some(4), 1e-10, &mut fails);
     let r = thicken(&mut st, side, -1.0);
-    check(&st, "thicken cylinder side by -1", r, PI * (25.0 - 16.0) * 10.0, Some(4), 1e-10, &mut fails);
+    let tube = check(&st, "thicken cylinder side by -1", r, PI * (25.0 - 16.0) * 10.0, Some(4), 1e-10, &mut fails);
+    // the end walls are flat rings: planes, not ruled B-splines (a Boolean against the
+    // part's own end plane must see one plane, not two surfaces lying on each other)
+    if let Some(t) = tube {
+        let kinds: Vec<&str> = mass::face_uses(&st, t).iter().map(|f| match st.g.surfs[st.f[f.i()].s as usize] { nano_kernel::geom::Surf::Plane { .. } => "plane", nano_kernel::geom::Surf::Cyl { .. } => "cyl", _ => "other" }).collect();
+        assert_eq!(kinds.iter().filter(|k| **k == "plane").count(), 2, "{:?}", kinds);
+        assert!(!kinds.contains(&"other"), "{:?}", kinds);
+    }
     let ball = sphere(&mut st, at([0.0; 3]), 5.0).unwrap();
     let cut = make_box(&mut st, at([-10.0, -10.0, 3.0]), 20.0, 20.0, 20.0).unwrap();
     let cap_solid = boolean(&mut st, Op::Common, &[ball, cut], 0.0).unwrap();

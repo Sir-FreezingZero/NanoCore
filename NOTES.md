@@ -1065,3 +1065,36 @@ builds, but takes 19.9 s in wasm (time in isect::trace, inside the shell's Boole
 this input; the cause is not yet known. To find: trace the wasm run (names build) and
 compare the per-call section results with the native run on the saved shape
 (/tmp/kr/w18.nk, from tools/workflows_defs.json steps 1-2).
+
+### Cross fitting shell: flat side rings planar (fallback 20 s -> ~1-5 s); debug builds hide the fallback
+
+The "native 85 ms" for w18 above was a debug build: `hollow` skips its slab fallback
+(hollow_slabs) under feature "debug" so failures stay visible; release builds run it,
+natively too (15 s). The time was three section traces, each ending 33-46 legs at the
+20,000-step cap: thicken_raw's side wall along a closed edge (a circle at a pipe's end)
+was a rational ruled B-spline even when flat, here the ring between r 10 and r 9 lying
+exactly in the end plane x = 80. The cut against the part's own end plane met two
+coincident surfaces it could not tell apart. offset::wall now makes such a ring a plane
+(outer and inner boundary, the larger first so the plane's normal is the ruled wall's).
+w18 still fails, as in OCCT, but in ~1.2 s natively. Three fuzz parts that failed before
+now build (f11_86, f12_93, f24_132; OCCT fails all three): Monte Carlo against the
+shell's definition (tools/mc_hollow.mjs, 40,000 samples) finds no disagreement.
+Lesson: time and reproduce failures with the release build; the debug feature changes paths.
+
+### Sketch tools: offset2d, fillet2d, chamfer2d (src/sketch.rs)
+
+BRepOffsetAPI_MakeOffset and BRepFilletAPI_MakeFillet2d equivalents, the two everyday
+gaps in the OCCT comparison. Offset: each piece offset (lines and circles exactly, other
+curves fitted to 1e-10 x extent), corners joined (arc about the vertex, or the pieces
+extended to their crossing for sharp joins) or trimmed where they overlap; the raw contour
+is split wherever pieces cross and a piece is kept only if its middle lies >= |d| (less
+1e-6 |d|) from the original and on the offset side (winding number), then chained into
+loops. So narrow features vanish and regions split without special cases. Faces: loops
+counter-clockwise about the normal are outlines, clockwise ones holes of the smallest
+outline around them. An open wire runs there and back: half-turn arcs make its ends round.
+Wire uses that are reversed (holes in planar_face) are walked backwards. Fillet: centre
+where both edges offset by r into the corner cross; chamfer by length along each edge.
+Checked against closed forms and OCCT (tools/occt_sketch.py): squares, circles, holes,
+dumbbell split, open L, notched plate (both joins), ellipse, D-shape fillets; a sketch
+pocket gives OCCT's volume to every printed digit and the same 17/42/28 topology
+(B-rep views compared side by side: tools/compare_view.py, tools/brep_view_occt.py).

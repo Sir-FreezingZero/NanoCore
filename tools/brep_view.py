@@ -18,7 +18,9 @@ for j, (el, az) in enumerate(views):
     ax = fig.add_subplot(1, len(views), j + 1, projection='3d')
     for i, f in enumerate(d['faces']):
         T = np.array(f['tri']).reshape(-1, 3); tri = P[T]
-        tri = tri[inb(tri).any(1)]
+        # keep a triangle whose bounds overlap the box (a long triangle can span it with
+        # every corner outside)
+        tri = tri[np.all((tri.max(1) >= box[:3]) & (tri.min(1) <= box[3:]), axis=1)] if box else tri
         if not len(tri): continue
         n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]); n /= np.linalg.norm(n, axis=1)[:, None] + 1e-30
         sh = (0.55 + 0.45 * np.clip(n @ light, 0, 1))[:, None]

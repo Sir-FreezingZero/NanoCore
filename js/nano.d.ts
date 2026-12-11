@@ -272,6 +272,16 @@ export class Kernel {
   /** walls of thickness t inside (t < 0: outside), open at openFaces (none: a closed void) */
   hollow(solid: Shape, openFaces: Shape | Shape[], t: number, options?: { join?: Join }): Shape;
   thicken(s: Shape, t: number): Shape;
+  /** Offset a planar wire or face by d in its own plane (positive outward). A wire gives a
+   *  wire, a face a face; a compound when the result falls apart. An open wire gives the
+   *  closed outline at distance |d| around it (`normal` sets its plane if its points are
+   *  collinear). */
+  offset2d(s: Shape, d: number, options?: { join?: Join; normal?: Vec3 }): Shape;
+  /** Round the corners of a planar wire or face at `vertices` with radius r. */
+  fillet2d(s: Shape, vertices: Shape | Shape[], r: number): Shape;
+  /** Bevel the corners of a planar wire or face at `vertices`: d1 back along the incoming
+   *  edge, d2 (default d1) along the outgoing one. */
+  chamfer2d(s: Shape, vertices: Shape | Shape[], d1: number, d2?: number): Shape;
   draft(solid: Shape, faces: Shape | Shape[], angle: number, options?: { direction?: Vec3; origin?: Vec3 }): Shape;
   unify(s: Shape): Shape;
   linearPattern(s: Shape, step: Vec3, n: number): Shape;

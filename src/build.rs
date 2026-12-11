@@ -93,7 +93,7 @@ pub fn polygon(st: &mut Store, pts: &[V3], closed: bool) -> R<S> {
 // ------------------------------------------------------------------ planar faces
 
 /// Points along an oriented wire (vertices and interior curve samples), in order.
-fn wire_samples(st: &Store, w: S, per: usize) -> Vec<V3> {
+pub(crate) fn wire_samples(st: &Store, w: S, per: usize) -> Vec<V3> {
     let mut out = Vec::new();
     for &e in st.kids(w) {
         let e = e.xor(w.rev());
@@ -108,7 +108,7 @@ fn wire_samples(st: &Store, w: S, per: usize) -> Vec<V3> {
     out
 }
 
-fn newell(p: &[V3]) -> V3 {
+pub(crate) fn newell(p: &[V3]) -> V3 {
     let mut n = [0.0; 3];
     let c = p[0];
     for i in 0..p.len() {

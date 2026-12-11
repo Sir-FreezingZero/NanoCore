@@ -285,6 +285,12 @@ export class Kernel {
   hollow(solid, openFaces, t, { join = 'arc' } = {}) { return this._off(1, solid, this._u32([openFaces].flat()), t, join); }
   /** Solid from a face or smooth open shell thickened by t along its normal (negative: other side). */
   thicken(s, t) { return this._off(2, s, 0, t, 'arc'); }
+  /** Offset a planar wire or face by d in its own plane (positive outward); an open wire gives the closed outline around it (its plane from `normal` if its points are collinear). */
+  offset2d(s, d, { join = 'arc', normal } = {}) { const n = normal ? (this._f64(normal), 1) : 0; return this._h(this.x.nk_sketch(0, s, n, d, 0, join === 'intersection' ? 1 : 0)); }
+  /** Round the corners of a planar wire or face at `vertices` with radius r. */
+  fillet2d(s, vertices, r) { return this._h(this.x.nk_sketch(1, s, this._u32([vertices].flat()), r, 0, 0)); }
+  /** Bevel the corners of a planar wire or face at `vertices`: d1 back along the incoming edge, d2 (default d1) along the outgoing one. */
+  chamfer2d(s, vertices, d1, d2 = d1) { return this._h(this.x.nk_sketch(2, s, this._u32([vertices].flat()), d1, d2, 0)); }
   /** Draft `faces` by angle (radians) about the neutral plane through `origin` normal to the pull `direction`. */
   draft(solid, faces, angle, { direction = [0, 0, 1], origin = [0, 0, 0] } = {}) {
     const f = [faces].flat();
