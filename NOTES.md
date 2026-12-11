@@ -1040,7 +1040,7 @@ pcurve against its curve, four samples a span, at least 16). Rolling-ball tangen
 1e-6 (above) costs about 2x on free-form fillets (drilled block 544 -> 846 ms): kept, the
 shell of a rounded part needs it (1e-5 breaks the tee).
 
-### Offsets of NURBS: projected inside the base's domain (tee shell 8.4 s -> 1.2 s, wasm)
+### Offsets of NURBS: projected inside the base's domain (tee shell 8.4 s -> 1.4 s, wasm)
 
 Found while benchmarking against OCCT (tools/bench). Shelling the rounded pipe tee took
 8.4 s in wasm, all in one section curve: the inner offset of the fillet against the branch
