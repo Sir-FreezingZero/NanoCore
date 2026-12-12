@@ -952,7 +952,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 if cuts.is_empty() {
                     continue;
                 }
-                cuts.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+                crate::math::sort_by(&mut cuts, |x, y| x.0 < y.0);
                 let mut ps = Vec::new();
                 let (mut ta, mut va) = (ed.t[0], S::new(Kind::Vertex, ed.v[0]));
                 for (t, pp) in cuts {
@@ -1146,7 +1146,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 // the seam goes in the middle of the largest uncovered gap (mod 2 pi)
                 let mut ends: Vec<(f64, f64)> = iv.iter().map(|x| (x.0, x.1)).collect();
-                ends.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+                crate::math::sort_by(&mut ends, |a, b| a.0 < b.0);
                 let mut merged: Vec<(f64, f64)> = Vec::new();
                 for (lo, hi) in ends {
                     match merged.last_mut() {

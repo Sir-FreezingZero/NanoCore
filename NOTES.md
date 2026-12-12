@@ -1169,3 +1169,11 @@ Diagnostics: feature "debug" builds export `nk_dbg` (decline reason codes, `err:
   plane (pcurve_plane only takes edges exactly in it).
 - Nano's own exported mesh of w10 (shelled tee) is not watertight (cracks between faces),
   so it reads back as a shell: an export question, not the reader's.
+
+### 2026-12-12: one sort (size)
+- Standard-library sorts had crept back in (29 call sites, 118 instantiated functions,
+  about 50 KB). `math::order` is a heapsort of indices with the comparison behind a
+  reference (stable: ties go by index), and `math::sort_by<T: Copy>` sorts any slice
+  through it; every call site uses it. Package 891,479 -> 847,274 bytes; all tests,
+  batteries and the fuzz regression identical; timings unchanged.
+- Rule for new code: no slice::sort*; use math::sort_by or math::sort_u64.

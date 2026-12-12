@@ -386,7 +386,7 @@ pub fn offset2d(st: &mut Store, s: S, d: f64, join: Join, normal: Option<V3>) ->
         for (x, &(i, j)) in all.iter().enumerate() {
             let s = raws[i][j];
             let mut u = core::mem::take(&mut cuts[x]);
-            u.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+            crate::math::sort_by(&mut u, |a, b| a < b);
             u.dedup_by(|a, b| (*a - *b) * s.len(&st.g) <= tol);
             for w in u.windows(2) {
                 let p = s.sub(w[0], w[1]);

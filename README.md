@@ -244,8 +244,10 @@ Requirements:
 
 ## 7. Limits and known issues
 
-- **Speed of blends:** fillets and chamfers are 5 to 8 times slower than OCCT at the
-  median, and a few complex shells and offsets take 0.2 to 1.4 s (see COMPARISON.md).
+- **Speed outliers:** fillets, chamfers and shells are faster than OCCT at the median,
+  but a few cases still go through Booleans and run 1.4 to 11 times slower: blends on
+  slanted walls meeting at a corner, blends crossing the seams a fuse leaves, a plain pipe
+  tee shell and a shell opened where its top meets rounded edges (see COMPARISON.md).
 - **Missing features:** hidden-line views for 2D drawings, IGES files, text,
   projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
   imported files is narrower than OCCT's full ShapeFix set.

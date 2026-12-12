@@ -332,6 +332,45 @@ pub fn sort_u64(v: &mut [u64]) {
     }
 }
 
+/// Indices 0..n in order by `less`, equal ones in index order (stable): a heapsort over
+/// indices with the comparison behind a reference, so one copy serves every type.
+pub fn order(n: usize, less: &dyn Fn(usize, usize) -> bool) -> alloc::vec::Vec<u32> {
+    let mut ix: alloc::vec::Vec<u32> = (0..n as u32).collect();
+    let gt = |a: u32, b: u32| less(b as usize, a as usize) || (!less(a as usize, b as usize) && a > b);
+    let sift = |ix: &mut [u32], mut i: usize, n: usize| loop {
+        let mut c = 2 * i + 1;
+        if c >= n {
+            return;
+        }
+        if c + 1 < n && gt(ix[c + 1], ix[c]) {
+            c += 1;
+        }
+        if !gt(ix[c], ix[i]) {
+            return;
+        }
+        ix.swap(i, c);
+        i = c;
+    };
+    for i in (0..n / 2).rev() {
+        sift(&mut ix, i, n);
+    }
+    for e in (1..n).rev() {
+        ix.swap(0, e);
+        sift(&mut ix, 0, e);
+    }
+    ix
+}
+
+/// Stable sort by `less` (as slice::sort_by) without a sort instantiated per type.
+pub fn sort_by<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool) {
+    if v.len() < 2 {
+        return;
+    }
+    let ix = order(v.len(), &|a, b| less(&v[a], &v[b]));
+    let s: alloc::vec::Vec<T> = ix.iter().map(|&i| v[i as usize]).collect();
+    v.copy_from_slice(&s);
+}
+
 /// Sort then remove duplicates.
 pub fn sort_dedup_u64(v: &mut alloc::vec::Vec<u64>) {
     sort_u64(v);

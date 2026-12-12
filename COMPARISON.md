@@ -13,9 +13,9 @@ Measured on 11 December 2026; operation timings and total build time again on 12
 
 ## Where Nano is better
 
-- **Size: 870 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 847 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 371 KB against 17.9 MB.
+  downloads it: 367 KB against 17.9 MB.
 - **Memory:** Nano's own working memory peaked at 5.9 MB on the heaviest test part (0.5 MB
   on a typical one). OCCT's process used 269 MB just to load, before modelling anything.
 - **More parts built:** of 126 test parts, Nano built 123 valid solids and OCCT 118. OCCT

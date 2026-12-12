@@ -353,7 +353,7 @@ pub fn stl_read(st: &mut Store, data: &[u8], merge: f64) -> R<S> {
         }
     }
     let key = |p: &V3| (p[0].to_bits(), p[1].to_bits(), p[2].to_bits());
-    pts.sort_unstable_by(|a, b| key(&a.0).cmp(&key(&b.0)));
+    crate::math::sort_by(&mut pts, |a, b| key(&a.0) < key(&b.0));
     let mut vid = alloc::vec![0u32; pts.len()];
     let mut uniq: Vec<V3> = Vec::new();
     for (j, (p, slot)) in pts.iter().enumerate() {
@@ -387,7 +387,7 @@ pub fn stl_read(st: &mut Store, data: &[u8], merge: f64) -> R<S> {
             he.push((a.min(b), a.max(b), i as u32));
         }
     }
-    he.sort_unstable();
+    crate::math::sort_by(&mut he, |a, b| a < b);
     // per triangle side: the other triangle across it (only where exactly two share it)
     let mut nb = alloc::vec![u32::MAX; 3 * nt];
     let mut closed = true;
@@ -470,7 +470,7 @@ pub fn stl_read(st: &mut Store, data: &[u8], merge: f64) -> R<S> {
             bnd.push((reg[i], t[s], t[(s + 1) % 3]));
         }
     }
-    bnd.sort_unstable();
+    crate::math::sort_by(&mut bnd, |a, b| a < b);
     let mut b0 = 0;
     while b0 < bnd.len() {
         let r = bnd[b0].0;
@@ -483,7 +483,7 @@ pub fn stl_read(st: &mut Store, data: &[u8], merge: f64) -> R<S> {
         // chain the region's boundary into loops (a vertex left by more than one boundary
         // edge would make the chaining ambiguous: such regions are not merged)
         let mut loops: Vec<Vec<(u32, u32)>> = Vec::new();
-        hs.sort_unstable();
+        crate::math::sort_by(&mut hs, |a, b| a < b);
         if hs.windows(2).any(|w| w[0].0 == w[1].0) {
             return fail(Code::Topology, NONE, r as f64);
         }
@@ -541,7 +541,7 @@ pub fn stl_read(st: &mut Store, data: &[u8], merge: f64) -> R<S> {
             }
             ws.push((dot(area, n0), st.wire(&es)?));
         }
-        ws.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal));
+        crate::math::sort_by(&mut ws, |a, b| b.0 < a.0);
         if ws.iter().filter(|w| w.0 > 0.0).count() != 1 {
             return fail(Code::Topology, NONE, r as f64);
         }

@@ -422,7 +422,7 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
             let l = f.to_local(pts[k]);
             (atan2(l[1], l[0]), k)
         }).collect();
-        ord.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+        crate::math::sort_by(&mut ord, |a, b| a.0 < b.0);
         let mut es = Vec::new();
         for m in 0..ord.len() {
             let (a, b) = (ord[m].1, ord[(m + 1) % ord.len()].1);
@@ -1105,7 +1105,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
             }
         }
     }
-    eu.sort_by_key(|x| x.0);
+    crate::math::sort_by(&mut eu, |a, b| a.0 < b.0);
     let uses_of = |x: u32| -> Vec<EUse> {
         let i = eu.partition_point(|y| y.0 < x);
         eu[i..].iter().take_while(|y| y.0 == x).map(|y| y.1).collect()
@@ -1190,7 +1190,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
     // the corners: per (vertex, face) its new point; per (edge, vertex) the new end of an
     // edge cut back
     let mut verts: Vec<u32> = ne.iter().flat_map(|n| st.e[n.e.i()].v).collect();
-    verts.sort_unstable();
+    crate::math::sort_by(&mut verts, |a, b| a < b);
     verts.dedup();
     let mut corner: Vec<((u32, u32), V3)> = Vec::new();
     let mut cut: Vec<((u32, u32), V3)> = Vec::new();
@@ -1515,7 +1515,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
         }
     }
     let mut cuts: Vec<u32> = cut.iter().map(|c| c.0 .0).collect();
-    cuts.sort_unstable();
+    crate::math::sort_by(&mut cuts, |a, b| a < b);
     cuts.dedup();
     let mut cut_range: Vec<(u32, [f64; 2], [Option<V3>; 2])> = Vec::new();
     for &x in &cuts {
@@ -1670,7 +1670,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
         let ne_ = st.edge(xd.c, t[0], t[1], va, vb, xd.tol)?;
         // on curved faces the cut edge keeps its pcurves (the same curve, a part of it)
         let mut surfs: Vec<u32> = uses_of(x).iter().map(|u| st.f[u.f.i()].s).collect();
-        surfs.sort_unstable();
+        crate::math::sort_by(&mut surfs, |a, b| a < b);
         surfs.dedup();
         for s in surfs {
             if !matches!(st.g.surfs[s as usize], Surf::Plane { .. }) {
@@ -1806,7 +1806,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
         }
     }
     let mut gids: Vec<usize> = fgrp.iter().map(|x| x.1).collect();
-    gids.sort_unstable();
+    crate::math::sort_by(&mut gids, |a, b| a < b);
     gids.dedup();
     for g in gids {
         let members: Vec<usize> = (0..redone.len()).filter(|&k| fgrp.iter().any(|x| x.0 == redone[k].0.idx() && x.1 == g)).collect();
@@ -2345,7 +2345,7 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
     let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| !not_an_edge(st, solid, *e)).collect();
     let mut odd_kind: Option<bool> = None;
     let mut vs: Vec<u32> = conv.iter().flat_map(|(e, _)| st.e[e.i()].v).collect();
-    vs.sort_unstable();
+    crate::math::sort_by(&mut vs, |a, b| a < b);
     vs.dedup();
     for v in vs {
         let at: Vec<&(S, bool)> = conv.iter().filter(|(e, _)| st.e[e.i()].v.contains(&v)).collect();

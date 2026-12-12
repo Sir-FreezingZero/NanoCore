@@ -268,7 +268,7 @@ fn deepest_centre(fi: &FInfo, segdist: &dyn Fn(V2) -> f64) -> Option<(f64, V2)> 
                 }
             }
         }
-        xs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+        crate::math::sort_by(&mut xs, |a, b| a.0 < b.0);
         // winding of a point just left of crossing i: the directions from i on
         let mut wind = alloc::vec![0i32; xs.len() + 1];
         for i in (0..xs.len()).rev() {
@@ -330,7 +330,7 @@ fn interior_uvs(fi: &FInfo, off: bool) -> Vec<(f64, V2)> {
                 }
             }
         }
-        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+        crate::math::sort_by(&mut xs, |a, b| a < b);
         for w in xs.windows(2) {
             let m = [0.5 * (w[0] + w[1]), v];
             if !off && 0.5 * (w[1] - w[0]) <= best {
@@ -352,10 +352,8 @@ fn interior_uvs(fi: &FInfo, off: bool) -> Vec<(f64, V2)> {
         }
     }
     // centres deepest first, then the off-centre points deepest first
-    all.sort_by(|a, b| {
-        let k = |x: f64| if x >= 0.0 { (0, -x) } else { (1, x) };
-        k(a.0).partial_cmp(&k(b.0)).unwrap_or(core::cmp::Ordering::Equal)
-    });
+    let k = |x: f64| if x >= 0.0 { (0, -x) } else { (1, x) };
+    crate::math::sort_by(&mut all, |a, b| k(a.0) < k(b.0));
     all
 }
 
@@ -824,7 +822,7 @@ impl<'a> B<'a> {
             // only approximate parameters there)
             let mut sp: Vec<(f64, u32)> = self.splits[slot].iter().copied().filter(|&(_, v)| v != v0 && v != v1).collect();
             sp.retain(|&(t, _)| t > ed.t[0] && t < ed.t[1]);
-            sp.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+            crate::math::sort_by(&mut sp, |a, b| a.0 < b.0);
             sp.dedup_by(|a, b| a.1 == b.1);
             let mut ts = alloc::vec![(ed.t[0], v0)];
             ts.extend(sp);
@@ -1170,7 +1168,7 @@ impl<'a> B<'a> {
                 }
             }
         }
-        ps.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+        crate::math::sort_by(&mut ps, |x, y| x.0 < y.0);
         ps.dedup_by(|x, y| x.1 == y.1);
         let g = &self.st.g;
         let per = if br.closed { br.t[1] - br.t[0] } else { 0.0 };
@@ -1878,7 +1876,7 @@ impl<'a> B<'a> {
         for &(slot, _) in &self.on {
             touch.extend(self.epieces[slot as usize].iter().map(|x| self.pieces[x.0 as usize].e.idx()));
         }
-        touch.sort_unstable();
+        crate::math::sort_by(&mut touch, |a, b| a < b);
         touch.dedup();
         let mut ef: Vec<(u32, usize)> = Vec::new();
         for (i, &(nf, _)) in rf.iter().enumerate() {
@@ -1888,7 +1886,7 @@ impl<'a> B<'a> {
                 }
             }
         }
-        ef.sort_unstable();
+        crate::math::sort_by(&mut ef, |a, b| a < b);
         let mut region: Vec<usize> = (0..rf.len()).collect();
         fn root(r: &mut [usize], mut i: usize) -> usize {
             while r[i] != i {
@@ -2237,7 +2235,7 @@ impl<'a> B<'a> {
             let ahead = dot(cross(into, scale(n, -1.0)), t) > 0.0;
             a.push((ang, ahead, k));
         }
-        a.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(core::cmp::Ordering::Equal));
+        crate::math::sort_by(&mut a, |p, q| p.0 < q.0);
         let m = a.len();
         let mut out = Vec::new();
         for i in 0..m {

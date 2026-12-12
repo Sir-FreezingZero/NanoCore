@@ -977,7 +977,7 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
                     }
                 }
             }
-            xs.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+            crate::math::sort_by(&mut xs, |x, y| x.0 < y.0);
             let total: i32 = xs.iter().map(|c| c.1).sum();
             let (mut k, mut left) = (0usize, 0i32);
             for i in 1..nur {

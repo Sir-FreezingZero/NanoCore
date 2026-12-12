@@ -108,7 +108,7 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                     }
                 }
                 if !sp.is_empty() {
-                    sp.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+                    crate::math::sort_by(&mut sp, |x, y| x.0 < y.0);
                     splits.push((e.idx(), sp));
                 }
             }

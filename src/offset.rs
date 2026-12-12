@@ -1016,7 +1016,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     // loops), not meeting one another
     let mut pairs: Vec<(S, S)> = Vec::new();
     let mut removed = removed.to_vec();
-    removed.sort_unstable();
+    crate::math::sort_by(&mut removed, |a, b| a < b);
     removed.dedup();
     for &r in &removed {
         let Some(&rf) = ofs.iter().find(|f| f.idx() == r) else { return Ok(None) };

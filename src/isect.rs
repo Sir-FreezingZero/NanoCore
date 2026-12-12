@@ -230,7 +230,7 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
     if hs[n] == 0.0 {
         out.push((ts[n], false));
     }
-    out.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
+    crate::math::sort_by(&mut out, |x, y| x.0 < y.0);
     // a root found twice (on a sample boundary) or a tangent root next to a crossing
     let mut res: Vec<(f64, bool)> = Vec::new();
     for r in out {
@@ -633,7 +633,7 @@ fn same_circle(g: &Geo, ca: u32, ra: [f64; 2], f1: Frame, a1: f64, cb: u32, rb: 
             ts.push(hi);
         }
     }
-    ts.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+    crate::math::sort_by(&mut ts, |x, y| x < y);
     ts.dedup_by(|x, y| abs(*x - *y) <= slack);
     let mut out = Vec::new();
     for ta in ts {
