@@ -1230,3 +1230,25 @@ random fuzz parts whose blend fails in Nano, OCCT fails or is invalid on 69; f24
 - Still open: e21/e35 (box-cylinder union filleted where the box face meets the cylinder:
   a convex blend ending against a curved wall with the concave one there; OCCT's result
   is invalid with spikes, Nano declines).
+
+### 2026-12-12: box–cylinder union fillet (e21, e35)
+Fillet every edge of the box face a cylinder boss is fused onto (the face's top, bottom
+and corner edges convex, its two joints with the boss concave). OCCT's result is invalid
+(spikes at the joints). Nano now builds it, valid, 25 faces, volume 10542.778766.
+- Stage order (`stages`): of two treated edges at a vertex, the one whose blend ends
+  square on the third face (a plane normal to it) goes first when the other's does not:
+  the concave joint fills end square on the top and bottom, and the face's top edge
+  fillet then follows each fill round its arc. (Convex first ran the top fillet into the
+  boss, leaving a crease of varying angle for the fill: OCCT's failure.)
+- Second stage grows its selection by tangency only through curves the first stage
+  made (`tangent_chains_from`); the rest is grown on the input solid first (else the
+  boss's top circle, tangent to the new fill arcs but not to anything selected, was
+  rounded all round; e33's legitimate run across the fuse seam needs the input growth).
+- Convex Boolean-built ends against one curved wall (the boss): the tool goes on through
+  it and keeps the side of the wall's surface the edge is on (`side_of`), as for slanting
+  planes and concave ends.
+- Check: OCCT run in the same two stages (fills, then the convex edges, OCCT propagating
+  round the boss circles) is valid and gives 10501.057088659 / area 3328.798136967; Nano
+  with the same propagation gave 10501.057090 / 3328.798137 (1e-10).
+- 53 ms (OCCT's invalid result: 40 ms): the second stage is Boolean-built; doing it in
+  place needs the torus blend's end on the boss as a traced curve.

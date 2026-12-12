@@ -251,8 +251,8 @@ Requirements:
 - **Missing features:** hidden-line views for 2D drawings, IGES files, text,
   projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
   imported files is narrower than OCCT's full ShapeFix set.
-- **Failures shared with OCCT:** two box–cylinder union fillets and an equal-diameter
-  pipe cross shelled 1 mm fail in both kernels. Nano reports the cross's failure after
+- **Failures shared with OCCT:** an equal-diameter pipe cross shelled 1 mm fails in both
+  kernels. Nano reports the cross's failure after
   about 4.8 s in WebAssembly.
 - **Corner conventions:** where three blended edges meet at a corner, Nano may roll the
   fillets into one smooth elbow where OCCT inserts a corner patch. Both are valid, and

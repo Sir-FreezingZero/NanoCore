@@ -527,12 +527,12 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
 /// Edges with a constant section (straight, or circles about an axis of their faces):
 /// rounded by sweeping that section, two kinds of edges meeting at corners in stages.
 fn sectioned(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) -> R<S> {
-    if let Some(r) = direct(st, solid, edges, b, refs) {
+    if let Some(r) = direct(st, solid, edges, b, refs, 0) {
         return Ok(r);
     }
     match stages(st, solid, edges, refs, b) {
         Some(first) => staged(st, solid, edges, &first, b, rad),
-        None => run(st, solid, edges, b, refs, rad),
+        None => run(st, solid, edges, b, refs, rad, 0),
     }
 }
 
@@ -2224,10 +2224,10 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
 /// Blends done in place (no Boolean): lines and arcs (`network`) and
 /// closed circular rims standing alone (`isolated_rim`), when no edge continues another
 /// tangentially and every blend keeps to its own faces. History as `run` records it.
-fn direct(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> Option<S> {
+fn direct(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], from: u32) -> Option<S> {
     // the selection grown along tangent chains (as `run` grows it); references only
     // for a selection that does not grow
-    let Ok(grown) = tangent_chains(st, solid, edges) else { #[cfg(feature = "debug")] unsafe { WHY = 100; } return None; };
+    let Ok(grown) = tangent_chains_from(st, solid, edges, from) else { #[cfg(feature = "debug")] unsafe { WHY = 100; } return None; };
     if grown.len() != edges.len() && !refs.is_empty() {
         { #[cfg(feature = "debug")] unsafe { WHY = 101; } return None; }
     }
@@ -2514,7 +2514,25 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
         // treated edges, one of each kind (a rib's end: its vertical edge and its base,
         // the third edge untreated), the convex one first: the base fillet then follows the
         // rounded outline round the corner, as the rolling ball would
-        let kind = cx == 1;
+        let mut kind = cx == 1;
+        // two treated edges: the one whose blend ends square on the third face at the
+        // vertex (normal to it, that face a plane) goes first when the other's does not
+        // (a boss's concave foot ending on its top: the top edge's fillet then follows the
+        // fill round, instead of running into the boss)
+        if at.len() == 2 {
+            let square = |x: S| -> Option<bool> {
+                let u = edge_faces(st, solid, x).ok()?;
+                let ed = st.e[x.i()];
+                let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { return Some(false) };
+                let third = mass::face_uses(st, solid).into_iter().find(|f| f.idx() != u[0].f.idx() && f.idx() != u[1].f.idx() && st.explore(*f, Kind::Vertex).iter().any(|y| y.idx() == v) && !continues(st, *f, &[u[0].f.idx(), u[1].f.idx()]))?;
+                Some(matches!(st.g.surfs[st.f[third.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9))
+            };
+            match (square(at[0].0)?, square(at[1].0)?) {
+                (true, false) => kind = at[0].1,
+                (false, true) => kind = at[1].1,
+                _ => {}
+            }
+        }
         match odd_kind {
             None => odd_kind = Some(kind),
             Some(k) if k != kind => return None,
@@ -2536,18 +2554,22 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
 /// edges lying along it (trimmed by the first blends); tangent chains add the new arcs.
 fn staged(st: &mut Store, solid: S, edges: &[S], first: &[S], b: Blend, rad: f64) -> R<S> {
     let rest: Vec<S> = edges.iter().filter(|e| !first.iter().any(|x| x.idx() == e.idx())).copied().collect();
+    // the rest's tangent chains in the solid as given (the second stage then grows only
+    // along the first stage's new arcs)
+    let rest: Vec<S> = tangent_chains(st, solid, &rest)?.into_iter().filter(|e| !first.iter().any(|x| x.idx() == e.idx())).collect();
     let geo = curves_of(st, &rest);
-    let r1 = match direct(st, solid, first, b, &[]) {
+    let from = st.g.curves.len() as u32;
+    let r1 = match direct(st, solid, first, b, &[], 0) {
         Some(r) => r,
-        None => run(st, solid, first, b, &[], rad)?,
+        None => run(st, solid, first, b, &[], rad, 0)?,
     };
     let next = refind(st, r1, &geo, rad);
     if next.is_empty() {
         return fail(Code::Unsupported, solid.0, 5.0);
     }
-    match direct(st, r1, &next, b, &[]) {
+    match direct(st, r1, &next, b, &[], from) {
         Some(r) => Ok(r),
-        None => run(st, r1, &next, b, &[], rad),
+        None => run(st, r1, &next, b, &[], rad, from),
     }
 }
 
@@ -2604,6 +2626,13 @@ fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
 /// selected edge with the same tangent at a shared vertex and borders one of its faces
 /// (or a face on the same surface) is filleted too, so a blend never stops abruptly inside a smooth outline.
 fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
+    tangent_chains_from(st, solid, edges, 0)
+}
+
+/// `tangent_chains` growing only into edges on curves made since index `from` (a second
+/// stage's selection goes on along the first stage's new arcs, not into edges the input
+/// solid had, which were not tangent to the selection there).
+fn tangent_chains_from(st: &Store, solid: S, edges: &[S], from: u32) -> R<Vec<S>> {
     let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| st.e[e.i()].c != NONE).collect();
     let mut sel: Vec<S> = edges.iter().map(|e| e.fwd()).collect();
     let mut k = 0;
@@ -2616,7 +2645,7 @@ fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
             let d = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300).unwrap_or([0.0; 3]);
             for &o in &all {
                 let od = st.e[o.i()];
-                if sel.iter().any(|x| x.idx() == o.idx()) || !od.v.contains(&end) || not_an_edge(st, solid, o) {
+                if sel.iter().any(|x| x.idx() == o.idx()) || !od.v.contains(&end) || od.c < from || not_an_edge(st, solid, o) {
                     continue;
                 }
                 let to = if od.v[0] == end { od.t[0] } else { od.t[1] };
@@ -2638,8 +2667,8 @@ fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
     Ok(sel)
 }
 
-fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) -> R<S> {
-    let grown = tangent_chains(st, solid, edges)?;
+fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, from: u32) -> R<S> {
+    let grown = tangent_chains_from(st, solid, edges, from)?;
     // in walk order along the chains (each next edge sharing a vertex with the last when
     // one does): the tools' Boolean is then built up along the outline
     let mut left = grown.clone();
@@ -2774,6 +2803,8 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             // corners where this tool goes on past the vertex and is cut by the region on
             // the far side of the other edge's fillet (vertex, other edge, extension)
             let mut ext_ends: Vec<(u32, usize, f64)> = Vec::new();
+            // convex ends on a curved wall: (wall, a point of the edge, the vertex)
+            let mut conv_side: Vec<(S, V3, V3)> = Vec::new();
             if sec.convex {
                 let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
                 for (k, m) in [(0usize, &mut m0), (1usize, &mut m1)] {
@@ -2822,6 +2853,25 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
                     // one oblique planar wall: the extended tool is trimmed by its plane
                     // (kept on the edge's side), so the blend ends on the wall
                     let planes: Vec<Frame> = walls.iter().filter_map(|f| match st.g.surfs[st.f[f.i()].s as usize] { Surf::Plane { f: pf } => Some(pf), _ => None }).collect();
+                    // one curved wall (a boss's cylinder the edge runs into): the extended
+                    // tool keeps the side of the wall's surface the edge is on, so the
+                    // blend ends on that surface, as on a slanting plane
+                    if walls.len() == 1 && planes.is_empty() {
+                        let pv = st.v[v as usize].p;
+                        let ws_ = st.f[walls[0].i()].s;
+                        let (u, w, _) = eval::invert(&st.g, ws_, pv, None, [-1e9, 1e9, -1e9, 1e9]);
+                        let sd = eval::surf(&st.g, ws_, u, w);
+                        let Some(n) = unit(cross(sd.su, sd.sv), 1e-300) else { return fail(Code::Unsupported, v, 2.0) };
+                        let c = abs(dot(n, d));
+                        if c < 0.2 {
+                            return fail(Code::Unsupported, v, 2.0);
+                        }
+                        let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
+                        *m = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
+                        let inward = if k == 0 { ed.t[0] + 0.25 * (ed.t[1] - ed.t[0]) } else { ed.t[1] - 0.25 * (ed.t[1] - ed.t[0]) };
+                        conv_side.push((walls[0], eval::curve(&st.g, ed.c, inward).p, pv));
+                        continue;
+                    }
                     if walls.len() != 1 || planes.len() != 1 || abs(dot(planes[0].z, d)) < 0.2 {
                         return fail(Code::Unsupported, v, 2.0);
                     }
@@ -2835,7 +2885,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) ->
             // one face otherwise: the tool goes on through it (as far as its section reaches
             // across the face's slant, and as much again) and keeps the side of the face's
             // surface the edge is on; anything else is not supported
-            let mut side_trims: Vec<(S, V3, V3)> = Vec::new();
+            let mut side_trims: Vec<(S, V3, V3)> = conv_side;
             if !sec.convex {
                 let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
                 let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));

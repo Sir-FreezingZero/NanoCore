@@ -18,8 +18,8 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   downloads it: 367 KB against 17.9 MB.
 - **Memory:** Nano's own working memory peaked at 5.9 MB on the heaviest test part (0.5 MB
   on a typical one). OCCT's process used 269 MB just to load, before modelling anything.
-- **More parts built:** of 126 test parts, Nano built 123 valid solids and OCCT 118. OCCT
-  failed on 5 parts that Nano built, and crashed outright on 2 of them. Nano built every
+- **More parts built:** of 126 test parts, Nano built 125 valid solids and OCCT 118. OCCT
+  failed on 7 parts that Nano built (invalid on 2 of them, crashed on 2). Nano built every
   part that OCCT built.
 - **Speed:** faster than native OCCT at the median on Booleans (2.4×), fillets (8.5×),
   chamfers (8×), shells (13×), offsets (4×), meshing (4×), validity checks (2.4×), mass
@@ -152,9 +152,9 @@ their B-rep, match everywhere else.
 | Outcome | Parts |
 |---|---|
 | Both built a valid solid | 118 |
-| Only Nano built it | 5: three fillets (OCCT crashed on two), a rounded enclosure shell (OCCT's result was invalid with no cavity), an inward bracket offset |
+| Only Nano built it | 7: five fillets (OCCT crashed on two; on two box–cylinder unions its result was invalid, with spikes), a rounded enclosure shell (OCCT's result was invalid with no cavity), an inward bracket offset |
 | Only OCCT built it | 0 |
-| Both failed | 3: two box–cylinder union fillets, an equal-diameter pipe cross shelled |
+| Both failed | 1: an equal-diameter pipe cross shelled |
 
 Among 2,340 random parts, Nano also builds three shells that OCCT cannot. A small number
 that OCCT builds fail in Nano: mostly fillets on tori, plus a few sphere shells and blend
