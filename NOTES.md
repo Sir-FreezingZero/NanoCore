@@ -1078,7 +1078,8 @@ coincident surfaces it could not tell apart. offset::wall now makes such a ring 
 (outer and inner boundary, the larger first so the plane's normal is the ruled wall's).
 w18 still fails, as in OCCT, but in ~1.2 s natively. Three fuzz parts that failed before
 now build (f11_86, f12_93, f24_132; OCCT fails all three): Monte Carlo against the
-shell's definition (tools/mc_hollow.mjs, 40,000 samples) finds no disagreement.
+shell's definition (tools/mc_hollow.mjs; 40,000 samples for the first two, 8,000 for
+f24_132, whose torus makes each sample slow) finds no disagreement.
 Lesson: time and reproduce failures with the release build; the debug feature changes paths.
 
 ### Sketch tools: offset2d, fillet2d, chamfer2d (src/sketch.rs)

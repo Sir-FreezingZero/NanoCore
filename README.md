@@ -1,22 +1,264 @@
 # Nano Kernel
 
-A B-rep CAD kernel written from scratch in Rust (`no_std`), compiled to WebAssembly:
-about 730 KB of wasm plus a small ES module with TypeScript declarations. Solids,
-Booleans, fillets and chamfers, shells, offsets, drafts, lofts and sweeps, patterns,
-healing, exact mass properties, queries, history, tessellation, and STEP / STL / glTF /
-OBJ / native files.
+A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
+WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
+declarations, is **772 KB** (332 KB gzipped). It runs in any browser or in Node, with no
+dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
+chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
+mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
+glTF, OBJ and native files.
 
-- Use it: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), reference [docs/API.md](docs/API.md)
-- What works and how it was verified (against OCCT): [CAPABILITIES.md](CAPABILITIES.md)
-- Design: [docs/DESIGN.md](docs/DESIGN.md); engineering notes and known limits: [NOTES.md](NOTES.md)
+How it compares with Open CASCADE, the open-source kernel most CAD tools build on, is in
+[COMPARISON.md](COMPARISON.md).
 
-Build: `tools/build.sh` (needs the Rust toolchain with `wasm32-unknown-unknown` sources and
-binaryen's `wasm-opt`; see NOTES.md) writes the package to `dist/`. Tests:
-`tools/test_all.sh`.
+---
 
-## Checking a build before shipping it
+## Contents
 
-- `tools/test_all.sh`: every native and JS test, the fuzz seeds, the part batteries
-  against OCCT, STEP round trips and mesh checks.
-- `tools/deploy_check.sh`: the npm package as an app uses it (pack, install, type-check,
-  a 400-edit session with flat memory, headless Chromium).
+1. [Using it](#1-using-it)
+2. [What it can do](#2-what-it-can-do)
+3. [How it works](#3-how-it-works)
+4. [How it is checked](#4-how-it-is-checked)
+5. [Building and testing](#5-building-and-testing)
+6. [Repository layout](#6-repository-layout)
+7. [Limits and known issues](#7-limits-and-known-issues)
+
+---
+
+## 1. Using it
+
+Copy `dist/` into your app (or install it as the npm package it contains), then:
+
+```js
+import { init, NanoError } from './nano.js';
+
+const k = await init(fetch('nano.wasm'));        // bytes, a Response, or a compiled module
+
+// a 60 x 40 x 10 plate with a round-cornered pocket and a hole
+const plate  = k.box(60, 40, 10);
+const sketch = k.planarFace([k.polygon([[0,0,0],[30,0,0],[30,20,0],[0,20,0]], true)]);
+const outline = k.fillet2d(sketch, k.explore(sketch, 'vertex'), 4);   // round its corners
+const pocket = k.extrude(k.translate(outline, [15, 10, 5]), [0, 0, 6]);
+const hole   = k.cylinder(4, 20, { origin: [50, 20, -5] });
+let part = k.cut(plate, [pocket, hole]);
+
+const props = k.massProperties(part);            // exact volume, area, centre, inertia
+const mesh  = k.tessellate(part, { deflection: 0.05, angle: 0.3 });  // for three.js etc.
+const step  = k.exportStep(part);                // STEP AP214 text
+```
+
+- Every shape is a number (a handle). Operations never change their inputs: they return new
+  shapes and share every unchanged piece, so keeping old versions for undo costs little.
+- A failure throws `NanoError { code, codeName, entity, info }`. There is never a half-built
+  result: an operation succeeds completely or changes nothing.
+- `k.mark()` / `k.rollback(mark)` / `k.redo()` give kernel-level undo and redo.
+- The kernel is single-threaded. In a browser, run it in a Web Worker so long operations
+  don't freeze the page.
+
+Walk-through: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Every call:
+[docs/API.md](docs/API.md) and `dist/nano.d.ts`.
+
+## 2. What it can do
+
+| Area | Operations |
+|---|---|
+| Solids | box, cylinder, cone, sphere, torus; extrude, revolve; loft (ruled or smooth); sweep (Frenet, fixed, or following a guide curve) |
+| Booleans | fuse, cut, common (one or many tools, optional fuzzy tolerance); section; split; general fuse; point classification |
+| Blends | constant fillets (rolling ball, including free-form surfaces); variable fillets; chamfers by two distances or distance and angle |
+| Offsets | shell (hollow, open at chosen faces); offset solid (arc or sharp joins); thicken a face or shell; draft |
+| Sketches | `offset2d` (planar wire or face offset in its plane, arc or sharp joins); `fillet2d`, `chamfer2d` (sketch corners) |
+| Building | vertices, edges, wires, faces, shells, solids, compounds from exact geometry (lines, circles, ellipses, NURBS curves and surfaces, planes, cylinders, cones, spheres, tori, extrusion, revolution and offset surfaces) |
+| Fitting | interpolate or approximate curves and surfaces through points |
+| Transforms | translate, rotate, scale, mirror, linear and circular patterns; merge faces on one surface (`unify`) |
+| Healing | sewing faces into shells and solids; fixing wires (reordering, closing gaps); tolerance repair on import |
+| Queries | mass properties, bounding box, distance between shapes, closest point, ray hits (for picking), validity check, topology exploration, ancestors |
+| History | every vertex, edge and face carries a permanent tag; each operation records what was modified, generated or deleted |
+| Files | STEP AP214/AP203 import and export (with names, colours and assemblies); STL, glTF and OBJ export; native save/load (exact and byte-for-byte repeatable) |
+| Display | tessellation with per-face triangle ranges, normals and edge polylines |
+
+## 3. How it works
+
+### Geometry and topology
+
+Geometry (`src/geom.rs`) has one rational B-spline representation for every free-form
+curve and surface, plus exact analytic types: lines, circles, ellipses, planes, cylinders,
+cones, spheres, tori, extrusion and revolution surfaces, and offset surfaces. Analytic
+types keep results exact (a cylinder offset is a cylinder, a plane–cylinder section is an
+exact line or ellipse), and they make the common cases fast.
+
+Topology (`src/topo.rs`) follows the usual B-rep hierarchy: compound, solid, shell, face,
+wire, edge, vertex. Shapes live in append-only arrays and are referred to by a 32-bit
+handle that also carries the orientation, so one face can be used forward in one shell and
+reversed in another. Entities never change once created, so:
+
+- operations reuse every unchanged entity (structural sharing);
+- inputs are never modified;
+- undo is a cut-back of the arrays (`mark` / `rollback`).
+
+Each edge stores its 2D curves on the faces it bounds (pcurves), as in OCCT, and every
+vertex, edge and face has its own tolerance, alongside the global ones (the same values as
+OCCT's `Precision`).
+
+### Booleans (`src/boolean.rs`, `src/isect.rs`)
+
+1. Intersect every pair of faces whose boxes overlap. Analytic pairs (plane–plane,
+   plane–cylinder, cylinder–cylinder and so on) have exact solutions. Other pairs are
+   traced: seed points found on a grid are marched along the intersection, and the traced
+   points are fitted with a B-spline refined until it lies on both surfaces to 1e-9 of the
+   model size.
+2. Split the section curves where they cross each other and the faces' edges.
+3. Rebuild each face's loops from its old edges and the new section edges.
+4. Classify every new face as inside or outside the other solid.
+5. Keep the faces the operation asks for (fuse: outside both, and so on) and sew them into
+   shells and solids, merging coincident edges and vertices.
+
+### Fillets and chamfers (`src/blend.rs`, `src/rollball.rs`)
+
+The blend surface for each edge chain is built first. A fillet between planes and analytic
+surfaces is exact: a cylinder, cone, torus or sphere. Between free-form surfaces it is a
+rolling-ball surface: a ball of the given radius is rolled along the edge, its contact
+points are solved to an angle tolerance of 1e-6, and the surface is a quintic fit through
+the traced cross-sections. The blend is then joined to the part by building a tool solid
+over the edge and combining the two with the Boolean engine. This is general (it handles
+corners where several blends meet, chains that end at pinch points, and mixed fillet and
+chamfer corners), but it is the main reason blends are slower than in OCCT.
+
+### Shells and offsets (`src/offset.rs`)
+
+Every face is moved along its normal by the thickness: analytic surfaces exactly (a cylinder
+of radius r becomes one of radius r ± d), free-form ones as offset surfaces. New edges are
+the intersections of neighbouring offset faces, and vertices are solved where three faces
+meet. Where faces separate, arc joins add a rolling-ball surface of radius |d|. If the
+direct method fails on a complex part, a fallback builds the cavity from slabs over every
+wall face, tubes along concave edges and balls at their corners, and cuts it out with
+Booleans.
+
+### Sketch tools (`src/sketch.rs`)
+
+`offset2d` offsets each piece of a planar outline: lines and circles exactly, other curves
+by a fitted B-spline. At each corner it adds an arc (or extends both pieces to their
+crossing, for sharp joins) where a gap opens, and trims both pieces where they overlap.
+Then it splits the whole contour wherever it crosses itself. It keeps only the pieces that
+lie at least |d| from the original, on the offset side, and chains them into loops. That
+is why narrow features vanish and regions split into separate faces without special cases.
+`fillet2d` puts the arc centre where the two edges, offset by r into the corner, cross.
+
+### Meshing (`src/mesh.rs`)
+
+Every edge is sampled once, to the requested deflection and angle, so neighbouring faces
+share identical points and meet without cracks. Each face is then triangulated in its own
+parameter space: interior points come from a grid whose spacing follows the surface's
+curvature, and a constrained Delaunay triangulation connects them to the edge samples.
+
+### STEP (`src/step/`)
+
+The reader parses the Part 21 text, then builds geometry and topology from the entities,
+including assemblies, names and colours. It ends by checking every edge against its 2D
+curves and raising tolerances only where the file's own geometry needs it. The writer
+emits AP214 (or AP203) with one product per assembly node.
+
+### Determinism, memory and size
+
+- All transcendental math (sin, cos, sqrt, atan2, exp, log, pow) is implemented in
+  `src/math.rs` instead of using the platform's library, so a given input gives
+  bit-identical results on every machine and browser.
+- A custom allocator tracks memory in use and its peak, and enforces a cap (default
+  256 MB, settable with `setMemoryCap`). An operation that would exceed it fails cleanly
+  with `OutOfMemory`.
+- The kernel is `no_std` with no crate dependencies, built at `opt-level = "z"` with LTO
+  and `wasm-opt`. Error messages live in the JavaScript glue, so the wasm contains no
+  strings. `tools/size.py` tracks every module against a budget in `tools/budget.json`;
+  the hard limit is 1,000,000 bytes, the target 900,000.
+
+More detail: [docs/DESIGN.md](docs/DESIGN.md). Every engineering decision and every bug
+found and fixed, with its cause: [NOTES.md](NOTES.md).
+
+## 4. How it is checked
+
+Nearly every result is checked against Open CASCADE 8.0.1 (through its Python bindings),
+against closed-form answers, or both.
+
+- **About 150 native tests and 10 JavaScript test files** on the shipped package. They
+  cover every operation, error cases, determinism and memory.
+- **Part batteries:** 127 realistic multi-step parts in 7 sets (everyday parts, blends,
+  workflows, features, corners, free-form, realistic). Each part is built in both kernels
+  and their volumes, areas and validity are compared (`tools/occt_fuzz.py`).
+- **Random parts:** 2,340 generated parts in 13 seeds, compared with OCCT and with their own
+  earlier results at 1e-9 after every change, so any unintended change shows up.
+- **Independent checks** where OCCT fails: closed-form volumes, and Monte Carlo sampling of
+  each shell's definition (`tools/mc_hollow.mjs`).
+- **Files:** every battery part survives a STEP write and read (124 of 124); OCCT reads
+  Nano's STEP files as valid solids; large real-world STEP files are imported and compared
+  with OCCT's import.
+- **Meshes:** every display mesh stays within twice the requested deflection of its faces.
+- **Pictures:** `tools/compare_view.py` builds a part in both kernels and draws both from
+  their B-rep (faces, edges from their own curves, vertices) for checking by eye.
+- **Deployment:** `tools/deploy_check.sh` packs and installs the npm package, type-checks
+  an app against it, runs a 400-edit session to confirm memory stays flat, and loads it in
+  headless Chromium.
+
+The verified feature list: [CAPABILITIES.md](CAPABILITIES.md).
+
+## 5. Building and testing
+
+Requirements:
+
+- the Rust toolchain (1.97) with the `core`/`alloc` sources for `wasm32-unknown-unknown`;
+  the build uses `-Zbuild-std`, enabled with `RUSTC_BOOTSTRAP=1`;
+- binaryen's `wasm-opt`;
+- Node 22;
+- for the comparisons only, Python 3 with `cadquery-ocp` (OCCT's Python bindings).
+
+| Command | What it does |
+|---|---|
+| `tools/build.sh` | Builds and writes the package to `dist/` (`nano.wasm`, `nano.js`, `nano.d.ts`, `package.json`, and `nano.names.wasm` for profiling) |
+| `tools/test_all.sh` | Runs everything: native and JS tests, OCCT comparisons, batteries, STEP round trips, mesh checks, demo views |
+| `tools/deploy_check.sh` | Checks the npm package the way an app uses it |
+| `python3 tools/size.py` | Reports package and per-module sizes against the budget |
+| `RUSTC_BOOTSTRAP=1 cargo test --release` | Native tests only |
+| `node tests/js/m10.test.mjs` | One JS test file against `dist/` |
+| `node tools/bench/bench_nano.mjs out.json tools/*_defs.json` | Speed benchmark (Nano side) |
+| `python3 tools/bench/bench_occt.py out.json tools/*_defs.json` | Speed benchmark (OCCT side) |
+| `python3 tools/compare_view.py tools/blends_defs.json b16_rib_fillets out.png` | Side-by-side B-rep picture of one part in both kernels |
+
+## 6. Repository layout
+
+| Path | Contents |
+|---|---|
+| `src/` | The kernel, about 24,000 lines of Rust. Largest modules: STEP reader, Booleans, blends, intersections, offsets, meshing, the wasm API |
+| `js/` | The JavaScript glue and TypeScript declarations |
+| `dist/` | The built package, ready to ship |
+| `tests/` | Native tests (`m1`–`m10`), JavaScript tests (`tests/js`), test parts (`tests/parts`), STEP models (`tests/models`, with their licences) |
+| `tools/` | Build, size, benchmark, OCCT comparison, fuzzing, viewing and deployment scripts; the part batteries (`*_defs.json`) |
+| `demo/` | A browser demo app |
+| `docs/` | Getting started, API reference, design |
+| `reports/` | Latest test and size reports, demo pictures |
+| `CAPABILITIES.md` | Feature checklist with how each item was verified |
+| `NOTES.md` | Engineering notes: decisions, bugs found and their causes, known limits |
+| `COMPARISON.md` | Nano Kernel against Open CASCADE |
+
+## 7. Limits and known issues
+
+- **Speed of blends:** fillets and chamfers are 5 to 8 times slower than OCCT at the
+  median, and a few complex shells and offsets take 0.2 to 1.4 s (see COMPARISON.md).
+- **Missing features:** hidden-line views for 2D drawings, IGES files, STL import, text,
+  projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
+  imported files is narrower than OCCT's full ShapeFix set.
+- **Failures shared with OCCT:** two box–cylinder union fillets and an equal-diameter
+  pipe cross shelled 1 mm fail in both kernels. Nano reports the cross's failure after
+  about 4.8 s in WebAssembly.
+- **Corner conventions:** where three blended edges meet at a corner, Nano may roll the
+  fillets into one smooth elbow where OCCT inserts a corner patch. Both are valid, and
+  volumes differ by about 1e-5.
+- **Large messy STEP files:** on a 4,121-face robot arm and a 10,504-face suspension, the
+  volume differs from OCCT's import by 1.9% and 0.9%; both kernels flag the suspension as
+  invalid.
+- Among the 2,340 random parts, a small number that OCCT builds fail in Nano: mostly
+  fillets on tori (left at low priority), plus a few sphere shells and blend cases.
+
+## Licence and sources
+
+Written from scratch; no code is copied from OCCT or other kernels. OCCT (LGPL-2.1) was used
+for ideas, its precision values and history semantics, and as the reference in tests. Test
+models come from FreeCAD, OCCT, pythonocc-demos, trimesh and CadQuery; their licences are
+in `tests/models/SOURCES.md`.
