@@ -1197,3 +1197,36 @@ Diagnostics: feature "debug" builds export `nk_dbg` (decline reason codes, `err:
   native files 3.12 -> 2.73 MB; STEP write total 111 -> 80 ms, read 1169 -> 1016 ms,
   check 214 -> 172 ms. Fuzz regression: f4_127, f4_197, f23_101 move by about 1e-9 (each
   closer to OCCT); everything else and all batteries identical.
+
+### 2026-12-12: every blend part faster than OCCT
+Measured first: of 96 fillet/chamfer parts, 10 were slower than OCCT (k7 9.8x, b13 6.3x,
+k13 4.1x, w14 3.6x, b14 1.6x, e33, e20, ff8, ff6, b10 1.0-1.2x). Volumes already agreed
+with OCCT (differences are OCCT's approximations or the documented chamfer corner). Of 74
+random fuzz parts whose blend fails in Nano, OCCT fails or is invalid on 69; f24_44
+(torus), f24_8, f24_52 (r 2 on 0.5 walls), f11_72 and f22_63 (a shell) remain.
+- Seams: `direct` first merges the blended edges' faces with neighbours on the same
+  surface (`heal::unify_sel`, only those surfaces), so a strip may cross where a fuse's
+  seam was (b13 176 -> 1.4 ms, e33 19 -> 0.9 ms; volumes unchanged, fewer faces: the
+  references of f11_26, f24_84, e08, e09, e33, b12, b13, w14, r01 updated). History goes
+  through the merge (`note` now updates every original face merged into one).
+- Two blends at a corner on walls of different slants (k7, k13; tests sl1..sl4 in
+  /tmp/kr/sl, from the Boolean construction's topology, which equals OCCT's): the blend
+  whose contact on the third edge is the farther from the shared face runs on to it; the
+  other's contact line goes on past the third edge in its wall's plane to the mitre (X);
+  the mitre is the arc of the cylinders' ellipse (frame from the axes' crossing, the
+  common normal and the corner's diagonal) from the shared face's corner to X; the first
+  blend's second end curve crosses the other wall from X back to the third edge (an
+  ellipse, a circle when square to it, or a line). k7 43 -> 0.6 ms, k13 9.6 -> 0.2 ms;
+  volumes and areas equal OCCT's to 1e-12.
+- Tangent continuation across a face's own seam (a hole's rim): the seam is cut back to
+  the contact like the edge between two side faces. Room check for arcs on a curved face:
+  a line along the axis outside the arc's angle is clear of it. w14 55 -> 1.5 ms.
+- Rolling ball: the tolerance scale is the solid's box before the blend, found once (it
+  was found again per chain, bounding the B-spline faces of the chains before: 70% of
+  b14); the final side test samples one point a span (the probes are a tenth of the
+  strip's width from the boundary). b14 47 -> 12.6 ms, tees 0.91-0.95 of OCCT.
+- Warm blend step, 96 parts: all faster than OCCT, geometric mean 0.15 (was 0.20, 86
+  faster), total 149 ms against OCCT's 542 ms (was 479 ms).
+- Still open: e21/e35 (box-cylinder union filleted where the box face meets the cylinder:
+  a convex blend ending against a curved wall with the concave one there; OCCT's result
+  is invalid with spikes, Nano declines).

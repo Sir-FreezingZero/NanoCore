@@ -244,10 +244,10 @@ Requirements:
 
 ## 7. Limits and known issues
 
-- **Speed outliers:** fillets, chamfers and shells are faster than OCCT at the median,
-  but a few cases still go through Booleans and run 1.4 to 11 times slower: blends on
-  slanted walls meeting at a corner, blends crossing the seams a fuse leaves, a plain pipe
-  tee shell and a shell opened where its top meets rounded edges (see COMPARISON.md).
+- **Speed outliers:** fillets and chamfers are faster than OCCT on every test part, and
+  shells at the median, but two shells still go through Booleans and run 1.4 to 10 times
+  slower: a plain pipe tee and a shell opened where its top meets rounded edges (see
+  COMPARISON.md).
 - **Missing features:** hidden-line views for 2D drawings, IGES files, text,
   projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
   imported files is narrower than OCCT's full ShapeFix set.

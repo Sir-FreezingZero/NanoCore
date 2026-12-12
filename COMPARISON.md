@@ -162,8 +162,7 @@ cases.
 
 ## What would close the gaps
 
-1. The blends and shells still built by Booleans (see "Fillets and chamfers" below, and
-   the two shells above).
+1. The shells still built by Booleans (the two shells above).
 3. Hidden-line views for drawings (OCCT's HLRBRep).
 4. IGES read and write.
 5. STEP curves written to the model's tolerance, for smaller files.
@@ -177,17 +176,17 @@ Items 3 and 4 take everyday and regular coverage past 95%.
 Most blends are built in place: the blend faces are made directly and the faces next to
 them trimmed, with no Boolean. This covers straight edges and arcs, chains that go on
 tangentially (rounded pockets, slots, rounded bosses), corners where one, two or three
-blended edges meet (box, pocket and boss corners, square or oblique), blends ending on a
-slanting face, the split faces a fuse leaves, and round edges between planes, cylinders,
-cones and spheres. The results equal the Boolean construction's to 1e-9 in every test.
+blended edges meet (box, pocket and boss corners, square, oblique or on walls of
+different slants), blends ending on a slanting face, blends crossing the seams a fuse
+leaves (the faces on one surface are merged first), and round edges between planes,
+cylinders, cones and spheres. The results equal the Boolean construction's to 1e-9 in
+every test, and OCCT's to 1e-12 on the slanted-wall corners.
 
-Warm timings of the blend step alone (best of 7, 96 parts): Nano is faster on 86, and
-takes 0.21 of OCCT's time at the geometric mean. Examples: fillet every box edge 0.8 ms
-(OCCT 5.9 ms); chamfer every box edge 0.3 ms (5.6 ms); pocket with every edge filleted
-1.0 ms (6.5 ms); oblique pocket corners 0.4–0.9 ms (4.3–8.6 ms).
-
-Still slower, still built by a Boolean or by the rolling ball: corners where blends on
-slanted walls meet (11× and 3.8×), an L-bracket filleted all round and a slotted lever,
-where a blend would cross the seams a fuse left (5.9× and 3.9×), and fillets where two
-curved surfaces meet at angles (1.1–1.6×).
+Warm timings of the blend step alone (best of 7, 96 parts): Nano is faster on all 96,
+and takes 0.15 of OCCT's time at the geometric mean (all 96: 149 ms against 542 ms).
+Examples: fillet every box edge 0.8 ms (OCCT 5.9 ms); chamfer every box edge 0.3 ms
+(5.6 ms); L-bracket filleted all round 1.4 ms (28 ms); slanted boss base 0.6 ms
+(4.4 ms); slotted lever 1.5 ms (12.6 ms); drilled block's hole edges 12.6 ms (27.9 ms).
+The closest are fillets where two curved surfaces meet (rolling ball): pipe tees and
+crossed cylinders at 0.91–0.95 of OCCT's time.
 

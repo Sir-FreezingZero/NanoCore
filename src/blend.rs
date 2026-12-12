@@ -496,7 +496,7 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     let (edges, refs) = (&es[..], &rs[..]);
     let mark = st.mark();
     if let (Blend::Fillet(fr), true) = (b, refs.is_empty()) {
-        if let Some(r) = free_form(st, solid, edges, fr) {
+        if let Some(r) = free_form(st, solid, edges, fr, size) {
             if r.is_err() && !cfg!(feature = "debug") {
                 let _ = st.rollback(mark);
             }
@@ -507,7 +507,7 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
         (Blend::Fillet(fr), true) => match apart(st, solid, edges) {
             Some((free, rest)) => (|| {
                 let geo = curves_of(st, &rest);
-                let r1 = free_form(st, solid, &free, fr).unwrap_or_else(|| fail(Code::Unsupported, solid.0, 22.0))?;
+                let r1 = free_form(st, solid, &free, fr, size).unwrap_or_else(|| fail(Code::Unsupported, solid.0, 22.0))?;
                 let next = refind(st, r1, &geo, rad);
                 if next.is_empty() {
                     return fail(Code::Unsupported, solid.0, 22.0);
@@ -1210,6 +1210,13 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
     // blends ending on a slanting face: (edge index, vertex, the face's normal, where the
     // axis meets it)
     let mut slants: Vec<(usize, u32, V3, V3)> = Vec::new();
+    // general mitres (vertex, the ellipse's frame: centre, x its major axis, z normal to
+    // its plane; semi-axes): two cylinders crossing where the mitre does not end on its
+    // major axis
+    let mut mitres: Vec<(u32, Frame, f64, f64)> = Vec::new();
+    // where the farther blend's end goes on along the other's wall past the mitre: (vertex,
+    // that wall, blended edge index); its curve is the edge's second end curve there
+    let mut onwall: Vec<(u32, u32, usize)> = Vec::new();
     for &v in &verts {
         let inc: Vec<S> = all.iter().copied().filter(|x| st.e[x.i()].v.contains(&v)).collect();
         // edges between coplanar faces (a fuse leaves them apart): not corners
@@ -1282,6 +1289,11 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
                 let (fa, fb) = (n.uses[k].f, m.uses[if k == 0 { km0 } else { 1 - km0 }].f);
                 corner.push(((v, fa.idx()), q[k]));
                 if fa.idx() == fb.idx() {
+                    // the face's own seam there (a hole's wall): cut back to the contact
+                    if let Some(x) = inc.iter().copied().find(|x| blended(x.idx()).is_none() && { let u = uses_of(x.idx()); u.len() == 2 && u.iter().all(|w| w.f.idx() == fa.idx()) }) {
+                        cut.push(((x.idx(), v), q[k]));
+                        used += 1;
+                    }
                     continue;
                 }
                 corner.push(((v, fb.idx()), q[k]));
@@ -1389,8 +1401,90 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
                 let Some((pp, g1)) = meet3(n.p[k0n], n.d, m.p[k0m], m.d) else { no!(33) };
                 let Some((qe, g2)) = meet3(n.p[1 - k0n], n.d, hl.0, hl.1) else { no!(34) };
                 let Some((qg, g3)) = meet3(m.p[1 - k0m], m.d, hl.0, hl.1) else { no!(35) };
-                if g1 > tol || g2 > tol || g3 > tol || dist(qe, qg) > tol {
+                if g1 > tol || g2 > tol || g3 > tol {
                     no!(36);
+                }
+                if dist(qe, qg) > tol {
+                    // the walls slant apart: the contact lines reach the third edge at two
+                    // heights. The blend whose contact is the farther from F0 (i) runs on
+                    // to the third edge; the other's (j) contact line goes on past it in
+                    // its wall's plane to the mitre (X), and from X the blend i crosses
+                    // that plane back to its own contact on the third edge (the Boolean
+                    // construction's corner: blend i's tool trimmed by j's wall)
+                    let (n0, h0) = plane(st, f0).unwrap();
+                    let away = |q: V3| abs(dot(n0, q) - h0);
+                    let (bi, bj, qi, qj, wi, wj, kj) = if away(qe) > away(qg) { (i, j, qe, qg, fe, fg, k0m) } else { (j, i, qg, qe, fg, fe, k0n) };
+                    let (ni, nj) = (&ne[bi], &ne[bj]);
+                    let Some((wn, wh)) = plane(st, wj) else { no!(84) };
+                    let pv = st.v[v as usize].p;
+                    let far = |x: &NEdge| { let ev = st.e[x.e.i()].v; st.v[if ev[0] == v { ev[1] } else { ev[0] } as usize].p };
+                    let (Some(ai), Some(aj)) = (unit(sub(far(ni), pv), 1e-300), unit(sub(far(nj), pv), 1e-300)) else { no!(85) };
+                    // the contact line of j on its wall, and where the mitre meets it
+                    let (lo, ld) = (nj.p[1 - kj], nj.d);
+                    let (x, c) = match rad {
+                        Some(r) => {
+                            let Some((c, g4)) = meet3(ni.axis, ni.d, nj.axis, nj.d) else { no!(37) };
+                            let Some(w) = unit(sub(pp, c), 1e-300) else { no!(86) };
+                            // the mitre's plane: through the axes' crossing, spanned by the
+                            // common normal (to pp) and the corner's diagonal
+                            let Some(u) = unit(sub(add(ai, aj), scale(w, dot(add(ai, aj), w))), 1e-300) else { no!(87) };
+                            let np = cross(u, w);
+                            let den = dot(ld, np);
+                            if g4 > tol || abs(dist(pp, c) - r) > tol || abs(den) < 1e-9 {
+                                no!(88);
+                            }
+                            let x = madd(lo, ld, dot(sub(c, lo), np) / den);
+                            // the ellipse: centre c, minor axis r toward pp, major along the
+                            // diagonal (the sign that holds X)
+                            let u = if dot(sub(x, c), u) < 0.0 { scale(u, -1.0) } else { u };
+                            let Some(fr) = Frame::new(c, cross(u, w), Some(u)) else { no!(89) };
+                            mitres.push((v, fr, r / len(cross(u, ni.d)), r));
+                            (x, c)
+                        }
+                        None => {
+                            // chamfers: X where j's contact line meets i's plane
+                            let Some(zi) = unit(cross(sub(ni.p[1], ni.p[0]), ni.d), 1e-300) else { no!(86) };
+                            let den = dot(ld, zi);
+                            if abs(den) < 1e-9 {
+                                no!(88);
+                            }
+                            (madd(lo, ld, dot(sub(ni.p[0], lo), zi) / den), [0.0; 3])
+                        }
+                    };
+                    // X past j's contact on the third edge (going toward the corner), off
+                    // both contacts there, in j's wall plane
+                    if dot(sub(x, qj), aj) > tol || dist(x, qj) <= tol || dist(x, qi) <= tol || abs(dot(wn, x) - wh) > tol {
+                        no!(90);
+                    }
+                    corner.push(((v, f0.idx()), pp));
+                    corner.push(((v, wi.idx()), qi));
+                    corner.push(((v, wj.idx()), x));
+                    cut.push(((h.idx(), v), qi));
+                    for (b, k0) in [(i, k0n), (j, k0m)] {
+                        let (fr, to) = if k0 == 0 { (pp, x) } else { (x, pp) };
+                        ends.push((b, v, 2, fr, to, c));
+                    }
+                    // blend i's second end curve: across j's wall from X to its contact on
+                    // the third edge (i's surface in that plane: an ellipse, or a line)
+                    let mid = match rad {
+                        Some(r) => {
+                            let a0 = madd(ni.axis, ni.d, (wh - dot(wn, ni.axis)) / dot(wn, ni.d));
+                            // (the axis square to the wall: a circle, any axes)
+                            let Some(wd) = unit(sub(ni.d, scale(wn, dot(ni.d, wn))), 1e-9).or(unit(sub(x, a0), 1e-300)) else { no!(91) };
+                            let Some(fr) = Frame::new(a0, wn, Some(wd)) else { no!(91) };
+                            let (ma, mb) = (r / abs(dot(ni.d, wn)), r);
+                            let ang = |p: V3| { let l = fr.to_local(p); atan2(l[1] / mb, l[0] / ma) };
+                            let (t0, t1) = (ang(x), ang(qi));
+                            let tm = t0 + 0.5 * (eval::rem(t1 - t0 + PI, TAU) - PI);
+                            slants.push((bi, v, wn, a0));
+                            fr.to_world([ma * cos(tm), mb * sin(tm), 0.0])
+                        }
+                        None => scale(add(x, qi), 0.5),
+                    };
+                    let (fr, to) = if onf(ni, wi) == Some(1) { (x, qi) } else { (qi, x) };
+                    ends.push((bi, v, 6, fr, to, mid));
+                    onwall.push((v, wj.idx(), bi));
+                    continue;
                 }
                 let q = qe;
                 let c = match rad {
@@ -1584,6 +1678,16 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
                     }
                     _ if fpl => curve_gap(st, z, n.e, tol).map_or(false, |m| m > room),
                     None => false,
+                    // a line along the axis (a seam, a ruling) at an angle outside the
+                    // arc's: clear of its strip
+                    Some((af, at, _, _, _, _)) if matches!(st.g.curves[zd.c as usize], Curve::Line { d: zl, .. } if len(cross(zl, af.z)) < 1e-12) && {
+                        let l = af.to_local(st.v[zd.v[0] as usize].p);
+                        let a = atan2(l[1], l[0]);
+                        let r = eval::rem(a - at[0], TAU);
+                        let span = at[1] - at[0];
+                        let gap = sqrt(l[0] * l[0] + l[1] * l[1]) * min(r, TAU - r).min(abs(r - span));
+                        r >= span && gap > tol
+                    } => true,
                     Some((af, _, e2, _, _, _)) => {
                         let mut bx = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
                         mass::edge_box(st, z, &mut bx);
@@ -1683,6 +1787,8 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
     }
     // end curves (blended edge, vertex) -> edge; one per vertex where two blends share it
     let mut end_e: Vec<(usize, u32, S)> = Vec::new();
+    // second end curves (blended edge index, vertex, edge): across the other's wall
+    let mut kedge: Vec<(usize, u32, S)> = Vec::new();
     let mut shared: Vec<(u32, S)> = Vec::new();
     for &(i, v, kind, a, c, m) in &ends {
         if kind == 0 && joints.iter().any(|x| x.0 == v) {
@@ -1696,6 +1802,17 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
         }
         let (va, vc) = (vertex(st, a)?, vertex(st, c)?);
         let e_ = match (kind, rad) {
+            (2, Some(_)) if mitres.iter().any(|x| x.0 == v) => {
+                // a general mitre: the arc of the frame's ellipse between its end points
+                let &(_, fr, ma, mb) = mitres.iter().find(|x| x.0 == v).unwrap();
+                let ang = |p: V3| { let l = fr.to_local(p); atan2(l[1] / mb, l[0] / ma) };
+                let cc = st.g.conic(fr, ma, mb)?;
+                let (ta, tc) = (ang(a), ang(c));
+                if dist(eval::curve(&st.g, cc, ta).p, a) > tol || dist(eval::curve(&st.g, cc, tc).p, c) > tol {
+                    no!(92);
+                }
+                if ta < tc { st.edge(cc, ta, tc, va, vc, 0.0)? } else { st.edge(cc, tc, ta, vc, va, 0.0)? }
+            }
             (2, Some(_)) => {
                 // the ellipse of the two cylinders: centre m, through the corner point on
                 // the shared face (minor axis) and the one on the sharp edge (major axis)
@@ -1706,13 +1823,14 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
                 let (vq, vp) = (vertex(st, q)?, vertex(st, pp)?);
                 st.edge(cc, 0.0, HALF_PI, vq, vp, 0.0)?
             }
-            (4, Some(r)) => {
+            (4 | 6, Some(r)) => {
                 // the cylinder across the plane: centre where the axis meets it, minor axis
                 // r normal to the axis, major r / cos along the axis's slope in the plane;
                 // from a to c by way of the middle m
                 let &(_, _, nf, a0) = slants.iter().find(|x| x.0 == i && x.1 == v).ok_or(Error::new(Code::Topology, v, 0.0))?;
                 let d = ne[i].d;
-                let w = unit(sub(d, scale(nf, dot(d, nf))), 1e-300).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
+                // (the axis square to the plane: a circle, any axes)
+                let w = unit(sub(d, scale(nf, dot(d, nf))), 1e-9).or(unit(sub(a, a0), 1e-300)).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
                 let (ma, mb) = (r / abs(dot(d, nf)), r);
                 let ang = |fr: &Frame, p: V3| { let l = fr.to_local(p); atan2(l[1] / mb, l[0] / ma) };
                 let mut fr = Frame::new(a0, nf, Some(w)).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
@@ -1733,6 +1851,10 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
         };
         if kind == 0 || kind == 2 {
             shared.push((v, e_));
+        }
+        if kind == 6 {
+            kedge.push((i, v, e_));
+            continue;
         }
         end_e.push((i, v, e_));
     }
@@ -1772,6 +1894,11 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
                     let ee = end_e.iter().find(|y| y.0 == i && y.1 == ov).unwrap().2;
                     let hv = S::new(Kind::Vertex, head(st, u));
                     out.push(toward(st, ee, hv));
+                }
+                if let Some(&(_, _, i)) = onwall.iter().find(|y| y.0 == ov && y.1 == f.idx()) {
+                    let Some(ke) = kedge.iter().find(|y| y.0 == i && y.1 == ov).map(|y| y.2) else { no!(93) };
+                    let hv = S::new(Kind::Vertex, head(st, u));
+                    out.push(toward(st, ke, hv));
                 }
             }
             if !planar && !loop_pcurves(st, s, &out, w.rev())? {
@@ -1914,7 +2041,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
             continue;
         }
         let ed = st.e[n.e.i()];
-        let lp = if !joints.iter().any(|x| grp[x.1] == i) {
+        let lp = if !joints.iter().any(|x| grp[x.1] == i) && !kedge.iter().any(|y| grp[y.0] == i) {
             let endv = |v: u32| end_e.iter().find(|y| y.0 == i && y.1 == v).unwrap().2;
             let c0 = contact[i][0];
             let c1 = contact[i][1];
@@ -1927,6 +2054,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
             for k in (0..ne.len()).filter(|&k| grp[k] == i) {
                 rest.extend_from_slice(&contact[k]);
                 rest.extend(end_e.iter().filter(|y| y.0 == k).map(|y| y.2));
+                rest.extend(kedge.iter().filter(|y| y.0 == k).map(|y| y.2));
             }
             let mut lp = alloc::vec![rest.remove(0)];
             while !rest.is_empty() {
@@ -2128,16 +2256,38 @@ fn direct(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> Option
     }
     let mark = st.mark();
     let tags: Vec<u32> = mass::face_uses(st, solid).iter().map(|f| st.f[f.i()].tag).collect();
-    let mut cur = solid;
     let mut image: Vec<(u32, u32)> = Vec::new();
     let mut gen: Vec<(u32, u32)> = Vec::new();
     let note = |st: &Store, image: &mut Vec<(u32, u32)>, reps: &[(S, S)]| {
         for (old, new) in reps {
             let (ot, nt) = (st.f[old.i()].tag, st.f[new.i()].tag);
-            match image.iter_mut().find(|x| x.1 == ot) {
-                Some(x) => x.1 = nt,
-                None => image.push((ot, nt)),
+            // (every original face merged into the one replaced)
+            let mut hit = false;
+            for x in image.iter_mut().filter(|x| x.1 == ot) {
+                x.1 = nt;
+                hit = true;
             }
+            if !hit {
+                image.push((ot, nt));
+            }
+        }
+    };
+    // the blended edges' faces split from a neighbour on the same surface (the seams a
+    // Boolean leaves) are merged with it first: a blend's strip may cross where a seam was
+    let mut srf: Vec<u32> = Vec::new();
+    for e in edges {
+        let Ok(u) = edge_faces(st, solid, *e) else { #[cfg(feature = "debug")] unsafe { WHY = 107; } return None; };
+        srf.extend(u.iter().map(|x| st.f[x.f.i()].s));
+    }
+    let mut cur = match crate::heal::unify_sel(st, solid, Some(&srf)) {
+        Ok((out, map)) => {
+            let reps: Vec<(S, S)> = map.iter().map(|&(o, n)| (S::new(Kind::Face, o), n)).collect();
+            note(st, &mut image, &reps);
+            out
+        }
+        Err(_) => {
+            let _ = st.rollback(mark);
+            { #[cfg(feature = "debug")] unsafe { WHY = 108; } return None; }
         }
     };
     if !straight.is_empty() {
@@ -2266,7 +2416,7 @@ fn refind(st: &Store, solid: S, geo: &[(u32, [f64; 2])], rad: f64) -> Vec<S> {
 /// Fillets along free-form edges (neither straight nor circles with a constant section):
 /// when every treated edge is one, each closed chain of them between two faces is rounded
 /// by the rolling ball (crate::rollball). None when the selection is not of that kind.
-fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64) -> Option<R<S>> {
+fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64, size: f64) -> Option<R<S>> {
     let grown = tangent_chains(st, solid, edges).ok()?;
     let free = |st: &Store, sol: S, e: S| edge_faces(st, sol, e).and_then(|u| section(st, e.fwd(), &u)).map_or(true, |_| false);
     if !crate::rollball::FORCE.load(core::sync::atomic::Ordering::Relaxed) && !grown.iter().all(|e| free(st, solid, *e)) {
@@ -2316,7 +2466,7 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64) -> Option<R<S>> {
                     return fail(Code::Unsupported, e.0, 21.0);
                 }
             }
-            crate::rollball::fillet_loop(st, cur, &comp, r, uses)
+            crate::rollball::fillet_loop(st, cur, &comp, r, uses, size)
         })();
         match r_ {
             Ok(s) => cur = s,

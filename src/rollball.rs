@@ -243,10 +243,12 @@ fn curve(g: &mut Geo, tau: &[f64], pts: &[f64], dim: usize) -> R<u32> {
 /// Tangency a blend keeps with its faces (between the normals, sine of the angle).
 const ANG: f64 = 1e-6;
 
-pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: [crate::blend::EUse; 2]) -> R<S> {
+/// `size`: the diagonal of the solid's box before the blend (the scale of tolerances; the
+/// box of a solid already carrying other chains' blend faces costs much more to find and
+/// is no better a scale).
+pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: [crate::blend::EUse; 2], size: f64) -> R<S> {
     let unsup = |x: u32, i: f64| Error::new(Code::Unsupported, x, i);
-    let bb = mass::bbox(st, solid)?;
-    let size = 1.0 + dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]);
+    let size = 1.0 + size;
     let tol = 1e-7 * size;
     let sides = [0, 1].map(|k| {
         let f = faces[k].f;
@@ -692,8 +694,10 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     // (u, v), at the middle of each strip, the point half way from the edge to the contact
     // is out of it and the point a tenth of that past the contact is in (a strip trimmed
     // to the wrong side would not; one crossing other edges fails the check above)
+    // (one point a span: the probes lie a tenth of the strip's width or more from the
+    // boundary, far beyond a span's chord error)
     for k in 0..2 {
-        let loops = mass::uv_loops(st, newf[k], 4)?;
+        let loops = mass::uv_loops(st, newf[k], 1)?;
         for &(ue, x) in &probes {
             let (pe, pq) = ([ue[2 * k], ue[2 * k + 1]], [x[2 * k], x[2 * k + 1]]);
             let half = [0.5 * (pe[0] + pq[0]), 0.5 * (pe[1] + pq[1])];
