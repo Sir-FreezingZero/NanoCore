@@ -30,6 +30,21 @@ use crate::math::*;
 use crate::topo::{Kind, Store, S};
 use alloc::vec::Vec;
 
+/// Why the last direct blend declined (diagnostics, feature "debug" only).
+#[cfg(feature = "debug")]
+pub static mut WHY: u32 = 0;
+#[cfg(feature = "debug")]
+pub static mut WHYX: [f64; 4] = [0.0; 4];
+macro_rules! no {
+    ($n:expr) => {{
+        #[cfg(feature = "debug")]
+        unsafe {
+            WHY = $n;
+        }
+        return Ok(None);
+    }};
+}
+
 /// The invalid result of the last failed blend (diagnostics, feature "debug" only).
 #[cfg(feature = "debug")]
 pub static mut LAST: u32 = 0;
@@ -512,10 +527,1566 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
 /// Edges with a constant section (straight, or circles about an axis of their faces):
 /// rounded by sweeping that section, two kinds of edges meeting at corners in stages.
 fn sectioned(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) -> R<S> {
+    if let Some(r) = direct(st, solid, edges, b, refs) {
+        return Ok(r);
+    }
     match stages(st, solid, edges, refs, b) {
         Some(first) => staged(st, solid, edges, &first, b, rad),
         None => run(st, solid, edges, b, refs, rad),
     }
+}
+
+/// Distance in its plane from the edge `x` (a line or a circle arc, in the plane of the
+/// circle of centre c, axis z, radius r) to that circle; None for other curves.
+fn edge_to_circle(st: &Store, x: S, c: V3, z: V3, r: f64) -> Option<f64> {
+    let xd = st.e[x.i()];
+    let g = &st.g;
+    let rad = |p: V3| { let w = sub(p, c); len(sub(w, scale(z, dot(w, z)))) };
+    // the range of the distance from the centre over the edge
+    let (lo, hi) = match g.curves[xd.c as usize] {
+        Curve::Line { .. } => {
+            let (p, q) = (eval::curve(g, xd.c, xd.t[0]).p, eval::curve(g, xd.c, xd.t[1]).p);
+            let pq = sub(q, p);
+            let t = clamp(dot(sub(c, p), pq) / dot(pq, pq).max(1e-300), 0.0, 1.0);
+            (rad(madd(p, pq, t)), max(rad(p), rad(q)))
+        }
+        Curve::Conic { f, a, b } if abs(a - b) <= 1e-12 * a => {
+            let (mut lo, mut hi) = (rad(eval::curve(g, xd.c, xd.t[0]).p), rad(eval::curve(g, xd.c, xd.t[1]).p));
+            lo = min(lo, hi);
+            hi = max(hi, rad(eval::curve(g, xd.c, xd.t[0]).p));
+            // the arc's points nearest and farthest from the centre, where on the arc
+            let w = sub(c, f.o);
+            let w = sub(w, scale(f.z, dot(w, f.z)));
+            let dl = len(w);
+            if dl <= 1e-12 * (1.0 + a) {
+                (lo.min(a), hi.max(a))
+            } else {
+                for (sg, near) in [(1.0, true), (-1.0, false)] {
+                    let q = add(f.o, scale(w, sg * a / dl));
+                    let lq = f.to_local(q);
+                    let t = xd.t[0] + eval::rem(atan2(lq[1], lq[0]) - xd.t[0], TAU);
+                    if t <= xd.t[1] {
+                        let d = rad(q);
+                        if near { lo = min(lo, d) } else { hi = max(hi, d) }
+                    }
+                }
+                (lo, hi)
+            }
+        }
+        _ => return None,
+    };
+    Some(if lo <= r && r <= hi { 0.0 } else { min(abs(lo - r), abs(hi - r)) })
+}
+
+/// A closed circular edge between faces of revolution about its axis (a plane normal to
+/// it, a cylinder or a cone: a hole's rim, a shaft's end, a counterbore's step), standing
+/// alone: blended in place. The section revolved about the axis gives the blend face and
+/// the two contact circles; a plane's loop gets its contact circle, a cylinder's (cone's)
+/// its contact circle and its seam cut back to it. None where the edge is not of that kind.
+fn isolated_rim(st: &mut Store, cur: S, e: S, b: Blend, rf: Option<S>) -> R<Option<(S, Vec<(S, S)>, S)>> {
+    let tol = st.tol.lin;
+    let ed = st.e[e.i()];
+    let Curve::Conic { f: cf, a: r0, .. } = st.g.curves[ed.c as usize] else { no!(201) };
+    if abs(ed.t[1] - ed.t[0] - TAU) > 1e-9 {
+        no!(202);
+    }
+    let mut uses = match edge_faces(st, cur, e) {
+        Ok(u) => u,
+        Err(_) => no!(203),
+    };
+    if let Some(r) = rf {
+        if uses[1].f.idx() == r.idx() {
+            uses.swap(0, 1);
+        } else if uses[0].f.idx() != r.idx() {
+            no!(204);
+        }
+    }
+    let planar = |st: &Store, f: S| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { .. });
+    if uses.iter().any(|u| !matches!(st.g.surfs[st.f[u.f.i()].s as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. })) {
+        no!(205);
+    }
+    let Ok(sec) = section(st, e, &uses) else { no!(206) };
+    if !sec.revolved {
+        no!(207);
+    }
+    let Ok(prof) = profile(&sec, b, e) else { no!(208) };
+    if prof.len() != 3 {
+        no!(209);
+    }
+    let z = sec.b;
+    let map = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
+    let pe = map(sec.e);
+    let pk = [map(prof[1].0), map(prof[2].0)];
+    let v = ed.v[0];
+    // at its vertex: the rim and the seams of the curved faces (lines used twice by them)
+    let at: Vec<S> = st.explore(cur, Kind::Edge).into_iter().filter(|x| x.idx() != e.idx() && st.e[x.i()].v.contains(&v)).collect();
+    let mut seam = [S::NONE; 2];
+    for k in 0..2 {
+        let f = uses[k].f;
+        let fws: Vec<S> = st.kids(f.fwd()).to_vec();
+        let count = |st: &Store, x: S| fws.iter().map(|w| st.kids(w.fwd()).iter().filter(|y| y.idx() == x.idx()).count()).sum::<usize>();
+        if count(st, e) != 1 {
+            no!(210);
+        }
+        if planar(st, f) {
+            // the rim alone in its loop
+            if !fws.iter().any(|w| { let kk = st.kids(w.fwd()); kk.len() == 1 && kk[0].idx() == e.idx() }) {
+                no!(211);
+            }
+            continue;
+        }
+        // (a line on a cylinder or cone, a meridian arc on a sphere)
+        let Some(s) = at.iter().copied().find(|x| count(st, *x) == 2) else { no!(212) };
+        let sd = st.e[s.i()];
+        if sd.c == NONE || !matches!(st.g.curves[sd.c as usize], Curve::Line { .. } | Curve::Conic { .. }) || sd.v[0] == sd.v[1] {
+            no!(213);
+        }
+        seam[k] = s;
+    }
+    if at.len() != seam.iter().filter(|s| **s != S::NONE).count() {
+        no!(214);
+    }
+    // room: the other edges of each face beyond the blend's reach (across a plane from the
+    // rim's circle; along a cylinder's or cone's axis from the contact circle)
+    let h0 = dot(sub(pe, cf.o), z);
+    for k in 0..2 {
+        let f = uses[k].f;
+        let reach = dist(pk[k], pe);
+        for x in st.explore(f, Kind::Edge) {
+            if x.idx() == e.idx() || x.idx() == seam[k].idx() || st.e[x.i()].c == NONE {
+                continue;
+            }
+            if planar(st, f) {
+                match edge_to_circle(st, x, cf.o, z, r0) {
+                    Some(m) if m > reach + 100.0 * tol => {}
+                    _ => no!(215),
+                }
+            } else {
+                let mut bx = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+                mass::edge_box(st, x, &mut bx);
+                let (mut lo, mut hi) = (f64::INFINITY, -f64::INFINITY);
+                for c in 0..8 {
+                    let q = [bx[if c & 1 == 0 { 0 } else { 3 }], bx[if c & 2 == 0 { 1 } else { 4 }], bx[if c & 4 == 0 { 2 } else { 5 }]];
+                    let h = dot(sub(q, cf.o), z) - h0;
+                    lo = min(lo, h);
+                    hi = max(hi, h);
+                }
+                // (the axial span wholly on one side of the contact circle, past it)
+                let hc = dot(sub(pk[k], pe), z);
+                let ok = if hc >= 0.0 { lo > hc + 100.0 * tol || hi < -100.0 * tol } else { hi < hc - 100.0 * tol || lo > 100.0 * tol };
+                if !ok {
+                    no!(216);
+                }
+            }
+        }
+    }
+    // each seam's far end beyond its contact circle
+    let mut cut_t = [0.0; 2];
+    for k in 0..2 {
+        if seam[k] == S::NONE {
+            continue;
+        }
+        let sd = st.e[seam[k].i()];
+        let (ts, ds) = eval::project_curve(&st.g, sd.c, sd.t[0], sd.t[1], pk[k]);
+        let tv = if sd.v[0] == v { sd.t[0] } else { sd.t[1] };
+        let tw = if sd.v[0] == v { sd.t[1] } else { sd.t[0] };
+        if ds > 10.0 * tol || abs(ts - tv) <= 10.0 * tol || abs(ts - tw) <= 10.0 * tol {
+            no!(217);
+        }
+        cut_t[k] = ts;
+    }
+    // the blend: the section revolved about the axis
+    let lines = [matches!(sec.tr[0], T2::L(..)), !matches!(b, Blend::Fillet(_)), matches!(sec.tr[1], T2::L(..))];
+    let pf = profile_face(st, &prof, &lines, &map)?;
+    let tool = build::revolve(st, pf, sec.origin, z, TAU)?;
+    let tv_: Vec<S> = st.explore(tool, Kind::Vertex);
+    let vat = |st: &Store, p: V3| tv_.iter().copied().find(|x| dist(st.v[x.i()].p, p) <= 1e3 * tol);
+    let (Some(vq0), Some(vq1)) = (vat(st, pk[0]), vat(st, pk[1])) else { no!(218) };
+    let te: Vec<S> = st.explore(tool, Kind::Edge);
+    let circ = |st: &Store, w: S| te.iter().copied().find(|x| { let xv = st.e[x.i()].v; xv[0] == w.idx() && xv[1] == w.idx() && matches!(st.g.curves[st.e[x.i()].c as usize], Curve::Conic { .. }) });
+    let (Some(c0), Some(c1)) = (circ(st, vq0), circ(st, vq1)) else { no!(219) };
+    let cc = [c0, c1];
+    let Some(bf) = mass::face_uses(st, tool).into_iter().find(|f| { let es = st.explore(*f, Kind::Edge); es.iter().any(|x| x.idx() == c0.idx()) && es.iter().any(|x| x.idx() == c1.idx()) }) else { no!(220) };
+    // a circle oriented to turn about the axis as the rim does (as used in a wire)
+    let sense = |st: &Store, x: S| -> f64 {
+        let xd = st.e[x.i()];
+        let q = eval::curve(&st.g, xd.c, xd.t[0]);
+        let t = if x.rev() { scale(q.d1, -1.0) } else { q.d1 };
+        dot(cross(sub(q.p, cf.o), t), z)
+    };
+    let like = |st: &Store, x: S, used: S| -> S { if (sense(st, x) > 0.0) == (sense(st, used) > 0.0) { x } else { x.flip() } };
+    let mut reps = Vec::new();
+    for k in 0..2 {
+        let f = uses[k].f;
+        let s = st.f[f.i()].s;
+        let ftol = st.f[f.i()].tol;
+        let fws: Vec<S> = st.kids(f.fwd()).to_vec();
+        if planar(st, f) {
+            let mut ws = Vec::new();
+            for &w in &fws {
+                let kk: Vec<S> = st.kids(w.fwd()).to_vec();
+                if kk.len() == 1 && kk[0].idx() == e.idx() {
+                    let nw = st.wire(&[like(st, cc[k], kk[0])])?;
+                    ws.push(nw.xor(w.rev()));
+                } else {
+                    ws.push(w);
+                }
+            }
+            reps.push((f, build::face_auto(st, s, &ws, ftol)?));
+            continue;
+        }
+        // the seam cut back to the contact circle (its pcurves kept), the contact circle's
+        // pcurve in the same turn of the period as the rim's
+        let sd = st.e[seam[k].i()];
+        let vc = S::new(Kind::Vertex, st.e[cc[k].i()].v[0]);
+        let seam2 = if sd.v[0] == v { st.edge(sd.c, cut_t[k], sd.t[1], vc, S::new(Kind::Vertex, sd.v[1]), sd.tol)? } else { st.edge(sd.c, sd.t[0], cut_t[k], S::new(Kind::Vertex, sd.v[0]), vc, sd.tol)? };
+        let Some(spc) = st.pcurve(seam[k], s) else { no!(221) };
+        st.add_pcurve(seam2, s, spc)?;
+        let Some(epc) = st.pcurve(e, s) else { no!(222) };
+        let c2 = crate::pcurve::compute(st, cc[k], s)?;
+        let cd = st.e[cc[k].i()];
+        let (ea, eb) = (eval::curve2(&st.g, epc[0], ed.t[0])[0], eval::curve2(&st.g, epc[0], ed.t[1])[0]);
+        let (ca, cb) = (eval::curve2(&st.g, c2, cd.t[0])[0], eval::curve2(&st.g, c2, cd.t[1])[0]);
+        let per = eval::periods(&st.g, s);
+        let mut sh = [0.0; 2];
+        for j in 0..2 {
+            if per[j] > 0.0 {
+                sh[j] = per[j] * round((min(ea[j], eb[j]) - min(ca[j], cb[j])) / per[j]);
+            }
+        }
+        let c2 = if sh != [0.0, 0.0] { crate::pcurve::shifted(&mut st.g, c2, sh)? } else { c2 };
+        st.add_pcurve(cc[k], s, [c2, NONE])?;
+        let mut ws = Vec::new();
+        for &w in &fws {
+            let mut out = Vec::new();
+            for x in st.kids(w.fwd()).to_vec() {
+                if x.idx() == e.idx() {
+                    out.push(like(st, cc[k], x));
+                } else if x.idx() == seam[k].idx() {
+                    out.push(seam2.xor(x.rev()));
+                } else {
+                    out.push(x);
+                }
+            }
+            let nw = st.wire(&out)?;
+            ws.push(nw.xor(w.rev()));
+        }
+        reps.push((f, st.face(s, &ws, ftol)?));
+    }
+    let blend_face = if sec.convex { bf.flip() } else { bf };
+    let mut shells = Vec::new();
+    let mut placed = false;
+    for &sh_ in st.kids(cur).to_vec().iter() {
+        let fs: Vec<S> = st.kids(sh_.fwd()).to_vec();
+        let mut nfs: Vec<S> = Vec::new();
+        let mut hit = 0;
+        for &f in &fs {
+            match reps.iter().find(|r: &&(S, S)| r.0.idx() == f.idx()) {
+                Some(&(_, n)) => {
+                    nfs.push(n.xor(f.rev()));
+                    hit += 1;
+                }
+                None => nfs.push(f),
+            }
+        }
+        if hit > 0 {
+            if placed || hit != 2 {
+                no!(223);
+            }
+            nfs.push(blend_face.xor(sh_.rev()));
+            placed = true;
+        }
+        let ns = st.shell(&nfs)?;
+        shells.push(ns.xor(sh_.rev()));
+    }
+    if !placed {
+        no!(224);
+    }
+    let out = st.solid(&shells)?.xor(cur.rev());
+    if !st.check(out).ok() {
+        no!(225);
+    }
+    Ok(Some((out, reps, blend_face)))
+}
+
+
+/// The point nearest two lines (and the gap between them there); None when parallel.
+fn meet3(o1: V3, d1: V3, o2: V3, d2: V3) -> Option<(V3, f64)> {
+    let w = sub(o1, o2);
+    let (a, bb, c, dd, ee) = (dot(d1, d1), dot(d1, d2), dot(d2, d2), dot(d1, w), dot(d2, w));
+    let den = a * c - bb * bb;
+    if !(den > 1e-24 * a * c) {
+        return None;
+    }
+    let (s, t) = ((bb * ee - c * dd) / den, (a * ee - bb * dd) / den);
+    let (p, q) = (madd(o1, d1, s), madd(o2, d2, t));
+    Some((scale(add(p, q), 0.5), dist(p, q)))
+}
+
+/// Vector area of a loop of edge uses (sampled): its direction is the loop's normal by the
+/// right-hand rule.
+fn loop_area(st: &Store, lp: &[S]) -> V3 {
+    let mut pts: Vec<V3> = Vec::new();
+    for u in lp {
+        let ed = st.e[u.i()];
+        if ed.c == NONE {
+            continue;
+        }
+        for j in 0..8 {
+            let k = j as f64 / 8.0;
+            let t = if u.rev() { ed.t[1] - (ed.t[1] - ed.t[0]) * k } else { ed.t[0] + (ed.t[1] - ed.t[0]) * k };
+            pts.push(eval::curve(&st.g, ed.c, t).p);
+        }
+    }
+    let mut a = [0.0; 3];
+    for i in 0..pts.len() {
+        a = add(a, cross(pts[i], pts[(i + 1) % pts.len()]));
+    }
+    scale(a, 0.5)
+}
+
+/// One blended edge of a network: a line between two planes, or an arc between a plane
+/// normal to its axis and a coaxial cylinder or cone.
+struct NEdge {
+    e: S,
+    uses: [EUse; 2],
+    convex: bool,
+    /// line: start point, unit direction, length; contact lines (points at the start) on
+    /// uses[0] / uses[1], the blend's middle point and the fillet's axis point there
+    o: V3,
+    d: V3,
+    len: f64,
+    p: [V3; 2],
+    mid: V3,
+    axis: V3,
+    /// arc: its circle's frame and range, and its section in (radius, height) about the
+    /// axis: the edge's point, contact points, middle point, fillet centre
+    arc: Option<(Frame, [f64; 2], V2, [V2; 2], V2, V2)>,
+    /// the blend's reach on each face (from the edge to the contact)
+    reach: [f64; 2],
+}
+
+impl NEdge {
+    /// The section's point at vertex v (or anywhere along a line through v's plane):
+    /// contact k (0, 1) or the blend's middle (2).
+    fn at(&self, st: &Store, v: u32, k: usize) -> V3 {
+        match self.arc {
+            None => {
+                let s = dot(sub(st.v[v as usize].p, self.o), self.d);
+                madd(if k < 2 { self.p[k] } else { self.mid }, self.d, s)
+            }
+            Some((f, t, _, pr, m, _)) => {
+                let tv = if st.e[self.e.i()].v[0] == v { t[0] } else { t[1] };
+                let q = if k < 2 { pr[k] } else { m };
+                let (sn, cs) = sincos(tv);
+                add(madd(madd(f.o, f.x, q[0] * cs), f.y(), q[0] * sn), scale(f.z, q[1]))
+            }
+        }
+    }
+    /// Unit tangent at vertex v, pointing along the edge's own direction.
+    fn tangent(&self, st: &Store, v: u32) -> V3 {
+        match self.arc {
+            None => self.d,
+            Some((f, t, ..)) => {
+                let tv = if st.e[self.e.i()].v[0] == v { t[0] } else { t[1] };
+                let (sn, cs) = sincos(tv);
+                add(scale(f.x, -sn), scale(f.y(), cs))
+            }
+        }
+    }
+}
+
+/// Pcurves on surface s for a loop of edge uses, continuous in (u, v) round the loop:
+/// edges that have one keep it (the loop starts from the first of them), new ones are
+/// computed and shifted by whole periods to follow on. False where a kept one would have
+/// to move.
+fn loop_pcurves(st: &mut Store, s: u32, lp: &[S], wrev: bool) -> R<bool> {
+    let per = eval::periods(&st.g, s);
+    let mut pc: Vec<(u32, bool)> = Vec::new();
+    for x in lp {
+        match st.pcurve(*x, s) {
+            // (a seam's use against its own direction in the face goes by the second)
+            Some(c) => pc.push((if x.rev() ^ wrev && c[1] != NONE { c[1] } else { c[0] }, true)),
+            None => {
+                if lp.iter().filter(|y| y.idx() == x.idx()).count() != 1 {
+                    return Ok(false);
+                }
+                pc.push((crate::pcurve::compute(st, *x, s)?, false))
+            }
+        }
+    }
+    let ends = |st: &Store, x: S, c: u32| -> (V2, V2) {
+        let ed = st.e[x.i()];
+        let (a, b) = (eval::curve2(&st.g, c, ed.t[0])[0], eval::curve2(&st.g, c, ed.t[1])[0]);
+        if x.rev() { (b, a) } else { (a, b) }
+    };
+    let n = lp.len();
+    let k0 = pc.iter().position(|x| x.1).unwrap_or(0);
+    for i in 1..n {
+        let (j, pj) = ((k0 + i) % n, (k0 + i - 1) % n);
+        let prev_end = ends(st, lp[pj], pc[pj].0).1;
+        let start = ends(st, lp[j], pc[j].0).0;
+        let mut sh = [0.0; 2];
+        for k in 0..2 {
+            if per[k] > 0.0 {
+                sh[k] = per[k] * round((prev_end[k] - start[k]) / per[k]);
+            }
+        }
+        if sh != [0.0, 0.0] {
+            if pc[j].1 {
+                return Ok(false);
+            }
+            pc[j].0 = crate::pcurve::shifted(&mut st.g, pc[j].0, sh)?;
+        }
+    }
+    for (x, (c, kept)) in lp.iter().zip(pc) {
+        if !kept {
+            st.add_pcurve(x.fwd(), s, [c, NONE])?;
+        }
+    }
+    Ok(true)
+}
+
+/// The outward normal of face use f at its point nearest p.
+fn face_normal(st: &Store, f: S, p: V3) -> Option<V3> {
+    let s = st.f[f.i()].s;
+    let (u, v, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
+    let n = unit(eval::normal(&eval::surf(&st.g, s, u, v)), 1e-300)?;
+    Some(if f.rev() { scale(n, -1.0) } else { n })
+}
+
+/// Distance between two edges lying in one plane, each a line or a circular arc: 0 where
+/// they cross or come within tolerance; None for other curves.
+fn curve_gap(st: &Store, z: S, e: S, tol: f64) -> Option<f64> {
+    let g = &st.g;
+    let (zd, ed) = (st.e[z.i()], st.e[e.i()]);
+    let circ = |c: u32| match g.curves[c as usize] {
+        Curve::Conic { f, a, b } if abs(a - b) <= 1e-12 * a => Some((f, a)),
+        _ => None,
+    };
+    let ok = |c: u32| matches!(g.curves[c as usize], Curve::Line { .. }) || circ(c).is_some();
+    if zd.c == NONE || ed.c == NONE || !ok(zd.c) || !ok(ed.c) {
+        return None;
+    }
+    match crate::isect::coplanar(g, zd.c, zd.t, ed.c, ed.t, tol) {
+        Some(h) if h.is_empty() => {}
+        _ => return Some(0.0),
+    }
+    // the nearest pair: an end point of one edge and its foot on the other, or a pair
+    // normal to both inside both (on the line through a circle's centre normal to the
+    // line, or through both centres)
+    let foot = |c: u32, r: [f64; 2], p: V3| eval::project_curve(g, c, r[0], r[1], p).1;
+    let mut m = f64::INFINITY;
+    for (a, b) in [(zd, ed), (ed, zd)] {
+        for t in a.t {
+            m = min(m, foot(b.c, b.t, eval::curve(g, a.c, t).p));
+        }
+    }
+    let mut pairs: Vec<(V3, (u32, [f64; 2]), (u32, [f64; 2]))> = Vec::new();
+    let (zc, ec) = ((zd.c, zd.t), (ed.c, ed.t));
+    match (circ(zd.c), circ(ed.c)) {
+        (None, None) => {}
+        (Some((f, r)), None) | (None, Some((f, r))) => {
+            let (l, c) = if circ(zd.c).is_none() { (zc, ec) } else { (ec, zc) };
+            let Curve::Line { o, d } = g.curves[l.0 as usize] else { return None };
+            if let Some(u) = unit(sub(madd(o, d, dot(sub(f.o, o), d)), f.o), 1e-300) {
+                for sg in [1.0, -1.0] {
+                    pairs.push((madd(f.o, u, sg * r), c, l));
+                }
+            }
+        }
+        (Some((f1, r1)), Some((f2, r2))) => {
+            if let Some(u) = unit(sub(f2.o, f1.o), 1e-300) {
+                for sg in [1.0, -1.0] {
+                    pairs.push((madd(f1.o, u, sg * r1), zc, ec));
+                    pairs.push((madd(f2.o, u, sg * r2), ec, zc));
+                }
+            }
+        }
+    }
+    for (q, on, other) in pairs {
+        if foot(on.0, on.1, q) <= 1e-9 * (1.0 + len(q)) {
+            m = min(m, foot(other.0, other.1, q));
+        }
+    }
+    Some(m)
+}
+
+/// A selection of edges blended in place, without a Boolean: lines between planes and arcs
+/// between a plane and a coaxial cylinder (cone), meeting at corners of three faces or
+/// going on tangentially. Each face around the blends gets its loops again, a blended edge
+/// replaced by its contact curve and an edge ending at a changed corner cut back to it;
+/// each blend its face (cylinder, torus, plane or cone) between its contact curves, ended
+/// at each vertex by that corner's kind:
+///  * two blended edges going on tangentially (the third edge between faces tangent to
+///    each other): the shared section;
+///  * one blended line, the corner's third face normal to it: the section, in that face;
+///  * two blended lines of an outside right-angle corner (the third edge convex, sharp):
+///    the mitre where the two blends meet (the ellipse of the two cylinders, or a line);
+///  * three blended lines, all convex or all concave: the ball's patch (fillets) or the
+///    triangle through the faces' corner points (chamfers), as the Boolean construction's
+///    corner tools make them.
+/// Returns the new solid, (old face, new face) pairs and (edge, blend face) pairs; None
+/// where the selection is not of that kind or a blend would reach other geometry.
+fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<Option<(S, Vec<(S, S)>, Vec<(S, S)>)>> {
+    let tol = st.tol.lin;
+    #[cfg(feature = "debug")]
+    unsafe {
+        WHY = 0;
+    }
+    let rad = match b {
+        Blend::Fillet(r) => Some(r),
+        _ => None,
+    };
+    // the faces using each edge, in the order edge_faces finds them
+    let fus = mass::face_uses(st, cur);
+    let mut eu: Vec<(u32, EUse)> = Vec::new();
+    for &f in &fus {
+        for w in st.kids(f.fwd()) {
+            for x in st.kids(*w) {
+                eu.push((x.idx(), EUse { f, rev: x.rev() ^ w.rev() }));
+            }
+        }
+    }
+    eu.sort_by_key(|x| x.0);
+    let uses_of = |x: u32| -> Vec<EUse> {
+        let i = eu.partition_point(|y| y.0 < x);
+        eu[i..].iter().take_while(|y| y.0 == x).map(|y| y.1).collect()
+    };
+    let plane = |st: &Store, f: S| match st.g.surfs[st.f[f.i()].s as usize] {
+        Surf::Plane { f: pf } => {
+            let n = if f.rev() { scale(pf.z, -1.0) } else { pf.z };
+            Some((n, dot(n, pf.o)))
+        }
+        _ => None,
+    };
+    let line = |st: &Store, x: S| -> Option<(V3, V3, f64)> {
+        let xd = st.e[x.i()];
+        if xd.c == NONE || xd.v[0] == xd.v[1] || !matches!(st.g.curves[xd.c as usize], Curve::Line { .. }) {
+            return None;
+        }
+        let (a, c) = (eval::curve(&st.g, xd.c, xd.t[0]).p, eval::curve(&st.g, xd.c, xd.t[1]).p);
+        let l = dist(a, c);
+        Some((a, unit(sub(c, a), 1e-300)?, l))
+    };
+    // the blended edges
+    let mut ne: Vec<NEdge> = Vec::new();
+    for (i, &e) in es.iter().enumerate() {
+        let ed = st.e[e.i()];
+        if ed.c == NONE || ed.v[0] == ed.v[1] {
+            no!(1);
+        }
+        let u = uses_of(e.idx());
+        if u.len() != 2 || u[0].f.idx() == u[1].f.idx() {
+            no!(2);
+        }
+        let mut uses = [u[0], u[1]];
+        if let Some(r) = rfs[i] {
+            if uses[1].f.idx() == r.idx() {
+                uses.swap(0, 1);
+            } else if uses[0].f.idx() != r.idx() {
+                no!(3);
+            }
+        }
+        let Ok(sec) = section(st, e, &uses) else { no!(4) };
+        let Ok(prof) = profile(&sec, b, e) else { no!(5) };
+        if prof.len() != 3 || !matches!(sec.tr[0], T2::L(..)) || !matches!(sec.tr[1], T2::L(..)) {
+            no!(6);
+        }
+        // the fillet's centre in the section: r from both contact points, away from its middle
+        let cen2 = |p1: V2, p2: V2, m: V2, r: f64| -> V2 {
+            let h = [0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])];
+            let half = 0.5 * n2(d2v(p1, p2));
+            let k = sqrt((r * r - half * half).max(0.0));
+            v2(h, u2(d2v(h, m)), k)
+        };
+        let (pa, pb) = (prof[1].0, prof[2].0);
+        let m2 = match prof[1].1 {
+            Some(m) if rad.is_some() => m,
+            _ => [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])],
+        };
+        let c2 = rad.map_or([0.0; 2], |r| cen2(pa, pb, m2, r));
+        let reach = [n2(d2v(pa, sec.e)), n2(d2v(pb, sec.e))];
+        if !sec.revolved {
+            let Some((o, d, len_)) = line(st, e) else { no!(7) };
+            if plane(st, uses[0].f).is_none() || plane(st, uses[1].f).is_none() || dist(sec.origin, o) > tol {
+                no!(8);
+            }
+            let map = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
+            ne.push(NEdge { e: e.fwd(), uses, convex: sec.convex, o, d, len: len_, p: [map(pa), map(pb)], mid: map(m2), axis: map(c2), arc: None, reach });
+        } else {
+            let Curve::Conic { f, a, b: bb } = st.g.curves[ed.c as usize] else { no!(9) };
+            if abs(a - bb) > 1e-12 * a || dot(f.z, sec.b) < 1.0 - 1e-12 || dist(f.o, sec.origin) > tol {
+                no!(10);
+            }
+            // the section's radial axis at the arc's start is the frame's at angle t0: the
+            // section coordinates hold at every angle
+            let (sn, cs) = sincos(ed.t[0]);
+            if dot(add(scale(f.x, cs), scale(f.y(), sn)), sec.a) < 1.0 - 1e-12 {
+                no!(11);
+            }
+            ne.push(NEdge { e: e.fwd(), uses, convex: sec.convex, o: f.o, d: f.z, len: ed.t[1] - ed.t[0], p: [[0.0; 3]; 2], mid: [0.0; 3], axis: [0.0; 3], arc: Some((f, ed.t, sec.e, [pa, pb], m2, c2)), reach });
+        }
+    }
+    let all: Vec<S> = st.explore(cur, Kind::Edge);
+    let blended = |x: u32| ne.iter().position(|n| n.e.idx() == x);
+    // the corners: per (vertex, face) its new point; per (edge, vertex) the new end of an
+    // edge cut back
+    let mut verts: Vec<u32> = ne.iter().flat_map(|n| st.e[n.e.i()].v).collect();
+    verts.sort_unstable();
+    verts.dedup();
+    let mut corner: Vec<((u32, u32), V3)> = Vec::new();
+    let mut cut: Vec<((u32, u32), V3)> = Vec::new();
+    // end curves: (blended edge index, vertex, kind, from point (face 0 side), to point,
+    // middle point or ellipse centre); kinds: 0 a section shared by two edges going on
+    // tangentially, 1 the section in an end face, 2 a mitre, 3 a ball / triangle arc
+    let mut ends: Vec<(usize, u32, u8, V3, V3, V3)> = Vec::new();
+    // corner patches: (vertex, ball centre, the three face corner points, concave)
+    let mut patches: Vec<(u32, V3, [V3; 3], bool)> = Vec::new();
+    // end-face insertions: (vertex, end face, blended edge index)
+    let mut inserts: Vec<(u32, u32, usize)> = Vec::new();
+    // vertices where one blend goes on in the next edge (one surface): (vertex, edges)
+    let mut joints: Vec<(u32, usize, usize)> = Vec::new();
+    // two end faces joined through a concave fill: (vertex, face with the contact on
+    // uses[0]'s side, face on uses[1]'s side, blended edge index)
+    let mut merges: Vec<(u32, S, S, usize)> = Vec::new();
+    for &v in &verts {
+        let inc: Vec<S> = all.iter().copied().filter(|x| st.e[x.i()].v.contains(&v)).collect();
+        // edges between coplanar faces (a fuse leaves them apart): not corners
+        let split = |st: &Store, x: S| -> bool {
+            let u = uses_of(x.idx());
+            u.len() == 2 && u[0].f.idx() != u[1].f.idx() && blended(x.idx()).is_none() && matches!((plane(st, u[0].f), plane(st, u[1].f)), (Some(a), Some(c)) if dot(a.0, c.0) > 1.0 - 1e-10 && abs(a.1 - c.1) <= tol)
+        };
+        let splits: Vec<S> = inc.iter().copied().filter(|x| split(st, *x)).collect();
+        let inc: Vec<S> = inc.into_iter().filter(|x| !splits.iter().any(|y| y.idx() == x.idx())).collect();
+        if inc.len() != 3 {
+            no!(12);
+        }
+        let tr: Vec<usize> = inc.iter().filter_map(|x| blended(x.idx())).collect();
+        let onf = |n: &NEdge, f: S| n.uses.iter().position(|u| u.f.idx() == f.idx());
+        // a concave line ending on a plane normal to it made of coplanar faces (a fused
+        // bracket's front): the fill joins the two faces it meets into one, with it (as the
+        // Boolean construction's merge of the fill's end cap with the faces it lies on)
+        if !splits.is_empty() {
+            if tr.len() != 1 || ne[tr[0]].convex || ne[tr[0]].arc.is_some() {
+                no!(69);
+            }
+            let n = &ne[tr[0]];
+            let mut q = [[0.0; 3]; 2];
+            let mut efs = [S::NONE; 2];
+            for k in 0..2 {
+                let fk = n.uses[k].f;
+                let Some(x) = inc.iter().copied().find(|x| x.idx() != n.e.idx() && uses_of(x.idx()).iter().any(|u| u.f.idx() == fk.idx())) else { no!(70) };
+                let Some(ef) = uses_of(x.idx()).iter().map(|u| u.f).find(|f| f.idx() != fk.idx()) else { no!(71) };
+                let Some((nf, _)) = plane(st, ef) else { no!(72) };
+                if 1.0 - abs(dot(nf, n.d)) > 1e-12 || line(st, x).is_none() {
+                    no!(73);
+                }
+                q[k] = n.at(st, v, k);
+                corner.push(((v, fk.idx()), q[k]));
+                cut.push(((x.idx(), v), q[k]));
+                efs[k] = ef;
+            }
+            // one plane, one sense (surfaces alike, faces used alike), the splits in it
+            let (p0, p1) = (plane(st, efs[0]).unwrap(), plane(st, efs[1]).unwrap());
+            let (Surf::Plane { f: s0 }, Surf::Plane { f: s1 }) = (st.g.surfs[st.f[efs[0].i()].s as usize], st.g.surfs[st.f[efs[1].i()].s as usize]) else { no!(74) };
+            if efs[0].idx() == efs[1].idx() || efs[0].rev() != efs[1].rev() || dot(s0.z, s1.z) < 1.0 - 1e-10 || dot(p0.0, p1.0) < 1.0 - 1e-10 || abs(p0.1 - p1.1) > tol {
+                no!(75);
+            }
+            for y in &splits {
+                if uses_of(y.idx()).iter().any(|u| plane(st, u.f).map_or(true, |p| dot(p.0, p0.0) < 1.0 - 1e-10 || abs(p.1 - p0.1) > tol)) {
+                    no!(76);
+                }
+            }
+            ends.push((tr[0], v, 1, q[0], q[1], n.at(st, v, 2)));
+            merges.push((v, efs[0], efs[1], tr[0]));
+            continue;
+        }
+        // two blended edges going on tangentially, sharing one face; their other faces
+        // tangent along the third edge
+        if tr.len() == 2 && abs(dot(ne[tr[0]].tangent(st, v), ne[tr[1]].tangent(st, v))) > 1.0 - 1e-12 {
+            let (i, j) = (tr[0], tr[1]);
+            let (n, m) = (&ne[i], &ne[j]);
+            if n.convex != m.convex {
+                no!(13);
+            }
+            let Some(top) = n.uses.iter().map(|u| u.f).find(|f| onf(m, *f).is_some()) else { no!(14) };
+            let (kn, km) = (onf(n, top).unwrap(), onf(m, top).unwrap());
+            if onf(m, n.uses[1 - kn].f).is_some() {
+                no!(15);
+            }
+            let (sn_, sm) = (n.uses[1 - kn].f, m.uses[1 - km].f);
+            let Some(x) = inc.iter().copied().find(|x| blended(x.idx()).is_none()) else { no!(16) };
+            let xu = uses_of(x.idx());
+            if xu.len() != 2 || !xu.iter().any(|u| u.f.idx() == sn_.idx()) || !xu.iter().any(|u| u.f.idx() == sm.idx()) {
+                no!(17);
+            }
+            let (qt, qs, qm) = (n.at(st, v, kn), n.at(st, v, 1 - kn), n.at(st, v, 2));
+            if dist(qt, m.at(st, v, km)) > tol || dist(qs, m.at(st, v, 1 - km)) > tol || dist(qm, m.at(st, v, 2)) > tol {
+                no!(18);
+            }
+            match (face_normal(st, sn_, qs), face_normal(st, sm, qs)) {
+                (Some(a), Some(c)) if dot(a, c) > 1.0 - 1e-9 => {}
+                _ => no!(19),
+            }
+            corner.push(((v, top.idx()), qt));
+            corner.push(((v, sn_.idx()), qs));
+            corner.push(((v, sm.idx()), qs));
+            cut.push(((x.idx(), v), qs));
+            // the same blend going on along collinear lines: one face (arcs of one circle
+            // keep a face each, as the seam of the face they leave splits them)
+            let same = n.arc.is_none() && m.arc.is_none() && len(cross(n.d, m.d)) <= 1e-12 && (0..2).all(|k| len(cross(sub(m.p[k], n.p[if k == km { kn } else { 1 - kn }]), n.d)) <= tol);
+            if same {
+                joints.push((v, i, j));
+            }
+            for (k, kk) in [(i, kn), (j, km)] {
+                let (a, c) = if kk == 0 { (qt, qs) } else { (qs, qt) };
+                ends.push((k, v, 0, a, c, qm));
+            }
+            continue;
+        }
+        // corners of three planes, blended lines only
+        let mut faces: Vec<S> = Vec::new();
+        let mut ln: Vec<(V3, V3, f64)> = Vec::new();
+        for &x in &inc {
+            let Some(l) = line(st, x) else { no!(20) };
+            ln.push(l);
+            let u = uses_of(x.idx());
+            if u.len() != 2 || u[0].f.idx() == u[1].f.idx() {
+                no!(21);
+            }
+            let (Some(a), Some(c)) = (plane(st, u[0].f), plane(st, u[1].f)) else { no!(22) };
+            if dot(a.0, c.0) > 1.0 - 1e-10 {
+                no!(23);
+            }
+            for g in u {
+                if !faces.iter().any(|f| f.idx() == g.f.idx()) {
+                    faces.push(g.f);
+                }
+            }
+        }
+        if faces.len() != 3 || tr.iter().any(|&i| ne[i].arc.is_some()) {
+            no!(24);
+        }
+        match tr.len() {
+            1 => {
+                let n = &ne[tr[0]];
+                let Some(ef) = faces.iter().copied().find(|f| onf(n, *f).is_none()) else { no!(25) };
+                let (nf, _) = plane(st, ef).unwrap();
+                if 1.0 - abs(dot(nf, n.d)) > 1e-12 {
+                    no!(26);
+                }
+                let q = [n.at(st, v, 0), n.at(st, v, 1)];
+                for (k, &qk) in q.iter().enumerate() {
+                    corner.push(((v, n.uses[k].f.idx()), qk));
+                    // the edge between this face and the end face: cut back to qk
+                    let Some(x) = inc.iter().copied().find(|x| x.idx() != n.e.idx() && uses_of(x.idx()).iter().any(|u| u.f.idx() == n.uses[k].f.idx())) else { no!(27) };
+                    cut.push(((x.idx(), v), qk));
+                }
+                ends.push((tr[0], v, 1, q[0], q[1], n.at(st, v, 2)));
+                inserts.push((v, ef.idx(), tr[0]));
+            }
+            2 => {
+                let (i, j) = (tr[0], tr[1]);
+                let (n, m) = (&ne[i], &ne[j]);
+                let Some(h) = inc.iter().copied().find(|x| blended(x.idx()).is_none()) else { no!(28) };
+                let hl = ln[inc.iter().position(|x| x.idx() == h.idx()).unwrap()];
+                if !n.convex || !m.convex || !convex_mid(st, cur, h).unwrap_or(false) {
+                    no!(29);
+                }
+                if abs(dot(n.d, m.d)) > 1e-12 || abs(dot(n.d, hl.1)) > 1e-12 || abs(dot(m.d, hl.1)) > 1e-12 {
+                    no!(30);
+                }
+                // F0: the face both lie on; fe, fg their other faces (h between them)
+                let Some(f0) = n.uses.iter().map(|u| u.f).find(|f| onf(m, *f).is_some()) else { no!(31) };
+                let (k0n, k0m) = (onf(n, f0).unwrap(), onf(m, f0).unwrap());
+                let (fe, fg) = (n.uses[1 - k0n].f, m.uses[1 - k0m].f);
+                let hu = uses_of(h.idx());
+                if !hu.iter().any(|u| u.f.idx() == fe.idx()) || !hu.iter().any(|u| u.f.idx() == fg.idx()) {
+                    no!(32);
+                }
+                let Some((pp, g1)) = meet3(n.p[k0n], n.d, m.p[k0m], m.d) else { no!(33) };
+                let Some((qe, g2)) = meet3(n.p[1 - k0n], n.d, hl.0, hl.1) else { no!(34) };
+                let Some((qg, g3)) = meet3(m.p[1 - k0m], m.d, hl.0, hl.1) else { no!(35) };
+                if g1 > tol || g2 > tol || g3 > tol || dist(qe, qg) > tol {
+                    no!(36);
+                }
+                let q = qe;
+                let c = match rad {
+                    Some(r) => {
+                        let Some((c, g4)) = meet3(n.axis, n.d, m.axis, m.d) else { no!(37) };
+                        let (a, bb) = (sub(q, c), sub(pp, c));
+                        if g4 > tol || abs(len(bb) - r) > tol || abs(len(a) - r * sqrt(2.0)) > tol || abs(dot(a, bb)) > tol * r {
+                            no!(38);
+                        }
+                        c
+                    }
+                    None => [0.0; 3],
+                };
+                corner.push(((v, f0.idx()), pp));
+                corner.push(((v, fe.idx()), q));
+                corner.push(((v, fg.idx()), q));
+                cut.push(((h.idx(), v), q));
+                // the mitre, from face 0's side to face 1's side of each blend
+                let (fr_n, to_n) = if k0n == 0 { (pp, q) } else { (q, pp) };
+                let (fr_m, to_m) = if k0m == 0 { (pp, q) } else { (q, pp) };
+                ends.push((i, v, 2, fr_n, to_n, c));
+                ends.push((j, v, 2, fr_m, to_m, c));
+            }
+            3 => {
+                let cv = ne[tr[0]].convex;
+                if tr.iter().any(|&i| ne[i].convex != cv) || (rad.is_none() && !cv) {
+                    no!(39);
+                }
+                let mut pts = [[0.0; 3]; 3];
+                for (fi, &f) in faces.iter().enumerate() {
+                    let on: Vec<(usize, usize)> = tr.iter().filter_map(|&i| onf(&ne[i], f).map(|k| (i, k))).collect();
+                    if on.len() != 2 {
+                        no!(40);
+                    }
+                    let (a, c) = (&ne[on[0].0], &ne[on[1].0]);
+                    let Some((p, g)) = meet3(a.p[on[0].1], a.d, c.p[on[1].1], c.d) else { no!(41) };
+                    if g > tol {
+                        no!(42);
+                    }
+                    pts[fi] = p;
+                    corner.push(((v, f.idx()), p));
+                }
+                let mut cen = [0.0; 3];
+                if let Some(r) = rad {
+                    let pl: Vec<(V3, f64)> = faces.iter().map(|f| plane(st, *f).unwrap()).map(|(n, h)| (n, if cv { h - r } else { h + r })).collect();
+                    let det = dot(pl[0].0, cross(pl[1].0, pl[2].0));
+                    if abs(det) < 1e-12 {
+                        no!(43);
+                    }
+                    cen = scale(add(add(scale(cross(pl[1].0, pl[2].0), pl[0].1), scale(cross(pl[2].0, pl[0].0), pl[1].1)), scale(cross(pl[0].0, pl[1].0), pl[2].1)), 1.0 / det);
+                    if pts.iter().any(|p| abs(dist(*p, cen) - r) > tol) {
+                        no!(44);
+                    }
+                }
+                for &i in &tr {
+                    let n = &ne[i];
+                    let f0 = faces.iter().position(|f| f.idx() == n.uses[0].f.idx()).unwrap();
+                    let f1 = faces.iter().position(|f| f.idx() == n.uses[1].f.idx()).unwrap();
+                    let (a, c) = (pts[f0], pts[f1]);
+                    let m = match rad {
+                        Some(r) => madd(cen, unit(sub(add(a, c), scale(cen, 2.0)), 1e-300).unwrap_or([0.0; 3]), r),
+                        None => scale(add(a, c), 0.5),
+                    };
+                    ends.push((i, v, 3, a, c, m));
+                }
+                patches.push((v, cen, pts, !cv));
+            }
+            _ => no!(45),
+        }
+    }
+    // runs of edges with one blend surface (open runs only: a closed one keeps its pieces)
+    let mut grp: Vec<usize> = (0..ne.len()).collect();
+    let root = |g: &Vec<usize>, mut i: usize| -> usize {
+        while g[i] != i {
+            i = g[i];
+        }
+        i
+    };
+    for &(_, i, j) in &joints {
+        let (a, c) = (root(&grp, i), root(&grp, j));
+        if a != c {
+            grp[c] = a;
+        }
+    }
+    for i in 0..ne.len() {
+        let r = root(&grp, i);
+        let members = (0..ne.len()).filter(|&k| root(&grp, k) == r).count();
+        let inner = joints.iter().filter(|x| root(&grp, x.1) == r).count();
+        if members > 1 && inner + 1 != members {
+            for k in 0..ne.len() {
+                if root(&grp, k) == r {
+                    grp[k] = k;
+                }
+            }
+        }
+    }
+    let grp: Vec<usize> = (0..ne.len()).map(|i| root(&grp, i)).collect();
+    joints.retain(|x| grp[x.1] == grp[x.2]);
+    let corner_at = |v: u32, f: S| corner.iter().find(|x| x.0 == (v, f.idx())).map(|x| x.1);
+    // each contact runs forward between its corners (an arc's contacts go round as the
+    // arc does); each cut edge keeps its direction
+    for n in &ne {
+        let ed = st.e[n.e.i()];
+        for k in 0..2 {
+            let (Some(a), Some(c)) = (corner_at(ed.v[0], n.uses[k].f), corner_at(ed.v[1], n.uses[k].f)) else { no!(46) };
+            match n.arc {
+                None => {
+                    if dot(sub(c, a), n.d) <= 10.0 * tol {
+                        no!(47);
+                    }
+                }
+                Some((_, _, _, pr, _, _)) => {
+                    if pr[k][0] * (ed.t[1] - ed.t[0]) <= 10.0 * tol || dist(a, n.at(st, ed.v[0], k)) > tol || dist(c, n.at(st, ed.v[1], k)) > tol {
+                        no!(48);
+                    }
+                }
+            }
+        }
+    }
+    let mut cuts: Vec<u32> = cut.iter().map(|c| c.0 .0).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut cut_range: Vec<(u32, [f64; 2], [Option<V3>; 2])> = Vec::new();
+    for &x in &cuts {
+        let xd = st.e[x as usize];
+        let mut t = xd.t;
+        let mut pts = [None, None];
+        for k in 0..2 {
+            if let Some(c) = cut.iter().find(|c| c.0 == (x, xd.v[k])) {
+                let (tk, dd) = eval::project_curve(&st.g, xd.c, xd.t[0], xd.t[1], c.1);
+                if dd > 10.0 * tol {
+                    no!(49);
+                }
+                t[k] = tk;
+                pts[k] = Some(c.1);
+            }
+        }
+        if t[1] - t[0] <= 10.0 * tol {
+            no!(50);
+        }
+        cut_range.push((x, t, pts));
+    }
+    // room: no other edge of a blended edge's faces within the blend's reach of it (nor of
+    // another blend's on the same face); nothing else of an end face near its corner
+    for (i, n) in ne.iter().enumerate() {
+        let ed = st.e[n.e.i()];
+        for k in 0..2 {
+            let f = n.uses[k].f;
+            let fpl = plane(st, f).is_some();
+            for z in st.explore(f, Kind::Edge) {
+                let zd = st.e[z.i()];
+                if z.idx() == n.e.idx() || zd.c == NONE || zd.v.iter().any(|w| ed.v.contains(w)) {
+                    continue;
+                }
+                // another blend joined to this one through a third (a rounded corner's
+                // arc between two sides): their strips meet only through that one's
+                let via = blended(z.idx()).is_some()
+                    && ne.iter().any(|w| {
+                        let wv = st.e[w.e.i()].v;
+                        w.e.idx() != n.e.idx() && w.e.idx() != z.idx() && wv.iter().any(|x| ed.v.contains(x)) && wv.iter().any(|x| zd.v.contains(x))
+                    });
+                if via {
+                    continue;
+                }
+                let rz = match blended(z.idx()) {
+                    Some(j) if j != i => ne[j].uses.iter().position(|u| u.f.idx() == f.idx()).map_or(0.0, |kk| ne[j].reach[kk]),
+                    _ => 0.0,
+                };
+                let room = n.reach[k] + rz + 100.0 * tol;
+                let ok = match n.arc {
+                    // in a plane: clear of the edge; on the cylinder (cone): beyond the
+                    // contact circle along the axis
+                    _ if fpl => curve_gap(st, z, n.e, tol).map_or(false, |m| m > room),
+                    None => false,
+                    Some((af, _, e2, _, _, _)) => {
+                        let mut bx = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+                        mass::edge_box(st, z, &mut bx);
+                        let (mut lo, mut hi) = (f64::INFINITY, -f64::INFINITY);
+                        for c in 0..8 {
+                            let q = [bx[if c & 1 == 0 { 0 } else { 3 }], bx[if c & 2 == 0 { 1 } else { 4 }], bx[if c & 4 == 0 { 2 } else { 5 }]];
+                            let h = dot(sub(q, af.o), af.z) - e2[1];
+                            lo = min(lo, h);
+                            hi = max(hi, h);
+                        }
+                        lo > room || hi < -room
+                    }
+                };
+                if !ok {
+                    #[cfg(feature = "debug")]
+                    unsafe {
+                        let ty = |c: u32| if c == NONE { 9.0 } else { match st.g.curves[c as usize] { Curve::Line { .. } => 1.0, Curve::Conic { .. } => 2.0, _ => 3.0 } };
+                        WHYX = [curve_gap(st, z, n.e, tol).unwrap_or(-1.0), room, ty(st.e[z.i()].c) + 10.0 * ty(ed.c) + 100.0 * (fpl as u8 as f64) + 1000.0 * (blended(z.idx()).is_some() as u8 as f64), st.v[ed.v[0] as usize].p[2]];
+                    }
+                    no!(if n.arc.is_none() { 51 } else if fpl { 65 } else { 66 });
+                }
+            }
+        }
+    }
+    let mut endchk: Vec<(u32, u32, usize)> = inserts.clone();
+    for &(v, a, c, i) in &merges {
+        endchk.push((v, a.idx(), i));
+        endchk.push((v, c.idx(), i));
+    }
+    for &(v, ef, i) in &endchk {
+        let pv = st.v[v as usize].p;
+        let reach = max(ne[i].reach[0], ne[i].reach[1]);
+        for z in st.explore(S::new(Kind::Face, ef), Kind::Edge) {
+            let zd = st.e[z.i()];
+            if zd.c == NONE || zd.v.contains(&v) {
+                continue;
+            }
+            if eval::project_curve(&st.g, zd.c, zd.t[0], zd.t[1], pv).1 <= reach + 100.0 * tol {
+                no!(52);
+            }
+        }
+    }
+    // ---- topology
+    let mut vtx: Vec<(V3, S)> = Vec::new();
+    let mut vertex = |st: &mut Store, p: V3| -> R<S> {
+        if let Some(x) = vtx.iter().find(|x| x.0 == p) {
+            return Ok(x.1);
+        }
+        let s = st.vertex(p, 0.0)?;
+        vtx.push((p, s));
+        Ok(s)
+    };
+    // contact edges (blended edge, k) and cut edges
+    let mut contact: Vec<[S; 2]> = Vec::new();
+    for n in &ne {
+        let ed = st.e[n.e.i()];
+        let mut ce = [S::NONE; 2];
+        for k in 0..2 {
+            let a = vertex(st, corner_at(ed.v[0], n.uses[k].f).unwrap())?;
+            let c = vertex(st, corner_at(ed.v[1], n.uses[k].f).unwrap())?;
+            ce[k] = match n.arc {
+                None => build::line_edge(st, a, c)?,
+                Some((f, t, _, pr, _, _)) => {
+                    let cf = Frame { o: add(f.o, scale(f.z, pr[k][1])), x: f.x, z: f.z };
+                    let cc = st.g.conic(cf, pr[k][0], pr[k][0])?;
+                    st.edge(cc, t[0], t[1], a, c, 0.0)?
+                }
+            };
+        }
+        contact.push(ce);
+    }
+    let mut cut_e: Vec<(u32, S)> = Vec::new();
+    for &(x, t, pts) in &cut_range {
+        let xd = st.e[x as usize];
+        let va = match pts[0] { Some(p) => vertex(st, p)?, None => S::new(Kind::Vertex, xd.v[0]) };
+        let vb = match pts[1] { Some(p) => vertex(st, p)?, None => S::new(Kind::Vertex, xd.v[1]) };
+        let ne_ = st.edge(xd.c, t[0], t[1], va, vb, xd.tol)?;
+        // on curved faces the cut edge keeps its pcurves (the same curve, a part of it)
+        let mut surfs: Vec<u32> = uses_of(x).iter().map(|u| st.f[u.f.i()].s).collect();
+        surfs.sort_unstable();
+        surfs.dedup();
+        for s in surfs {
+            if !matches!(st.g.surfs[s as usize], Surf::Plane { .. }) {
+                if let Some(pc) = st.pcurve(S::new(Kind::Edge, x), s) {
+                    st.add_pcurve(ne_, s, pc)?;
+                }
+            }
+        }
+        cut_e.push((x, ne_));
+    }
+    // end curves (blended edge, vertex) -> edge; one per vertex where two blends share it
+    let mut end_e: Vec<(usize, u32, S)> = Vec::new();
+    let mut shared: Vec<(u32, S)> = Vec::new();
+    for &(i, v, kind, a, c, m) in &ends {
+        if kind == 0 && joints.iter().any(|x| x.0 == v) {
+            continue;
+        }
+        if kind == 0 || kind == 2 {
+            if let Some(x) = shared.iter().find(|x| x.0 == v) {
+                end_e.push((i, v, x.1));
+                continue;
+            }
+        }
+        let (va, vc) = (vertex(st, a)?, vertex(st, c)?);
+        let e_ = match (kind, rad) {
+            (2, Some(_)) => {
+                // the ellipse of the two cylinders: centre m, through the corner point on
+                // the shared face (minor axis) and the one on the sharp edge (major axis)
+                let (q, pp) = if dist(a, m) > dist(c, m) { (a, c) } else { (c, a) };
+                let (ma, mb) = (sub(q, m), sub(pp, m));
+                let fr = Frame::new(m, cross(ma, mb), Some(ma)).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
+                let cc = st.g.conic(fr, len(ma), len(mb))?;
+                let (vq, vp) = (vertex(st, q)?, vertex(st, pp)?);
+                st.edge(cc, 0.0, HALF_PI, vq, vp, 0.0)?
+            }
+            (_, Some(_)) => build::arc3(st, va, m, vc)?,
+            (_, None) => build::line_edge(st, va, vc)?,
+        };
+        if kind == 0 || kind == 2 {
+            shared.push((v, e_));
+        }
+        end_e.push((i, v, e_));
+    }
+    let toward = |st: &Store, x: S, from: S| -> S { if st.e[x.i()].v[0] == from.idx() { x } else { x.flip() } };
+    let head = |st: &Store, u: S| -> u32 { let v = st.e[u.i()].v; if u.rev() { v[0] } else { v[1] } };
+    // the faces again
+    let mut touched: Vec<S> = Vec::new();
+    for &f in &fus {
+        let fe = st.explore(f, Kind::Edge);
+        if fe.iter().any(|x| blended(x.idx()).is_some() || cuts.contains(&x.idx())) || inserts.iter().any(|x| x.1 == f.idx()) {
+            touched.push(f);
+        }
+    }
+    let mut reps: Vec<(S, S)> = Vec::new();
+    // per face: its wires again (as lists in the wire's own direction, and the wire's sense)
+    let mut redone: Vec<(S, Vec<(Vec<S>, bool)>)> = Vec::new();
+    for &f in &touched {
+        let s = st.f[f.i()].s;
+        let planar = matches!(st.g.surfs[s as usize], Surf::Plane { .. });
+        let mut ws = Vec::new();
+        for &w in st.kids(f.fwd()).to_vec().iter() {
+            let xs: Vec<S> = st.kids(w.fwd()).to_vec();
+            let mut out: Vec<S> = Vec::new();
+            for &x in &xs {
+                let n_ = if let Some(i) = blended(x.idx()) {
+                    let Some(k) = ne[i].uses.iter().position(|u| u.f.idx() == f.idx()) else { no!(53) };
+                    contact[i][k]
+                } else if let Some(c) = cut_e.iter().find(|c| c.0 == x.idx()) {
+                    c.1
+                } else {
+                    x.fwd()
+                };
+                let u = n_.xor(x.rev());
+                out.push(u);
+                let ov = { let v = st.e[x.i()].v; if x.rev() { v[0] } else { v[1] } };
+                if let Some(&(_, _, i)) = inserts.iter().find(|y| y.0 == ov && y.1 == f.idx()) {
+                    let ee = end_e.iter().find(|y| y.0 == i && y.1 == ov).unwrap().2;
+                    let hv = S::new(Kind::Vertex, head(st, u));
+                    out.push(toward(st, ee, hv));
+                }
+            }
+            if !planar && !loop_pcurves(st, s, &out, w.rev())? {
+                no!(54);
+            }
+            ws.push((out, w.rev()));
+        }
+        redone.push((f, ws));
+    }
+    // joined end faces (and the fills' end curves between them): every use of their loops
+    // but the edges they share, chained again; the loop going round counter-clockwise
+    // first
+    let tail = |st: &Store, u: S| -> u32 { let v = st.e[u.i()].v; if u.rev() { v[1] } else { v[0] } };
+    let mut fgrp: Vec<(u32, usize)> = Vec::new(); // (face, group)
+    for (gi, &(_, fa, fb, _)) in merges.iter().enumerate() {
+        let ga = fgrp.iter().find(|x| x.0 == fa.idx()).map(|x| x.1);
+        let gb = fgrp.iter().find(|x| x.0 == fb.idx()).map(|x| x.1);
+        match (ga, gb) {
+            (None, None) => {
+                fgrp.push((fa.idx(), gi));
+                fgrp.push((fb.idx(), gi));
+            }
+            (Some(g), None) => fgrp.push((fb.idx(), g)),
+            (None, Some(g)) => fgrp.push((fa.idx(), g)),
+            (Some(g), Some(h)) => {
+                for x in fgrp.iter_mut() {
+                    if x.1 == h {
+                        x.1 = g;
+                    }
+                }
+            }
+        }
+    }
+    let mut gids: Vec<usize> = fgrp.iter().map(|x| x.1).collect();
+    gids.sort_unstable();
+    gids.dedup();
+    for g in gids {
+        let members: Vec<usize> = (0..redone.len()).filter(|&k| fgrp.iter().any(|x| x.0 == redone[k].0.idx() && x.1 == g)).collect();
+        if members.is_empty() {
+            no!(77);
+        }
+        let mut uses: Vec<S> = Vec::new();
+        for &k in &members {
+            for (l, r) in &redone[k].1 {
+                if *r {
+                    uses.extend(l.iter().rev().map(|x| x.flip()));
+                } else {
+                    uses.extend_from_slice(l);
+                }
+            }
+        }
+        // shared edges drop out
+        let all_u = uses.clone();
+        uses.retain(|u| !all_u.iter().any(|w| w.idx() == u.idx() && w.rev() != u.rev()));
+        // the fills' end curves, from where the loops leave off to where they go on
+        for &(v, fa, _, i) in &merges {
+            if !fgrp.iter().any(|x| x.0 == fa.idx() && x.1 == g) {
+                continue;
+            }
+            let ee = end_e.iter().find(|y| y.0 == i && y.1 == v).ok_or(Error::new(Code::Topology, v, 0.0))?.2;
+            let ev = st.e[ee.i()].v;
+            let surplus = |w: u32| uses.iter().filter(|u| head(st, **u) == w).count() as i32 - uses.iter().filter(|u| tail(st, **u) == w).count() as i32;
+            let u = if surplus(ev[0]) > 0 && surplus(ev[1]) < 0 { ee } else if surplus(ev[1]) > 0 && surplus(ev[0]) < 0 { ee.flip() } else { no!(78) };
+            uses.push(u);
+        }
+        let mut loops: Vec<Vec<S>> = Vec::new();
+        while !uses.is_empty() {
+            let mut lp = alloc::vec![uses.remove(0)];
+            loop {
+                let hv = head(st, *lp.last().unwrap());
+                if hv == tail(st, lp[0]) {
+                    break;
+                }
+                let nx: Vec<usize> = (0..uses.len()).filter(|&k| tail(st, uses[k]) == hv).collect();
+                if nx.len() != 1 {
+                    no!(79);
+                }
+                lp.push(uses.remove(nx[0]));
+            }
+            loops.push(lp);
+        }
+        // the outer loop first: counter-clockwise about the surface's normal (the loops
+        // are in the surface's sense)
+        let f0 = redone[members[0]].0;
+        let Surf::Plane { f: pf0 } = st.g.surfs[st.f[f0.i()].s as usize] else { no!(80) };
+        let nrm = pf0.z;
+        let Some(ko) = loops.iter().position(|l| dot(loop_area(st, l), nrm) > 0.0) else { no!(81) };
+        if loops.iter().filter(|l| dot(loop_area(st, l), nrm) > 0.0).count() != 1 {
+            no!(82);
+        }
+        loops.swap(0, ko);
+        let ws: Vec<(Vec<S>, bool)> = loops.into_iter().map(|l| (l, false)).collect();
+        redone[members[0]].1 = ws;
+        for &k in &members[1..] {
+            redone[k].1.clear();
+        }
+    }
+    for (f, ws) in redone {
+        if ws.is_empty() {
+            continue;
+        }
+        let s = st.f[f.i()].s;
+        let mut wires = Vec::new();
+        for (out, r) in ws {
+            let nw = st.wire(&out)?;
+            wires.push(nw.xor(r));
+        }
+        let ftol = st.f[f.i()].tol;
+        let nf = if matches!(st.g.surfs[s as usize], Surf::Plane { .. }) { build::face_auto(st, s, &wires, ftol)? } else { st.face(s, &wires, ftol)? };
+        reps.push((f, nf));
+        if let Some(g) = fgrp.iter().find(|x| x.0 == f.idx()).map(|x| x.1) {
+            for &(fi, h) in &fgrp {
+                if h == g && fi != f.idx() {
+                    reps.push((S::new(Kind::Face, fi).xor(fus.iter().find(|u| u.idx() == fi).map_or(false, |u| u.rev())), nf));
+                }
+            }
+        }
+    }
+    // a loop on a new surface: counter-clockwise about the surface's normal at the patch's
+    // point pm, with pcurves; the face used the way `out` (away from the material) points
+    let new_face = |st: &mut Store, s: u32, lp: Vec<S>, pm: V3, out: V3, planar: bool| -> R<Option<S>> {
+        let (u, v, _) = eval::invert(&st.g, s, pm, None, [-1e9, 1e9, -1e9, 1e9]);
+        let Some(nat) = unit(eval::normal(&eval::surf(&st.g, s, u, v)), 1e-300) else { return Ok(None) };
+        let lp: Vec<S> = if dot(loop_area(st, &lp), nat) < 0.0 { lp.iter().rev().map(|x| x.flip()).collect() } else { lp };
+        let w = st.wire(&lp)?;
+        let f = if planar {
+            build::face_auto(st, s, &[w], 0.0)?
+        } else {
+            if !loop_pcurves(st, s, &lp, false)? {
+                return Ok(None);
+            }
+            st.face(s, &[w], 0.0)?
+        };
+        Ok(Some(if dot(nat, out) < 0.0 { f.flip() } else { f }))
+    };
+    let mut gens: Vec<(S, S)> = Vec::new();
+    let mut added: Vec<S> = Vec::new();
+    for (i, n) in ne.iter().enumerate() {
+        if grp[i] != i {
+            continue;
+        }
+        let ed = st.e[n.e.i()];
+        let lp = if !joints.iter().any(|x| grp[x.1] == i) {
+            let endv = |v: u32| end_e.iter().find(|y| y.0 == i && y.1 == v).unwrap().2;
+            let c0 = contact[i][0];
+            let c1 = contact[i][1];
+            let e1 = toward(st, endv(ed.v[1]), S::new(Kind::Vertex, st.e[c0.i()].v[1]));
+            let e0 = toward(st, endv(ed.v[0]), S::new(Kind::Vertex, st.e[c1.i()].v[0]));
+            alloc::vec![c0, e1, c1.flip(), e0]
+        } else {
+            // a run: every member's contacts and the run's two end curves, chained
+            let mut rest: Vec<S> = Vec::new();
+            for k in (0..ne.len()).filter(|&k| grp[k] == i) {
+                rest.extend_from_slice(&contact[k]);
+                rest.extend(end_e.iter().filter(|y| y.0 == k).map(|y| y.2));
+            }
+            let mut lp = alloc::vec![rest.remove(0)];
+            while !rest.is_empty() {
+                let hv = head(st, *lp.last().unwrap());
+                let Some(k) = rest.iter().position(|a| st.e[a.i()].v.contains(&hv)) else { no!(67) };
+                let a = rest.remove(k);
+                lp.push(toward(st, a, S::new(Kind::Vertex, hv)));
+            }
+            if head(st, *lp.last().unwrap()) != { let u = lp[0]; let v = st.e[u.i()].v; if u.rev() { v[1] } else { v[0] } } {
+                no!(68);
+            }
+            lp
+        };
+        // the blend's middle point and the direction from it toward the edge
+        let (pm, toward_e) = match n.arc {
+            None => {
+                let pm = madd(n.mid, n.d, 0.5 * n.len);
+                (pm, sub(madd(n.o, n.d, 0.5 * n.len), pm))
+            }
+            Some((f, t, e2, _, m2, _)) => {
+                let (sn, cs) = sincos(0.5 * (t[0] + t[1]));
+                let radial = add(scale(f.x, cs), scale(f.y(), sn));
+                let at2 = |q: V2| add(madd(f.o, radial, q[0]), scale(f.z, q[1]));
+                (at2(m2), sub(at2(e2), at2(m2)))
+            }
+        };
+        let out_dir = if n.convex { toward_e } else { scale(toward_e, -1.0) };
+        let (s, planar) = match (n.arc, rad) {
+            (None, Some(r)) => {
+                let ax = madd(n.axis, n.d, 0.5 * n.len);
+                let out_ = unit(sub(pm, ax), 1e-300).ok_or(Error::new(Code::Degenerate, n.e.0, 0.0))?;
+                let fr = Frame::new(n.axis, n.d, Some(out_)).ok_or(Error::new(Code::Degenerate, n.e.0, 1.0))?;
+                (st.g.cylinder(fr, r)?, false)
+            }
+            (None, None) => {
+                let z = unit(cross(sub(n.p[1], n.p[0]), n.d), 1e-300).ok_or(Error::new(Code::Degenerate, n.e.0, 2.0))?;
+                (st.g.plane(Frame::new(n.p[0], z, Some(n.d)).ok_or(Error::new(Code::Degenerate, n.e.0, 3.0))?)?, true)
+            }
+            (Some((f, t, _, pr, m2, c2)), _) => {
+                // the seam half a turn from the arc's middle
+                let (sn, cs) = sincos(0.5 * (t[0] + t[1]));
+                let radial = add(scale(f.x, cs), scale(f.y(), sn));
+                match rad {
+                    Some(r) => {
+                        // a ring or horn torus (no spindle), the patch clear of the
+                        // inner equator (where a horn torus pinches)
+                        let (dm, d1) = (u2(d2v(m2, c2)), u2(d2v(pr[0], c2)));
+                        if !(c2[0] >= r * (1.0 - 1e-12)) || (c2[0] <= r + 10.0 * tol && -dm[0] >= dt2(d1, dm) - 1e-9) {
+                            no!(55);
+                        }
+                        (st.g.torus(Frame { o: add(f.o, scale(f.z, c2[1])), x: radial, z: f.z }, c2[0], r)?, false)
+                    }
+                    None => {
+                        // the cone through both contact circles, its frame's z the way the
+                        // section climbs
+                        let (dr, dh) = (pr[1][0] - pr[0][0], pr[1][1] - pr[0][1]);
+                        if abs(dh) <= 1e-12 * (abs(dr) + abs(dh)) {
+                            no!(56);
+                        }
+                        let a = atan(dr / abs(dh));
+                        if abs(a) <= 1e-9 {
+                            no!(57);
+                        }
+                        let fr = Frame { o: add(f.o, scale(f.z, pr[0][1])), x: radial, z: if dh > 0.0 { f.z } else { scale(f.z, -1.0) } };
+                        (st.g.cone(fr, pr[0][0], a)?, false)
+                    }
+                }
+            }
+        };
+        let Some(bf) = new_face(st, s, lp, pm, out_dir, planar)? else { no!(58) };
+        for k in (0..ne.len()).filter(|&k| grp[k] == i) {
+            gens.push((ne[k].e, bf));
+        }
+        added.push(bf);
+    }
+    for &(v, cen, pts, concave) in &patches {
+        let mut arcs: Vec<S> = end_e.iter().filter(|y| y.1 == v).map(|y| y.2).collect();
+        // from the first corner point (a fillet's pole)
+        let p0 = vertex(st, pts[0])?;
+        let Some(k0) = arcs.iter().position(|a| st.e[a.i()].v.contains(&p0.idx())) else { no!(59) };
+        let a0 = arcs.remove(k0);
+        let mut lp = alloc::vec![toward(st, a0, p0)];
+        while !arcs.is_empty() {
+            let hv = head(st, *lp.last().unwrap());
+            let Some(k) = arcs.iter().position(|a| st.e[a.i()].v.contains(&hv)) else { no!(60) };
+            let a = arcs.remove(k);
+            lp.push(toward(st, a, S::new(Kind::Vertex, hv)));
+        }
+        let pv = st.v[v as usize].p;
+        let mean = scale(add(add(pts[0], pts[1]), pts[2]), 1.0 / 3.0);
+        // the patch's point toward the vertex (the ball's, or the triangle's middle)
+        let pm = match rad {
+            Some(r) => madd(cen, unit(sub(mean, cen), 1e-300).unwrap_or([0.0; 3]), r),
+            None => mean,
+        };
+        let out_dir = if concave { sub(pm, pv) } else { sub(pv, pm) };
+        let (s, planar) = match rad {
+            Some(r) => {
+                // pole at one corner point, the seam through none: the arcs from the pole
+                // are meridians, and at a square corner the third is the equator (exact
+                // iso-parametric pcurves)
+                let m = unit(sub(mean, cen), 1e-300).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
+                let z = unit(sub(pts[0], cen), 1e-300).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
+                let x = unit(sub(add(pts[1], pts[2]), scale(cen, 2.0)), 1e-300).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
+                let fr = Frame::new(cen, z, Some(x)).ok_or(Error::new(Code::Degenerate, v, 0.0))?;
+                let s = st.g.sphere(fr, r)?;
+                // the pole closes the loop in (u, v): a degenerate edge from the arriving
+                // meridian's u to the leaving one's
+                let uof = |p: V3| { let l = fr.to_local(p); atan2(l[1], l[0]) };
+                let (hin, hout) = (st.e[lp[lp.len() - 1].i()].v, st.e[lp[0].i()].v);
+                let pin = if hin[0] == p0.idx() { hin[1] } else { hin[0] };
+                let pout = if hout[0] == p0.idx() { hout[1] } else { hout[0] };
+                let (ui, uo) = (uof(st.v[pin as usize].p), uof(st.v[pout as usize].p));
+                let de = st.edge(NONE, min(ui, uo), max(ui, uo), p0, p0, 0.0)?;
+                let pc = st.g.line2([0.0, HALF_PI], [1.0, 0.0])?;
+                st.add_pcurve(de, s, [pc, NONE])?;
+                lp.push(if ui < uo { de } else { de.flip() });
+                let _ = m;
+                (s, false)
+            }
+            None => {
+                let z = unit(cross(sub(pts[1], pts[0]), sub(pts[2], pts[0])), 1e-300).ok_or(Error::new(Code::Degenerate, v, 1.0))?;
+                (st.g.plane(Frame::new(pts[0], z, None).ok_or(Error::new(Code::Degenerate, v, 2.0))?)?, true)
+            }
+        };
+        let Some(cf) = new_face(st, s, lp, pm, out_dir, planar)? else { no!(61) };
+        added.push(cf);
+    }
+    // the shell again
+    let mut shells = Vec::new();
+    let mut placed = false;
+    for &sh in st.kids(cur).to_vec().iter() {
+        let fs: Vec<S> = st.kids(sh.fwd()).to_vec();
+        let mut nfs: Vec<S> = Vec::new();
+        let mut hit = false;
+        for &f in &fs {
+            match reps.iter().find(|r| r.0.idx() == f.idx()) {
+                Some(&(_, n)) => {
+                    if !nfs.iter().any(|x| x.idx() == n.idx()) {
+                        nfs.push(n.xor(f.rev()));
+                    }
+                    hit = true;
+                }
+                None => nfs.push(f),
+            }
+        }
+        if hit {
+            if placed {
+                no!(62);
+            }
+            nfs.extend(added.iter().map(|a| a.xor(sh.rev())));
+            placed = true;
+        }
+        let ns = st.shell(&nfs)?;
+        shells.push(ns.xor(sh.rev()));
+    }
+    if !placed {
+        no!(63);
+    }
+    let out = st.solid(&shells)?.xor(cur.rev());
+    if !st.check(out).ok() {
+        no!(64);
+    }
+    Ok(Some((out, reps, gens)))
+}
+
+/// Blends done in place (no Boolean): lines and arcs (`network`) and
+/// closed circular rims standing alone (`isolated_rim`), when no edge continues another
+/// tangentially and every blend keeps to its own faces. History as `run` records it.
+fn direct(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> Option<S> {
+    // the selection grown along tangent chains (as `run` grows it); references only
+    // for a selection that does not grow
+    let Ok(grown) = tangent_chains(st, solid, edges) else { #[cfg(feature = "debug")] unsafe { WHY = 100; } return None; };
+    if grown.len() != edges.len() && !refs.is_empty() {
+        { #[cfg(feature = "debug")] unsafe { WHY = 101; } return None; }
+    }
+    let inputs_ = edges;
+    let edges = &grown[..];
+    let mut straight: Vec<(S, Option<S>)> = Vec::new();
+    let mut rims: Vec<(S, Option<S>)> = Vec::new();
+    for (i, &e) in edges.iter().enumerate() {
+        let rf = refs.get(i).copied().filter(|r| *r != S::NONE);
+        let ed = st.e[e.i()];
+        if ed.c == NONE {
+            { #[cfg(feature = "debug")] unsafe { WHY = 102; } return None; }
+        }
+        match st.g.curves[ed.c as usize] {
+            Curve::Conic { .. } if ed.v[0] == ed.v[1] => rims.push((e.fwd(), rf)),
+            Curve::Line { .. } | Curve::Conic { .. } => straight.push((e.fwd(), rf)),
+            _ => return None,
+        }
+    }
+    // a rim's vertex is its own
+    for (e, _) in &rims {
+        let v = st.e[e.i()].v[0];
+        if edges.iter().filter(|x| st.e[x.i()].v.contains(&v)).count() != 1 {
+            { #[cfg(feature = "debug")] unsafe { WHY = 103; } return None; }
+        }
+    }
+    let mark = st.mark();
+    let tags: Vec<u32> = mass::face_uses(st, solid).iter().map(|f| st.f[f.i()].tag).collect();
+    let mut cur = solid;
+    let mut image: Vec<(u32, u32)> = Vec::new();
+    let mut gen: Vec<(u32, u32)> = Vec::new();
+    let note = |st: &Store, image: &mut Vec<(u32, u32)>, reps: &[(S, S)]| {
+        for (old, new) in reps {
+            let (ot, nt) = (st.f[old.i()].tag, st.f[new.i()].tag);
+            match image.iter_mut().find(|x| x.1 == ot) {
+                Some(x) => x.1 = nt,
+                None => image.push((ot, nt)),
+            }
+        }
+    };
+    if !straight.is_empty() {
+        let es: Vec<S> = straight.iter().map(|x| x.0).collect();
+        let rf: Vec<Option<S>> = straight.iter().map(|x| x.1).collect();
+        match network(st, cur, &es, &rf, b) {
+            Ok(Some((out, reps, gens))) => {
+                note(st, &mut image, &reps);
+                for (e, f) in gens {
+                    gen.push((st.e[e.i()].tag, st.f[f.i()].tag));
+                }
+                cur = out;
+            }
+            _r => {
+                #[cfg(feature = "debug")]
+                unsafe {
+                    WHYX = match &_r {
+                        Err(e) => [e.code as u32 as f64, e.info, e.entity as f64, 0.0],
+                        _ => [0.0, 0.0, 0.0, WHY as f64 / 1000.0],
+                    };
+                }
+                let _ = st.rollback(mark);
+                { #[cfg(feature = "debug")] unsafe { WHY = 104; } return None; }
+            }
+        }
+    }
+    for &(e, rf) in &rims {
+        match isolated_rim(st, cur, e, b, rf) {
+            Ok(Some((out, reps, bf))) => {
+                note(st, &mut image, &reps);
+                gen.push((st.e[e.i()].tag, st.f[bf.i()].tag));
+                cur = out;
+            }
+            _ => {
+                let _ = st.rollback(mark);
+                #[cfg(feature = "debug")]
+                unsafe {
+                    WHYX[3] = WHY as f64 / 1000.0;
+                }
+                { #[cfg(feature = "debug")] unsafe { WHY = 104; } return None; }
+            }
+        }
+    }
+    let kind = match b {
+        Blend::Fillet(_) => 30,
+        _ => 31,
+    };
+    let (x, y) = match b {
+        Blend::Fillet(r) => (r, 0.0),
+        Blend::Chamfer(a, c) => (a, c),
+        Blend::ChamferAngle(a, c) => (a, c),
+    };
+    let mut params = Vec::new();
+    params.extend_from_slice(&x.to_le_bytes());
+    params.extend_from_slice(&y.to_le_bytes());
+    let mut inputs = alloc::vec![solid];
+    inputs.extend_from_slice(inputs_);
+    let op = st.op_begin(kind, &params, &inputs);
+    let ok = (|| -> R<()> {
+        for t in tags {
+            if let Some(&(_, n)) = image.iter().find(|x| x.0 == t) {
+                st.op_rec(op, H::Modified, t, n)?;
+            }
+        }
+        for &(et, ft) in &gen {
+            st.op_rec(op, H::Generated, et, ft)?;
+        }
+        for &(et, _) in &gen {
+            st.op_rec(op, H::Deleted, et, 0)?;
+        }
+        Ok(())
+    })();
+    if ok.is_err() {
+        let _ = st.rollback(mark);
+        { #[cfg(feature = "debug")] unsafe { WHY = 106; } return None; }
+    }
+    st.op_end(op, cur);
+    Some(cur)
 }
 
 /// A fillet selection mixing free-form edges (rolling ball) with sectioned ones, where the
@@ -687,13 +2258,18 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
 fn staged(st: &mut Store, solid: S, edges: &[S], first: &[S], b: Blend, rad: f64) -> R<S> {
     let rest: Vec<S> = edges.iter().filter(|e| !first.iter().any(|x| x.idx() == e.idx())).copied().collect();
     let geo = curves_of(st, &rest);
-    let r1 = run(st, solid, first, b, &[], rad)?;
+    let r1 = match direct(st, solid, first, b, &[]) {
+        Some(r) => r,
+        None => run(st, solid, first, b, &[], rad)?,
+    };
     let next = refind(st, r1, &geo, rad);
     if next.is_empty() {
         return fail(Code::Unsupported, solid.0, 5.0);
     }
-
-    run(st, r1, &next, b, &[], rad)
+    match direct(st, r1, &next, b, &[]) {
+        Some(r) => Ok(r),
+        None => run(st, r1, &next, b, &[], rad),
+    }
 }
 
 /// Not an edge between two faces to round: a seam (between a face and itself), a

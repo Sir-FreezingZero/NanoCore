@@ -451,6 +451,10 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
                 let (tc, dd) = eval::project_curve(g, cc, rc[0], rc[1], p);
                 return Some(if dd <= tol { alloc::vec![if line_first { (tl, tc, dd) } else { (tc, tl, dd) }] } else { Vec::new() });
             }
+            if abs(dz) <= 1e-12 && abs(dot(sub(o, f.o), f.z)) > tol {
+                // parallel to the conic's plane, off it: they cannot meet
+                return Some(Vec::new());
+            }
             if abs(dz) > 1e-12 || abs(dot(sub(o, f.o), f.z)) > 0.1 * tol {
                 return None;
             }
@@ -467,11 +471,25 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
             // the line's closest approach to the conic, in the conic's normalised metric
             let tm = -qb / (2.0 * qa);
             let half = if disc > 0.0 { sqrt(disc) / (2.0 * qa) } else { 0.0 };
-            // tangent or nearly: the general search
+            // tangent or nearly: the line's point of closest approach touches the conic
+            // there (within tol: one meeting point), or misses it, or (two crossings close
+            // together, farther than tol apart at their middle) crosses it twice
             if half <= 1e3 * tol {
                 let p = madd(o, d, tm);
-                if eval::project_curve(g, if line_first { cb } else { ca }, rc[0], rc[1], p).1 <= 1e3 * tol + 1e3 * tol * half {
-                    return None;
+                let (tc, dd) = eval::project_curve(g, cc, rc[0], rc[1], p);
+                if dd <= tol {
+                    // a touching point past an end of either curve: the general search
+                    // decides which end (if any) comes within tol
+                    let inr = |t: f64, r: [f64; 2], sl: f64| t >= r[0] - sl && t <= r[1] + sl;
+                    let q = sub(p, f.o);
+                    let th = atan2(dot(q, f.y()) / b, dot(q, f.x) / a);
+                    let Some(tc_in) = conic_t(rc, th, a.max(b)) else { return None };
+                    if !inr(tm, rl, tol) || abs(tc_in - tc) > 1e-9 * (1.0 + abs(tc)) {
+                        return None;
+                    }
+                    let tl = tm.clamp(rl[0], rl[1]);
+                    let dd = dist(madd(o, d, tl), eval::curve(g, cc, tc).p);
+                    return Some(alloc::vec![if line_first { (tl, tc, dd) } else { (tc, tl, dd) }]);
                 }
                 if disc <= 0.0 {
                     return Some(Vec::new());
@@ -491,14 +509,51 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
             Some(out)
         }
         (Curve::Conic { f: f1, a: a1, b: b1 }, Curve::Conic { f: f2, a: a2, b: b2 }) if a1 == b1 && a2 == b2 => {
-            if 1.0 - abs(dot(f1.z, f2.z)) > 1e-12 || abs(dot(sub(f2.o, f1.o), f1.z)) > 0.1 * tol {
+            if 1.0 - abs(dot(f1.z, f2.z)) > 1e-12 {
+                return None;
+            }
+            let off = abs(dot(sub(f2.o, f1.o), f1.z));
+            if off > tol {
+                // parallel planes apart: they cannot meet
+                return Some(Vec::new());
+            }
+            if off > 0.1 * tol {
                 return None;
             }
             let dv = sub(f2.o, f1.o);
             let dl = len(dv);
-            // the same circle, or concentric, or (nearly) touching: the general search
-            if dl <= 1e3 * tol || abs(dl - (a1 + a2)) <= 1e3 * tol || abs(dl - abs(a1 - a2)) <= 1e3 * tol {
-                return None;
+            if dl <= tol {
+                if abs(a1 - a2) > tol {
+                    // concentric, different radii
+                    return Some(Vec::new());
+                }
+                if dl > 0.1 * tol || abs(a1 - a2) > 0.1 * tol {
+                    return None;
+                }
+                return Some(same_circle(g, ca, ra, f1, a1, cb, rb, f2, a2, tol));
+            }
+            // touching (outside or inside): the point on the line of the centres
+            let (ge, gi) = (abs(dl - (a1 + a2)), abs(dl - abs(a1 - a2)));
+            if ge <= 1e3 * tol || gi <= 1e3 * tol {
+                let gap = min(ge, gi);
+                if gap > tol {
+                    if (ge <= 1e3 * tol && dl > a1 + a2) || (gi <= 1e3 * tol && dl < abs(a1 - a2)) {
+                        // apart by more than tol
+                        return Some(Vec::new());
+                    }
+                    // crossing twice, the crossings apart: below
+                } else {
+                    let u = scale(dv, 1.0 / dl);
+                    let p1 = if ge <= gi || a1 >= a2 { madd(f1.o, u, a1) } else { madd(f1.o, u, -a1) };
+                    let (q1, q2) = (sub(p1, f1.o), sub(p1, f2.o));
+                    let t1 = conic_t(ra, atan2(dot(q1, f1.y()), dot(q1, f1.x)), a1);
+                    let t2 = conic_t(rb, atan2(dot(q2, f2.y()), dot(q2, f2.x)), a2);
+                    return match (t1, t2) {
+                        (Some(t1), Some(t2)) => Some(alloc::vec![(t1, t2, dist(eval::curve(g, ca, t1).p, eval::curve(g, cb, t2).p))]),
+                        // the touching point lies past an end: the general search
+                        _ => None,
+                    };
+                }
             }
             if dl > a1 + a2 || dl < abs(a1 - a2) {
                 return Some(Vec::new());
@@ -519,8 +574,78 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
             }
             Some(out)
         }
+        (Curve::Line { o: o1, d: d1 }, Curve::Line { o: o2, d: d2 }) => {
+            let w = sub(o2, o1);
+            let bb = dot(d1, d2);
+            if 1.0 - bb * bb > 1e-12 {
+                // closest points of the two lines
+                let (dd, ee) = (dot(d1, w), dot(d2, w));
+                let den = 1.0 - bb * bb;
+                let (s1, s2) = ((dd - bb * ee) / den, (bb * dd - ee) / den);
+                let gap = dist(madd(o1, d1, s1), madd(o2, d2, s2));
+                let inr = |t: f64, r: [f64; 2]| t >= r[0] - tol && t <= r[1] + tol;
+                return Some(if gap <= tol && inr(s1, ra) && inr(s2, rb) { alloc::vec![(s1.clamp(ra[0], ra[1]), s2.clamp(rb[0], rb[1]), gap)] } else { Vec::new() });
+            }
+            // parallel: apart, or on one line (the overlap's end points)
+            if len(sub(w, scale(d1, dot(w, d1)))) > tol {
+                return Some(Vec::new());
+            }
+            let on_a = |tb: f64| dot(sub(madd(o2, d2, tb), o1), d1);
+            let on_b = |ta: f64| dot(sub(madd(o1, d1, ta), o2), d2);
+            let (x0, x1) = (on_a(rb[0]), on_a(rb[1]));
+            let (lo, hi) = (max(ra[0], min(x0, x1)), min(ra[1], max(x0, x1)));
+            if lo > hi + tol {
+                return Some(Vec::new());
+            }
+            let pt = |ta: f64| {
+                let ta = ta.clamp(ra[0], ra[1]);
+                let tb = on_b(ta).clamp(rb[0], rb[1]);
+                (ta, tb, dist(madd(o1, d1, ta), madd(o2, d2, tb)))
+            };
+            Some(if hi - lo <= tol { alloc::vec![pt(0.5 * (lo + hi))] } else { alloc::vec![pt(lo), pt(hi)] })
+        }
         _ => None,
     }
+}
+
+/// Two arcs of one circle (centres and radii within tol / 10; planes parallel, either
+/// sense): the end points of their common stretches, in a's parameter order.
+#[allow(clippy::too_many_arguments)]
+fn same_circle(g: &Geo, ca: u32, ra: [f64; 2], f1: Frame, a1: f64, cb: u32, rb: [f64; 2], f2: Frame, a2: f64, tol: f64) -> Vec<(f64, f64, f64)> {
+    let ang = |f: &Frame, p: V3| { let q = sub(p, f.o); atan2(dot(q, f.y()), dot(q, f.x)) };
+    let slack = tol / a1.max(1e-300);
+    // b's arc as an interval of a's angle: from its first point (b turning the same way as
+    // a) or its last (turning the other way), as long as b's
+    let same = dot(f1.z, f2.z) > 0.0;
+    let lb = rb[1] - rb[0];
+    let s0 = ang(&f1, eval::curve(g, cb, if same { rb[0] } else { rb[1] }).p);
+    let s0 = ra[0] + eval::rem(s0 - ra[0], TAU);
+    let mut ts: Vec<f64> = Vec::new();
+    for k in [-1.0, 0.0, 1.0] {
+        let (lo, hi) = (max(ra[0], s0 + k * TAU), min(ra[1], s0 + lb + k * TAU));
+        if lo > hi + slack {
+            continue;
+        }
+        if hi - lo <= slack {
+            ts.push(0.5 * (lo + hi));
+        } else {
+            ts.push(lo);
+            ts.push(hi);
+        }
+    }
+    ts.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
+    ts.dedup_by(|x, y| abs(*x - *y) <= slack);
+    let mut out = Vec::new();
+    for ta in ts {
+        let ta = ta.clamp(ra[0], ra[1]);
+        let p = eval::curve(g, ca, ta).p;
+        let th = ang(&f2, p);
+        let tb = rb[0] + eval::rem(th - rb[0], TAU);
+        let tb = if tb > rb[1] { if tb - rb[1] < TAU - tb + rb[0] { rb[1] } else { rb[0] } } else { tb };
+        out.push((ta, tb, dist(p, eval::curve(g, cb, tb).p)));
+    }
+    let _ = a2;
+    out
 }
 
 pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) -> (V3, V3), rb: [f64; 2], tol: f64) -> Vec<(f64, f64, f64)> {

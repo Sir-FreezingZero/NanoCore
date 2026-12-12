@@ -1099,3 +1099,29 @@ Checked against closed forms and OCCT (tools/occt_sketch.py): squares, circles, 
 dumbbell split, open L, notched plate (both joins), ellipse, D-shape fillets; a sketch
 pocket gives OCCT's volume to every printed digit and the same 17/42/28 topology
 (B-rep views compared side by side: tools/compare_view.py, tools/brep_view_occt.py).
+
+## 2026-12-11: fillets and chamfers built in place (speed vs OCCT)
+
+Blends no longer go through a Boolean when the selection allows it (`blend::direct`):
+- `network`: lines between planes and arcs between a plane and a coaxial cylinder/cone,
+  meeting at corners of three faces (one blended edge into a normal end face; an
+  outside right-angle corner of two, with the ellipse mitre; three all-convex/all-concave,
+  with the ball patch or chamfer triangle), or going on tangentially (rounded pockets,
+  slots, rounded bosses). Coplanar end faces from fuses (L-brackets, ribs) are joined
+  through a concave fill. Collinear runs share one blend face. Each face is rebuilt from
+  its loops; room checks use exact distances between coplanar lines and arcs.
+- `isolated_rim`: closed rims between any two of plane, cylinder, cone and sphere.
+- Staged (mixed-convexity) selections try the direct path per stage.
+- Rolling ball: refinement reuses its stations; the global precise volume check is
+  replaced by a uv side test of the trimmed faces at each strip's middle.
+- pcurve sampling no longer unwraps a period against a pole sample (a sphere patch with
+  its pole at a corner: degenerate pole edge added).
+Results equal the Boolean construction's to 1e-9 in every battery and the fuzz sets.
+k1/k3/k4 now have one fewer face: a sphere corner patch is no longer split in two.
+f24_74 and f24_158 now succeed: OCCT agrees on one and cannot build the other.
+Warm blend step vs OCCT: of 96 parts, 77 are faster before the last changes (geometric
+mean 0.28). Still slower: oblique/slanted pocket and boss corners (k2..k13: concave
+mitres and end faces not normal to the edge), b13, w09, w14, e33 (mixed corners) and a
+few free-form tees (about 1.0 to 1.3x).
+Not kept: a pruned `Store::explore` miscounted shared entities in compounds.
+Diagnostics: feature "debug" builds export `nk_dbg` (decline reason codes, `err::LOC`).

@@ -126,6 +126,10 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
             let mut out: Vec<(f64, V2, V3)> = Vec::with_capacity(n + 1);
             let mut prev: Option<V2> = None;
             let mut prev_d = 0.0;
+            // a sample at a pole carries no parameter along the collapsed direction: the
+            // next one is not unwrapped against it there
+            let poles = matches!(g.surfs[s as usize], Surf::Sphere { .. } | Surf::Cone { .. } | Surf::Revolution { .. } | Surf::Nurbs(_));
+            let mut lost = [false; 2];
             for i in 0..=n {
                 let t = t0 + (t1 - t0) * i as f64 / n as f64;
                 let q = eval::curve(g, ed.c, t).p;
@@ -171,8 +175,23 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                 }
                 if let Some(pp) = prev {
                     for (k, x) in [&mut u, &mut v].into_iter().enumerate() {
-                        if per[k] > 0.0 {
+                        if per[k] > 0.0 && !lost[k] {
                             *x += per[k] * round((pp[k] - *x) / per[k]);
+                        }
+                    }
+                }
+                if poles {
+                    let e = eval::surf(g, s, u, v);
+                    lost = [len(e.su) < 1e-9 * (1.0 + len(e.p)), len(e.sv) < 1e-9 * (1.0 + len(e.p))];
+                    // (a pole sample with an earlier one keeps that one's parameter)
+                    if let Some(pp) = prev {
+                        if lost[0] {
+                            u = pp[0];
+                            lost[0] = false;
+                        }
+                        if lost[1] {
+                            v = pp[1];
+                            lost[1] = false;
                         }
                     }
                 }

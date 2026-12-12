@@ -452,6 +452,9 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
             return Err(unsup(vinfo[i].0, 23.0));
         }
         let mut m = 16usize;
+        // the last round's stations and midway sections: the next round's even and odd ones
+        let mut old: Vec<Section> = Vec::new();
+        let mut mids: Vec<Option<Section>> = Vec::new();
         loop {
             let mut t = Vec::with_capacity(m + 1);
             let mut secs: Vec<Section> = Vec::with_capacity(m + 1);
@@ -463,6 +466,12 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                 } else if k == m {
                     let last = secs[m - 1].x;
                     secs.push(Section { x: near(sb_.x, &sides, last), ..sb_ });
+                } else if !old.is_empty() && k % 2 == 0 {
+                    let prev = secs[k - 1].x;
+                    secs.push(Section { x: near(old[k / 2].x, &sides, prev), ..old[k / 2] });
+                } else if let Some(Some(mid)) = mids.get(k / 2).filter(|_| k % 2 == 1) {
+                    let prev = secs[k - 1].x;
+                    secs.push(Section { x: near(mid.x, &sides, prev), ..*mid });
                 } else {
                     let prev: Section = secs[k - 1];
                     let (e, te) = at(sk);
@@ -479,6 +488,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
             let sf = surface(&mut st.g, &tau, &secs)?;
             let mut err: f64 = 0.0;
             let mut ang: f64 = 0.0;
+            mids = Vec::with_capacity(m);
             for k in 0..m {
                 let sm_ = 0.5 * (t[k] + t[k + 1]);
                 // from between the neighbours (not from one of them: a pinch's nil section is
@@ -489,6 +499,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                     err = f64::INFINITY;
                     break;
                 };
+                mids.push(Some(sec));
                 let um = (k as f64 + 0.5) / m as f64;
                 for (kk, (vv, q)) in [(0.0, sec.q[0]), (1.0, sec.q[1])].into_iter().enumerate() {
                     let e = eval::surf(&st.g, sf, um, vv);
@@ -509,8 +520,21 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                 strips.push(Strip { t, secs });
                 break;
             }
+            if mids.len() != m {
+                mids.clear();
+            }
+            old = secs;
             m *= 2;
         }
+    }
+    // per strip, at its middle: the edge's and the contacts' (u, v) on both faces (for
+    // the check of the trimmed faces at the end)
+    let mut probes: Vec<([f64; 4], [f64; 4])> = Vec::new();
+    for strip in &strips {
+        let j = strip.t.len() / 2;
+        let (e, te) = at(strip.t[j]);
+        let ue = uv_on(st, e, te).ok_or(unsup(e.0, 13.0))?;
+        probes.push((ue, near(strip.secs[j].x, &sides, ue)));
     }
     // geometry and topology (all in the chain's direction)
     let mut va: Vec<S> = Vec::new();
@@ -664,10 +688,20 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     if !rep.ok() {
         return Err(rep.first.unwrap_or(unsup(so.0, 19.0)));
     }
-    // the volume moves the right way (a trimmed strip crossing other edges would not)
-    let (v0, v1) = (mass::props(st, solid)?.volume, mass::props(st, so)?.volume);
-    if (v1 - v0) * s > 0.0 {
-        return Err(unsup(so.0, 20.0));
+    // each face trimmed back keeps the far side of its contact curve, not the strip: in
+    // (u, v), at the middle of each strip, the point half way from the edge to the contact
+    // is out of it and the point a tenth of that past the contact is in (a strip trimmed
+    // to the wrong side would not; one crossing other edges fails the check above)
+    for k in 0..2 {
+        let loops = mass::uv_loops(st, newf[k], 4)?;
+        for &(ue, x) in &probes {
+            let (pe, pq) = ([ue[2 * k], ue[2 * k + 1]], [x[2 * k], x[2 * k + 1]]);
+            let half = [0.5 * (pe[0] + pq[0]), 0.5 * (pe[1] + pq[1])];
+            let past = [pq[0] + 0.1 * (pq[0] - pe[0]), pq[1] + 0.1 * (pq[1] - pe[1])];
+            if mass::winding_uv(&loops, half) != 0 || mass::winding_uv(&loops, past) == 0 {
+                return Err(unsup(so.0, 20.0));
+            }
+        }
     }
     Ok(so)
 }

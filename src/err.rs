@@ -64,8 +64,18 @@ impl Error {
 
 /// Short constructor: `fail(Code::X, entity, info)`.
 #[inline]
+#[cfg_attr(feature = "debug", track_caller)]
 pub fn fail<T>(code: Code, entity: u32, info: f64) -> Result<T, Error> {
+    #[cfg(feature = "debug")]
+    unsafe {
+        let l = core::panic::Location::caller();
+        LOC = (l.line(), l.file().len() as u32 * 1000 + l.file().as_bytes()[4] as u32);
+    }
     Err(Error { code, entity, info })
 }
+
+/// Where the last `fail` was called (diagnostics, feature "debug" only).
+#[cfg(feature = "debug")]
+pub static mut LOC: (u32, u32) = (0, 0);
 
 pub type R<T> = Result<T, Error>;

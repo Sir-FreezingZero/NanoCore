@@ -247,10 +247,57 @@ fn in_poly(fi: &FInfo, uv: V2) -> bool {
     n % 2 == 1
 }
 
+/// The first of `interior_uvs` (the deepest centre) alone, with the same scanlines,
+/// crossings and order. A centre's winding number comes from its scanline's crossings to
+/// its right (+1 for a segment going up, -1 down: `mass::winding_uv`'s rule), and an
+/// interval whose half width cannot beat the deepest centre so far is not measured (ties
+/// keep the earlier point, as the stable sort would).
+fn deepest_centre(fi: &FInfo, segdist: &dyn Fn(V2) -> f64) -> Option<(f64, V2)> {
+    let mut best: Option<(f64, V2)> = None;
+    let mut xs: Vec<(f64, i32)> = Vec::new();
+    for k in 1..16 {
+        let x = k as f64 * 0.618_033_988_749_894_8;
+        let frac = x - floor(x);
+        let v = fi.uvb[2] + (fi.uvb[3] - fi.uvb[2]) * frac;
+        xs.clear();
+        for l in &fi.loops {
+            for i in 0..l.len() {
+                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                if (a[1] <= v) != (b[1] <= v) {
+                    xs.push((a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), if a[1] <= v { 1 } else { -1 }));
+                }
+            }
+        }
+        xs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+        // winding of a point just left of crossing i: the directions from i on
+        let mut wind = alloc::vec![0i32; xs.len() + 1];
+        for i in (0..xs.len()).rev() {
+            wind[i] = wind[i + 1] + xs[i].1;
+        }
+        for i in 0..xs.len().saturating_sub(1) {
+            let (w0, w1) = (xs[i].0, xs[i + 1].0);
+            if 0.5 * (w1 - w0) <= best.map_or(-1.0, |b| b.0) {
+                continue;
+            }
+            if w1 - w0 <= 0.0 || wind[i + 1] == 0 {
+                continue;
+            }
+            let m = [0.5 * (w0 + w1), v];
+            let dm = segdist(m);
+            if best.map_or(true, |b| dm > b.0) {
+                best = Some((dm, m));
+            }
+        }
+    }
+    best
+}
+
 /// A point well inside the face: candidates at the middle of the inside intervals of
 /// several scanlines through its uv loops; the one farthest from the boundary wins.
 /// Interior points of a face (uv), deepest first: (distance to the boundary, uv).
-fn interior_uvs(fi: &FInfo) -> Vec<(f64, V2)> {
+/// With `off` false only the centres are listed (the first entry is the same either way):
+/// the off-centre points are wanted only when the first point lies on another boundary.
+fn interior_uvs(fi: &FInfo, off: bool) -> Vec<(f64, V2)> {
     let mut all: Vec<(f64, V2)> = Vec::new();
     let segdist = |p: V2| -> f64 {
         let mut d = INF;
@@ -265,6 +312,10 @@ fn interior_uvs(fi: &FInfo) -> Vec<(f64, V2)> {
         }
         sqrt(d)
     };
+    if !off {
+        return deepest_centre(fi, &segdist).into_iter().collect();
+    }
+    let best = -1.0;
     for k in 1..16 {
         // fractions spread over (0, 1) without hitting simple ratios
         let x = k as f64 * 0.618_033_988_749_894_8;
@@ -282,10 +333,14 @@ fn interior_uvs(fi: &FInfo) -> Vec<(f64, V2)> {
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
         for w in xs.windows(2) {
             let m = [0.5 * (w[0] + w[1]), v];
+            if !off && 0.5 * (w[1] - w[0]) <= best {
+                continue;
+            }
             if w[1] - w[0] <= 0.0 || !mass::inside_uv(&fi.loops, m) {
                 continue;
             }
-            all.push((segdist(m), m));
+            let dm = segdist(m);
+            all.push((dm, m));
             // off-centre points too (alternatives when the centre line is special)
             for f in [0.3, 0.7] {
                 let q = [w[0] + f * (w[1] - w[0]), v];
@@ -1631,6 +1686,8 @@ impl<'a> B<'a> {
                 if cs.is_empty() {
                     break;
                 }
+                // one way on: nothing to order
+                let nx = if cs.len() == 1 { cs[0] } else {
                 // the turn from the arrival to each departure, clockwise, ordered where the
                 // curves are told apart: they (and the arrival) are compared where they
                 // leave a disc around the node grown until every two exits are more than
@@ -1671,6 +1728,8 @@ impl<'a> B<'a> {
                     }
                 }
                 let Some((_, nx)) = best else { break };
+                nx
+                };
                 if nx == st {
                     ok = true;
                     break;
@@ -1797,26 +1856,116 @@ impl<'a> B<'a> {
             r.0 = r.0.min(i);
             r.1 = i + 1;
         }
-        for &(nf, fi) in &rf {
-            let info = finfo(self.st, nf, 0, self.tol)?;
-            let cands = interior_uvs(&info);
+        // each argument's box (its faces' padded boxes)
+        let mut abox: Vec<[f64; 6]> = alloc::vec![[INF, INF, INF, -INF, -INF, -INF]; nargs];
+        for fi in &self.faces {
+            let b = &mut abox[fi.owner as usize];
+            for k in 0..3 {
+                b[k] = min(b[k], fi.b3[k]);
+                b[k + 3] = max(b[k + 3], fi.b3[k + 3]);
+            }
+        }
+        // the classification's own reach (points within 10 tol of a boundary are on it)
+        let reach = 10.0 * self.tol;
+        // Faces meeting along an edge that touches no other argument (not a section,
+        // imprint or edge lying on another argument's surface) lie on the same side of
+        // every other argument: one classification serves each such region. (A face on
+        // another argument's surface has only touching edges: it stays alone.)
+        let mut touch: Vec<u32> = self.sections.iter().map(|x| self.pieces[x.0 as usize].e.idx()).collect();
+        for l in &self.inner {
+            touch.extend(l.iter().map(|&p| self.pieces[p as usize].e.idx()));
+        }
+        for &(slot, _) in &self.on {
+            touch.extend(self.epieces[slot as usize].iter().map(|x| self.pieces[x.0 as usize].e.idx()));
+        }
+        touch.sort_unstable();
+        touch.dedup();
+        let mut ef: Vec<(u32, usize)> = Vec::new();
+        for (i, &(nf, _)) in rf.iter().enumerate() {
+            for e in self.st.explore(nf, Kind::Edge) {
+                if touch.binary_search(&e.idx()).is_err() {
+                    ef.push((e.idx(), i));
+                }
+            }
+        }
+        ef.sort_unstable();
+        let mut region: Vec<usize> = (0..rf.len()).collect();
+        fn root(r: &mut [usize], mut i: usize) -> usize {
+            while r[i] != i {
+                r[i] = r[r[i]];
+                i = r[i];
+            }
+            i
+        }
+        for w in ef.windows(2) {
+            if w[0].0 == w[1].0 && self.faces[rf[w[0].1].1].owner == self.faces[rf[w[1].1].1].owner {
+                let (a, b) = (root(&mut region, w[0].1), root(&mut region, w[1].1));
+                if a != b {
+                    region[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        let mut done: Vec<Option<usize>> = alloc::vec![None; rf.len()];
+        for (ri, &(nf, fi)) in rf.iter().enumerate() {
+            let r = root(&mut region, ri);
+            if let Some(j) = done[r] {
+                let row = state[j].clone();
+                state.push(row);
+                continue;
+            }
+            done[r] = Some(ri);
+            // a face the operation left as it was has its information already
+            let fresh;
+            let info: &FInfo = if nf == self.faces[fi].f {
+                &self.faces[fi]
+            } else {
+                fresh = finfo(self.st, nf, 0, self.tol)?;
+                &fresh
+            };
+            // arguments whose box the face comes near: against the others it lies
+            // outside (wholly outside their box, farther than the classification's reach)
+            let own = self.faces[fi].owner as usize;
+            let near: Vec<usize> = (0..nargs).filter(|&k| k != own && rng[k].0 != usize::MAX && (0..3).all(|j| info.b3[j] <= abox[k][j + 3] + reach && abox[k][j] <= info.b3[j + 3] + reach)).collect();
+            if near.is_empty() {
+                state.push(alloc::vec![0u8; nargs]);
+                continue;
+            }
+            // an entry that decides the face is dropped under the operation's rule (as in
+            // `pick` below): the rest of its row cannot matter and is left unknown (4,
+            // which every rule reads as dropping). Split and general fuse keep both
+            // sides: their rows are worked out in full.
+            let drops = |k: usize, c: u8| -> bool {
+                match op {
+                    Op::Fuse => !(c == 0 || (c == 2 && k > own)),
+                    Op::Common => !(c == 1 || (c == 2 && k > own)),
+                    Op::Cut if own == 0 => c == 1 || c == 2,
+                    Op::Cut if k == 0 => c != 1,
+                    Op::Cut => !(c == 0 || (c == 2 && k > own)),
+                    _ => false,
+                }
+            };
+            // (the far arguments' entries are 0 already)
+            if (0..nargs).any(|k| k != own && !near.contains(&k) && drops(k, 0)) {
+                state.push(alloc::vec![0u8; nargs]);
+                continue;
+            }
+            let mut cands = interior_uvs(info, false);
+            let mut full = false;
             let uv = cands.first().ok_or(Error::new(Code::Topology, nf.0, 0.0))?.1;
             let e = eval::surf(&self.st.g, info.s, uv[0], uv[1]);
             let nn = scale(unit(eval::normal(&e), 1e-300).unwrap_or([0.0; 3]), if nf.rev() { -1.0 } else { 1.0 });
             let mut row = alloc::vec![0u8; nargs];
-            for k in 0..nargs {
-                if k == self.faces[fi].owner as usize {
-                    continue;
-                }
-                if rng[k].0 == usize::MAX {
-                    continue;
-                }
+            for (ki, &k) in near.iter().enumerate() {
                 let owned = &self.faces[rng[k].0..rng[k].1];
                 let (mut c, mut idx) = classify_in(self.st, owned, e.p, self.tol * 10.0);
                 // on the other argument's boundary: a face only touching it (along a line
                 // through the sample point) is told apart from a coincident one by other
                 // interior points, well away from the first
                 if c == 2 {
+                    if !full {
+                        cands = interior_uvs(info, true);
+                        full = true;
+                    }
                     let sep = 0.25 * cands[0].0;
                     let alt = cands.iter().filter(|x| x.0 < 0.0).take(6).chain(cands.iter().skip(1).filter(|x| x.0 > 0.0).take(2));
                     for &(_, w) in alt.filter(|x| d2(x.1, uv) > sep * sep && abs(x.0) > 0.05 * cands[0].0) {
@@ -1837,6 +1986,12 @@ impl<'a> B<'a> {
                 } else {
                     c
                 };
+                if drops(k, row[k]) {
+                    for &k2 in &near[ki + 1..] {
+                        row[k2] = 4;
+                    }
+                    break;
+                }
             }
             state.push(row);
         }

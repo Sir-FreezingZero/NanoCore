@@ -452,6 +452,32 @@ pub fn volume(st: &Store, root: S) -> R<f64> {
     Ok(props(st, root)?.volume)
 }
 
+/// Volume of `after` less that of `before`, two solids sharing most of their faces (an
+/// operation's input and result): the faces both use add the same to either volume (one
+/// origin for both), so only the faces of one and not the other are integrated. Exact as
+/// `props`, without the cancellation of two large volumes, at the cost of the change.
+pub fn volume_change(st: &Store, before: S, after: S) -> R<f64> {
+    volume_change_q(st, before, after, false)
+}
+
+/// As `volume_change`, with the coarse rule when `fast`.
+pub fn volume_change_q(st: &Store, before: S, after: S, fast: bool) -> R<f64> {
+    let (fb, fa) = (face_uses(st, before), face_uses(st, after));
+    let c0 = st.explore(before, Kind::Vertex).first().map(|v| st.v[v.i()].p).unwrap_or([0.0; 3]);
+    let (mut a, mut b): (Acc, Acc) = ([0.0; 14], [0.0; 14]);
+    for &f in &fa {
+        if !fb.contains(&f) {
+            face(st, f, c0, &mut a, fast)?;
+        }
+    }
+    for &f in &fb {
+        if !fa.contains(&f) {
+            face(st, f, c0, &mut b, fast)?;
+        }
+    }
+    Ok(a[1] - b[1])
+}
+
 /// Coarse signed volume, for deciding a closed shell's orientation.
 pub fn volume_sign(st: &Store, root: S) -> R<f64> {
     let c0 = st.explore(root, Kind::Vertex).first().map(|v| st.v[v.i()].p).unwrap_or([0.0; 3]);
