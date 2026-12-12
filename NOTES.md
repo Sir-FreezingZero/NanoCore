@@ -1177,3 +1177,23 @@ Diagnostics: feature "debug" builds export `nk_dbg` (decline reason codes, `err:
   through it; every call site uses it. Package 891,479 -> 847,274 bytes; all tests,
   batteries and the fuzz regression identical; timings unchanged.
 - Rule for new code: no slice::sort*; use math::sort_by or math::sort_u64.
+
+### 2026-12-12: smaller pcurves, pole limits (STEP size)
+- `pcurve::compute` interpolates quintic (error falls with the sixth power of the
+  spacing) and first tries a quarter as many samples as the 3D B-spline has spans; if that
+  misses the tolerance it goes to one sample a span and doubles from there, as before.
+- Pole samples: a point within the edge tolerance of a surface's collapsed point (not only
+  exactly on it) is at the pole, and its parameter along the collapsed direction is the
+  limit along the curve, extrapolated (quadratic) from the neighbours on one side. The
+  copy of the neighbour's value it replaced was off by a spacing's turn, an O(h) error
+  that only very dense sampling hid: sewing a filleted cube's 26 nudged faces now gives
+  volume within 1.1e-8 (was 1.8e-6) in one round.
+- Tried and dropped: stopping refinement when the error stops halving. Curves passing
+  near a pole converge slowly at first (f5_2, f23_101 stopped with errors of 0.02), and
+  B-spline images below one sample a span can even get worse before settling (f11_46);
+  no rate test separated those from a genuine floor (w10 edge on a NURBS boundary at
+  2.6e-7) without guessing.
+- 118 parts: STEP 8.98 -> 7.96 MB (OCCT 7.90; Nano smaller on 95, 74% at the median);
+  native files 3.12 -> 2.73 MB; STEP write total 111 -> 80 ms, read 1169 -> 1016 ms,
+  check 214 -> 172 ms. Fuzz regression: f4_127, f4_197, f23_101 move by about 1e-9 (each
+  closer to OCCT); everything else and all batteries identical.

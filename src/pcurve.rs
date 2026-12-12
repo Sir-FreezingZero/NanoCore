@@ -121,6 +121,10 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
         let g = &st.g;
         let per = eval::periods(g, s);
         let [t0, t1] = ed.t;
+        // a point within the edge's tolerance of a pole is at the pole: its parameter
+        // along the collapsed direction says nothing
+        let ptol = st.tol.eff(ed.tol);
+        let at_pole = move |d: V3, p: V3| len(d) < max(1e-9 * (1.0 + len(p)), ptol);
         // samples with continuous (unwrapped) parameters
         let sample = |g: &crate::geom::Geo, n: usize, seed: Option<V2>| -> Vec<(f64, V2, V3)> {
             let mut out: Vec<(f64, V2, V3)> = Vec::with_capacity(n + 1);
@@ -182,7 +186,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                 }
                 if poles {
                     let e = eval::surf(g, s, u, v);
-                    lost = [len(e.su) < 1e-9 * (1.0 + len(e.p)), len(e.sv) < 1e-9 * (1.0 + len(e.p))];
+                    lost = [at_pole(e.su, e.p), at_pole(e.sv, e.p)];
                     // (a pole sample with an earlier one keeps that one's parameter)
                     if let Some(pp) = prev {
                         if lost[0] {
@@ -199,14 +203,21 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                 out.push((t, [u, v], q));
             }
             // singular points (poles): the parameter along the collapsed direction is
-            // undefined; take it from the neighbours
-            for i in 0..out.len() {
+            // undefined; its limit along the curve comes from the neighbours on one side
+            // (quadratic extrapolation; a plain copy would be off by a spacing's turn)
+            let m = out.len();
+            for i in 0..m {
                 let e = eval::surf(g, s, out[i].1[0], out[i].1[1]);
                 for k in 0..2 {
-                    let d = if k == 0 { e.su } else { e.sv };
-                    if len(d) < 1e-9 * (1.0 + len(e.p)) {
-                        let nb = if i + 1 < out.len() { out[i + 1].1[k] } else if i > 0 { out[i - 1].1[k] } else { out[i].1[k] };
-                        out[i].1[k] = nb;
+                    if at_pole(if k == 0 { e.su } else { e.sv }, e.p) && m > 1 {
+                        let x = |j: usize| out[j].1[k];
+                        out[i].1[k] = if i + 3 < m {
+                            3.0 * (x(i + 1) - x(i + 2)) + x(i + 3)
+                        } else if i >= 3 {
+                            3.0 * (x(i - 1) - x(i - 2)) + x(i - 3)
+                        } else {
+                            x(if i + 1 < m { i + 1 } else { i - 1 })
+                        };
                     }
                 }
             }
@@ -242,8 +253,16 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
         }
         // interpolation, refined until the midpoints are within tolerance
         let etol = st.tol.eff(ed.tol).max(1e-7);
+        // (quintic: the error falls with the sixth power of the spacing, so a few points a
+        // span of the 3D curve do)
+        // the image of a B-spline is smooth only span by span: a few samples a span
+        // do only where the curve is smoother than its knots
+        let spans = match &g.curves[ed.c as usize] {
+            Curve::Nurbs(h) => h.n[0] as usize,
+            _ => 0,
+        };
         let mut n = match &g.curves[ed.c as usize] {
-            Curve::Nurbs(h) => (h.n[0] as usize + 8).max(16),
+            Curve::Nurbs(h) => (h.n[0] as usize / 4).max(16),
             Curve::Conic { .. } => 16 + (ceil((t1 - t0) / (PI / 8.0)) as usize) * 2,
             Curve::Line { .. } => 16,
         };
@@ -254,9 +273,9 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
             let sgap = smp.iter().map(|x| dist(eval::surf(&st.g, s, x.1[0], x.1[1]).p, x.2)).fold(0.0, max);
             let ts: Vec<f64> = smp.iter().map(|x| x.0).collect();
             let uv: Vec<f64> = smp.iter().flat_map(|x| x.1).collect();
-            let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 3)?;
+            let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 5)?;
             let cps: Vec<V2> = cp.chunks(2).map(|q| [q[0], q[1]]).collect();
-            let c2 = st.g.nurbs_curve2(3.min(cps.len() as u32 - 1), &cps, None, &kn)?;
+            let c2 = st.g.nurbs_curve2(5.min(cps.len() as u32 - 1), &cps, None, &kn)?;
             // error at midpoints
             let g = &st.g;
             let mut err: f64 = 0.0;
@@ -272,7 +291,8 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
             if err <= etol.max(1.5 * sgap) || n > 2048 {
                 break;
             }
-            n *= 2;
+            // past a quick try, at least one sample a span
+            n = (2 * n).max(spans + 8);
         }
         let (c2, err) = best.unwrap();
         if err > st.tol.eff(st.e[e.i()].tol) {

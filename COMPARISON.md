@@ -23,7 +23,7 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   part that OCCT built.
 - **Speed:** faster than native OCCT at the median on Booleans (2.4×), fillets (8.5×),
   chamfers (8×), shells (13×), offsets (4×), meshing (4×), validity checks (2.4×), mass
-  properties (8×), STEP write (10×), STEP read (8.5×) and native saves (17×). Building
+  properties (8×), STEP write (15×), STEP read (13×) and native saves (17×). Building
   all the parts both kernels built takes 0.98 s against 2.18 s. That is with Nano running
   as WebAssembly and OCCT as native machine code.
 - **Exact mass properties:** Nano's volumes are accurate to about 1e-9. OCCT's default
@@ -49,9 +49,6 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   ShapeFix set.
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
   WebAssembly build uses one.
-- **STEP files can be larger:** 9.06 MB against 7.90 MB for the same 118 parts (Nano is
-  smaller on most parts, 75% at the median). The difference comes from parts with many
-  curved intersections, which Nano writes fitted to 1e-9.
 - **Large messy STEP imports differ:** on a 4,121-face robot arm and a 10,504-face
   suspension, Nano's volume differs from OCCT's import by 1.9% and 0.9%.
 - **Maturity:** OCCT has decades of use in production. Nano's testing is broad, with 127
@@ -68,8 +65,8 @@ Xeon cores at 2.1 GHz.
 | Operation | Parts | Nano (ms) | OCCT (ms) | Nano is |
 |---|---|---|---|---|
 | Native save | 118 | 0.12 | 1.98 | 17× faster |
-| STEP write | 118 | 0.51 | 5.07 | 9.9× faster |
-| STEP read | 118 | 1.59 | 13.57 | 8.5× faster |
+| STEP write | 118 | 0.34 | 5.07 | 15× faster |
+| STEP read | 118 | 1.03 | 13.57 | 13× faster |
 | Mass properties (exact) | 118 | 0.85 | 7.15 | 8.4× faster |
 | Mesh (0.1 mm, 0.5 rad) | 118 | 1.24 | 4.94 | 4.0× faster, with 1.9× more triangles |
 | Fuse | 48 | 1.32 | 3.35 | 2.5× faster |
@@ -114,8 +111,8 @@ memory grows but never shrinks; the most Nano reserved during the run was 30 MB.
 |---|---|---|
 | Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 772 KB |
 | Same, gzipped | 17.9 MB | 332 KB |
-| STEP files, 118 parts | 7.90 MB | 9.06 MB (75% of OCCT's at the median) |
-| Native files, 118 parts | 9.88 MB text, 7.37 MB binary | 2.80 MB (27% of OCCT's binary at the median) |
+| STEP files, 118 parts | 7.90 MB | 7.96 MB (74% of OCCT's at the median, smaller on 95) |
+| Native files, 118 parts | 9.88 MB text, 7.37 MB binary | 2.73 MB (27% of OCCT's binary at the median) |
 
 ## Capabilities
 

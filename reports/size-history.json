@@ -572,29 +572,29 @@
  {
   "label": "latest",
   "files": {
-   "dist/nano.wasm": 833538,
+   "dist/nano.wasm": 833878,
    "dist/nano.js": 13736
   },
-  "total": 847274,
-  "gzip": 366791,
+  "total": 847614,
+  "gzip": 366976,
   "modules": {
    "js_glue": 13736,
-   "runtime": 62796,
+   "runtime": 62798,
    "math": 7187,
    "core_types": 511,
    "topo": 33470,
    "lineage": 6273,
    "api": 15810,
-   "geom": 57564,
+   "geom": 57896,
    "build": 42480,
-   "isect": 53841,
+   "isect": 53844,
    "bool": 73831,
-   "blend": 162329,
+   "blend": 162330,
    "offset": 79424,
    "heal": 31489,
    "mesh": 33514,
    "query": 28471,
-   "step": 113782,
+   "step": 113783,
    "io": 30766,
    "reserve": 0
   }

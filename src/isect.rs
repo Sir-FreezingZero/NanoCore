@@ -1706,9 +1706,10 @@ fn fit_refined(g: &mut Geo, s1: u32, s2: u32, pts: Vec<V3>, tol: f64) -> R<(u32,
             ts.push(ts[k - 1] + dist(pts[k], pts[k - 1]).max(1e-12));
         }
         let flat: Vec<f64> = pts.iter().flat_map(|x| *x).collect();
-        let (kn, cp) = crate::fit::interpolate(&ts, &flat, 3, 3)?;
+        let deg = 3.min(pts.len() - 1);
+        let (kn, cp) = crate::fit::interpolate(&ts, &flat, 3, deg)?;
         let cps: Vec<V3> = cp.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-        let c = g.nurbs_curve(3.min(cps.len() as u32 - 1), &cps, None, &kn)?;
+        let c = g.nurbs_curve(deg as u32, &cps, None, &kn)?;
         last = Some((c, [ts[0], ts[ts.len() - 1]]));
         if round == 4 || pts.len() > 8192 {
             break;
