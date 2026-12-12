@@ -1038,6 +1038,11 @@ pub extern "C" fn nk_io(kind: u32, root: u32, a: f64, b: f64) -> u32 {
         let data = unsafe { core::mem::take(&mut BLOB) };
         return ret(guard().and_then(|_| crate::serial::read(st, &data)));
     }
+    if kind == 7 {
+        // STL import from the blob; a: merge tolerance (0: a face per triangle)
+        let data = unsafe { core::mem::take(&mut BLOB) };
+        return ret(guard().and_then(|_| crate::io::stl_read(st, &data, a)));
+    }
     let r = guard().and_then(|_| match kind {
         0 => crate::serial::write(st, S(root)),
         4 => crate::io::glb(st, S(root), a, b),

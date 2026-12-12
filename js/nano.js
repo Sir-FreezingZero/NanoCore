@@ -335,6 +335,14 @@ export class Kernel {
   /** Read a native file; returns the root shape. */
   _in(b) { const p = this.x.nk_blob(b.length); if (!p && b.length) throw this._err(); new Uint8Array(this.x.memory.buffer, p, b.length).set(b); }
   load(data) { this._in(new Uint8Array(data)); return this._h(this.x.nk_io(1, 0, 0, 0)); }
+  /** Shape from an STL file (binary or ASCII): a solid when the mesh is closed, else a
+   *  shell. merge (default true) joins neighbouring triangles lying in one plane (within
+   *  tolerance; by default 1e-6 of the model's size) into one face; false keeps a face per
+   *  triangle. */
+  importStl(data, { merge = true, tolerance } = {}) {
+    this._in(typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data));
+    return this._h(this.x.nk_io(7, 0, merge ? (tolerance ?? -1) : 0, 0));
+  }
   /** STL of a shape: binary (Uint8Array) or ASCII (string). */
   exportStl(s, { deflection = 0.01, angle = 0.3, ascii = false } = {}) {
     const b = this._blob(this.x.nk_io(ascii ? 3 : 2, s, deflection, angle));

@@ -73,6 +73,8 @@ Limits: a face narrower than the offset vanishes (its neighbours meet); `hollow`
 `rollback(mark)` undoes; `redo()` puts back what the latest rollback removed, while nothing else has changed (a new operation clears the redo list).
 `exportStl(shape, {deflection = 0.01, angle = 0.3, ascii = false})` → binary `Uint8Array` or ASCII string.
 
+`importStl(data, {merge = true, tolerance})` → a solid when the mesh is closed, else a shell. `data` is binary or ASCII STL (`Uint8Array`, `ArrayBuffer` or string). Identical vertices are welded and degenerate triangles dropped. With `merge`, neighbouring triangles within `tolerance` (default 1e-6 of the model's size) of one plane become one planar face; `merge: false` keeps a face per triangle. Throws `Parse` for a file that is not STL.
+
 ## Names, colours, assemblies, glTF / OBJ, variable fillets (milestone 8)
 `setName(s, name)`, `name(s)` → string or `null`; `setColor(s, [r, g, b, a = 1])` (components in 0..1, else `InvalidArg`), `color(s)` → `[r, g, b, a]` or `null`. Attributes belong to a shape (any kind; a face's own colour overrides its solid's), are undone/redone with the kernel state, kept by transforms, native files and STEP.
 STEP import names every assembly node and part after its PRODUCT (an assembly is a nested compound placed as in the file) and reads surface colours of solids and faces (STYLED_ITEM, OVER_RIDING_STYLED_ITEM; RGB and pre-defined colours). `exportStep` writes a compound that has a name, or named / compound children, as an assembly (one product per node, NEXT_ASSEMBLY_USAGE_OCCURRENCE with placements); a single shape is one product named after it. AP214 also writes colours (presentation styles); AP203 has no colours.

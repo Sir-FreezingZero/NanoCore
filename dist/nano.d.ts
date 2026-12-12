@@ -319,6 +319,8 @@ export class Kernel {
   load(data: BufferSource): Shape;
   importStep(data: string | ArrayBuffer | Uint8Array): Shape;
   exportStep(s: Shape, options?: { schema?: 'AP214' | 'AP203' }): string;
+  /** STL file (binary or ASCII) to a solid (closed mesh) or shell; coplanar triangles merged into faces unless merge is false. */
+  importStl(data: string | ArrayBuffer | Uint8Array, options?: { merge?: boolean; tolerance?: number }): Shape;
   exportStl(s: Shape, options?: { deflection?: number; angle?: number; ascii?: false }): Uint8Array;
   exportStl(s: Shape, options: { deflection?: number; angle?: number; ascii: true }): string;
   exportGltf(s: Shape, options?: { deflection?: number; angle?: number }): Uint8Array;

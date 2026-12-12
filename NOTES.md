@@ -1155,3 +1155,17 @@ Diagnostics: feature "debug" builds export `nk_dbg` (decline reason codes, `err:
   inner body's full check, the rolling-ball join), w02 (opening tangent to the rounds:
   slab fallback, 86 ms vs 11), w10 (1.4x).
 - Full fuzz regression and all batteries identical.
+
+### 2026-12-12: STL import
+- `io::stl_read` (JS `importStl`, nk_io 7): binary or ASCII (binary when the size fits
+  84 + 50n); vertices welded on identical coordinates; degenerate triangles dropped;
+  neighbours across edges with exactly two triangles; a solid when every edge has two
+  (flipped if the volume is negative), else a shell.
+- Merging (default; tolerance 1e-6 of the largest coordinate): regions grown from a seed
+  triangle while every vertex stays within tolerance of the seed's plane; one planar face
+  per region, edges only between regions. Tolerances: face = 2 x region flatness,
+  vertex = largest of its regions', edge = the smaller of its two vertices' (OCCT's
+  vertex >= edge >= face). Pcurves on tolerant faces are the edges projected into the
+  plane (pcurve_plane only takes edges exactly in it).
+- Nano's own exported mesh of w10 (shelled tee) is not watertight (cracks between faces),
+  so it reads back as a shell: an export question, not the reader's.

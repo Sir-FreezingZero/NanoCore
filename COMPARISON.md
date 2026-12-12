@@ -3,8 +3,8 @@
 Nano Kernel is about 1/75 the size of Open CASCADE (OCCT) and uses a small fraction of its
 memory. It builds more of the test parts and is faster on Booleans, fillets, chamfers, shells,
 offsets, meshing, mass properties and files, and builds the whole test set in less than
-half OCCT's time. It lacks a few less-used OCCT features: hidden-line drawings, IGES, STL
-import and others.
+half OCCT's time. It lacks a few less-used OCCT features: hidden-line drawings, IGES and
+others.
 
 Measured on 11 December 2026; operation timings and total build time again on 12 December. The scripts are in `tools/bench/`, `tools/occt_*.py` and
 `tools/compare_view.py`, so every number here can be measured again.
@@ -44,7 +44,7 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   Shelling an equal-diameter pipe cross, which both kernels fail, takes 4.8 s before Nano
   reports the failure.
 - **Fewer features in regular and occasional use:** no hidden-line views for 2D
-  drawings, no IGES, no STL import, no text, no projecting wires onto shapes, no n-sided
+  drawings, no IGES, no text, no projecting wires onto shapes, no n-sided
   filling surfaces, no defeaturing. Repair of messy imports is narrower than OCCT's full
   ShapeFix set.
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
@@ -125,11 +125,15 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 | Use | Nano has | Missing |
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
-| Regular (14) | 10, plus one in part: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, native files; repair (partial) | hidden-line views, IGES, STL import |
+| Regular (14) | 11, plus one in part: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files; repair (partial) | hidden-line views, IGES |
 | Occasional (4) | none | text, projecting wires, filling surfaces, defeaturing |
 
-Counting everyday and regular use (35 features), Nano covers 31.5, or 90%. Adding
-hidden-line views and IGES would make 33.5 (96%).
+Counting everyday and regular use (35 features), Nano covers 32.5, or 93%. Adding
+hidden-line views and IGES would make 34.5 (99%).
+
+STL import reads a 13,692-triangle file into a valid solid in 85 ms (42 ms with coplanar
+triangles merged into 4,470 faces) where OCCT's reader takes 292 ms and returns loose
+triangles; a plain box comes back as its 6 faces.
 
 ## Agreement where both succeed
 
@@ -167,8 +171,7 @@ cases.
 4. IGES read and write.
 5. STEP curves written to the model's tolerance, for smaller files.
 6. Broader repair of messy imported files.
-7. Occasional features as needed: STL import, text, wire projection, filling surfaces,
-   defeaturing.
+7. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.
 
 Items 3 and 4 take everyday and regular coverage past 95%.
 

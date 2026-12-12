@@ -73,7 +73,7 @@ Walk-through: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Every call:
 | Healing | sewing faces into shells and solids; fixing wires (reordering, closing gaps); tolerance repair on import |
 | Queries | mass properties, bounding box, distance between shapes, closest point, ray hits (for picking), validity check, topology exploration, ancestors |
 | History | every vertex, edge and face carries a permanent tag; each operation records what was modified, generated or deleted |
-| Files | STEP AP214/AP203 import and export (with names, colours and assemblies); STL, glTF and OBJ export; native save/load (exact and byte-for-byte repeatable) |
+| Files | STEP AP214/AP203 import and export (with names, colours and assemblies); STL import (a solid, coplanar triangles merged into faces); STL, glTF and OBJ export; native save/load (exact and byte-for-byte repeatable) |
 | Display | tessellation with per-face triangle ranges, normals and edge polylines |
 
 ## 3. How it works
@@ -246,7 +246,7 @@ Requirements:
 
 - **Speed of blends:** fillets and chamfers are 5 to 8 times slower than OCCT at the
   median, and a few complex shells and offsets take 0.2 to 1.4 s (see COMPARISON.md).
-- **Missing features:** hidden-line views for 2D drawings, IGES files, STL import, text,
+- **Missing features:** hidden-line views for 2D drawings, IGES files, text,
   projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
   imported files is narrower than OCCT's full ShapeFix set.
 - **Failures shared with OCCT:** two box–cylinder union fillets and an equal-diameter
