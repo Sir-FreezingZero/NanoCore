@@ -118,10 +118,13 @@ The blend surface for each edge chain is built first. A fillet between planes an
 surfaces is exact: a cylinder, cone, torus or sphere. Between free-form surfaces it is a
 rolling-ball surface: a ball of the given radius is rolled along the edge, its contact
 points are solved to an angle tolerance of 1e-6, and the surface is a quintic fit through
-the traced cross-sections. The blend is then joined to the part by building a tool solid
-over the edge and combining the two with the Boolean engine. This is general (it handles
-corners where several blends meet, chains that end at pinch points, and mixed fillet and
-chamfer corners), but it is the main reason blends are slower than in OCCT.
+the traced cross-sections. Most blends are then joined to the part in place: each face
+next to a blend gets its loops again, with the blended edge replaced by the blend's
+contact curve and the edges at changed corners cut back; the corners are built directly
+(the end on a face, a mitre where two blends meet, a ball or triangle where three do).
+Selections this does not cover (blends crossing other edges, some mixed corners) fall
+back to a tool solid over each edge combined with the part by the Boolean engine; both
+ways give the same result.
 
 ### Shells and offsets (`src/offset.rs`)
 

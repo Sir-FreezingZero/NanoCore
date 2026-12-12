@@ -1,11 +1,11 @@
 # Nano Kernel vs Open CASCADE
 
 Nano Kernel is about 1/85 the size of Open CASCADE (OCCT) and uses a small fraction of its
-memory. It builds more of the test parts and is faster on Booleans, meshing, mass
-properties and files. It is slower on fillets, chamfers and some shells and offsets, and
-it lacks a few less-used OCCT features: hidden-line drawings, IGES, STL import and others.
+memory. It builds more of the test parts and is faster on Booleans, fillets, chamfers, meshing,
+mass properties and files. It is slower on some shells and offsets, and it lacks a few
+less-used OCCT features: hidden-line drawings, IGES, STL import and others.
 
-Measured on 11 December 2026. The scripts are in `tools/bench/`, `tools/occt_*.py` and
+Measured on 11 December 2026; fillets, chamfers and total build time again on 12 December. The scripts are in `tools/bench/`, `tools/occt_*.py` and
 `tools/compare_view.py`, so every number here can be measured again.
 
 ---
@@ -37,15 +37,11 @@ Measured on 11 December 2026. The scripts are in `tools/bench/`, `tools/occt_*.p
 
 ## Where Nano is worse
 
-- **Fillets and chamfers are slower:** 5× (fillets) and 8× (chamfers) at the median.
-  Nano builds each blend as a tool solid and merges it with a Boolean, which is general
-  but costly; OCCT blends locally. A box with all 12 edges chamfered takes about 0.1 s.
 - **Some shells and offsets are slow:** the 3 offset parts take about 200 ms against
   4 ms in OCCT. The rounded pipe tee shell takes 1.4 s. Shelling an equal-diameter pipe
   cross, which both kernels fail, takes 4.8 s before Nano reports the failure.
-- **Total time is higher:** building all 118 parts both kernels built took 10.5–11.3 s
-  in Nano against 2.1–2.2 s in OCCT, because a few slow blends and shells dominate. CPU
-  time for the whole run was 21.9 s against 9.8 s.
+- **Total time is a little higher:** building all the parts both kernels built took
+  2.7 s in Nano against 2.2 s in OCCT, because a few slow shells and offsets dominate.
 - **Fewer features in regular and occasional use:** no hidden-line views for 2D
   drawings, no IGES, no STL import, no text, no projecting wires onto shapes, no n-sided
   filling surfaces, no defeaturing. Repair of messy imports is narrower than OCCT's full
@@ -79,8 +75,8 @@ Xeon cores at 2.1 GHz.
 | Cut | 91 | 1.75 | 4.15 | 2.4× faster |
 | Validity check | 118 | 0.80 | 1.95 | 2.4× faster |
 | Shell | 16 | 4.63 | 11.01 | 2.4× faster at the median; 12× slower in total |
-| Fillet | 88 | 22.6 | 4.57 | 4.9× slower |
-| Chamfer | 20 | 19.2 | 2.33 | 8.2× slower |
+| Fillet | 88 | 0.53 | 4.57 | 8.5× faster |
+| Chamfer | 20 | 0.28 | 2.33 | 8.2× faster |
 | Offset | 3 | 202 | 4.2 | 48× slower |
 
 Single-part timings (a knob, best of 5) show OCCT's native speed on simple operations:
@@ -164,9 +160,8 @@ cases.
 
 ## What would close the gaps
 
-1. Faster fillets and chamfers: a local blend path for simple edges instead of a Boolean
-   per blend.
-2. Faster complex shells and offsets.
+1. Faster complex shells and offsets.
+2. The blends still built by a Boolean (see "Fillets and chamfers" below).
 3. Hidden-line views for drawings (OCCT's HLRBRep).
 4. IGES read and write.
 5. STEP curves written to the model's tolerance, for smaller files.
@@ -175,3 +170,23 @@ cases.
    defeaturing.
 
 Items 3 and 4 take everyday and regular coverage past 95%.
+
+## Fillets and chamfers
+
+Most blends are built in place: the blend faces are made directly and the faces next to
+them trimmed, with no Boolean. This covers straight edges and arcs, chains that go on
+tangentially (rounded pockets, slots, rounded bosses), corners where one, two or three
+blended edges meet (box, pocket and boss corners, square or oblique), blends ending on a
+slanting face, the split faces a fuse leaves, and round edges between planes, cylinders,
+cones and spheres. The results equal the Boolean construction's to 1e-9 in every test.
+
+Warm timings of the blend step alone (best of 7, 96 parts): Nano is faster on 86, and
+takes 0.21 of OCCT's time at the geometric mean. Examples: fillet every box edge 0.8 ms
+(OCCT 5.9 ms); chamfer every box edge 0.3 ms (5.6 ms); pocket with every edge filleted
+1.0 ms (6.5 ms); oblique pocket corners 0.4–0.9 ms (4.3–8.6 ms).
+
+Still slower, still built by a Boolean or by the rolling ball: corners where blends on
+slanted walls meet (11× and 3.8×), an L-bracket filleted all round and a slotted lever,
+where a blend would cross the seams a fuse left (5.9× and 3.9×), and fillets where two
+curved surfaces meet at angles (1.1–1.6×).
+

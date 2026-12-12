@@ -1125,3 +1125,19 @@ mitres and end faces not normal to the edge), b13, w09, w14, e33 (mixed corners)
 few free-form tees (about 1.0 to 1.3x).
 Not kept: a pruned `Store::explore` miscounted shared entities in compounds.
 Diagnostics: feature "debug" builds export `nk_dbg` (decline reason codes, `err::LOC`).
+
+### 2026-12-12: more of the blends in place
+- Two blended edges at a corner: any corner where the two cylinders' axes meet (pocket
+  rims, boss bases, oblique corners), the mitre being the ellipse through both corner
+  points; blends ending on a slanting face end on its plane (an ellipse or a line).
+- Two blended edges going on tangentially: each side's contact shared, the edge between
+  a side's two faces (tangent, or a fuse's coplanar pieces) cut back; seams split a
+  straight edge in several (collinear runs share one face).
+- Room checks: a line's strip (to where its contact line runs) instead of its distance;
+  a line tangent to an arc's circle away from the arc no longer counts as touching.
+- Reference values updated: s24 (f24_74, f24_158 now built), bat_corners (k1..k5, k9:
+  one face fewer, the ball patch whole).
+- Cold benchmark: fillet median 0.53 ms (OCCT 4.57), chamfer 0.28 ms (2.33); all parts
+  2.71 s (was 11.26 s; OCCT 2.18 s). Warm blend steps: 86 of 96 parts faster, geomean
+  0.21. Still slower: k7, k13 (blends on slanted walls meeting), b13, e33, w14 (blend
+  strips crossing fuse seams), free-form tees and crossed holes (1.1-1.6x).
