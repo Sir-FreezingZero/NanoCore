@@ -131,10 +131,12 @@ ways give the same result.
 Every face is moved along its normal by the thickness: analytic surfaces exactly (a cylinder
 of radius r becomes one of radius r ± d), free-form ones as offset surfaces. New edges are
 the intersections of neighbouring offset faces, and vertices are solved where three faces
-meet. Where faces separate, arc joins add a rolling-ball surface of radius |d|. If the
-direct method fails on a complex part, a fallback builds the cavity from slabs over every
-wall face, tubes along concave edges and balls at their corners, and cuts it out with
-Booleans.
+meet. Where faces separate, arc joins add a rolling-ball surface of radius |d|. A shell is
+then put together directly: the solid's faces, the moved faces turned inside out, and a
+rim face at each opening (the opening less its moved image). Where that does not apply
+(an opening meeting its neighbours at concave or tangent edges) the inner body is cut out
+with a Boolean; if the direct method fails on a complex part, a fallback builds the cavity
+from slabs over every wall face, tubes along concave edges and balls at their corners.
 
 ### Sketch tools (`src/sketch.rs`)
 

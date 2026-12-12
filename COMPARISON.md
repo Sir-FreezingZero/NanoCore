@@ -1,29 +1,31 @@
 # Nano Kernel vs Open CASCADE
 
-Nano Kernel is about 1/85 the size of Open CASCADE (OCCT) and uses a small fraction of its
-memory. It builds more of the test parts and is faster on Booleans, fillets, chamfers, meshing,
-mass properties and files. It is slower on some shells and offsets, and it lacks a few
-less-used OCCT features: hidden-line drawings, IGES, STL import and others.
+Nano Kernel is about 1/75 the size of Open CASCADE (OCCT) and uses a small fraction of its
+memory. It builds more of the test parts and is faster on Booleans, fillets, chamfers, shells,
+offsets, meshing, mass properties and files, and builds the whole test set in less than
+half OCCT's time. It lacks a few less-used OCCT features: hidden-line drawings, IGES, STL
+import and others.
 
-Measured on 11 December 2026; fillets, chamfers and total build time again on 12 December. The scripts are in `tools/bench/`, `tools/occt_*.py` and
+Measured on 11 December 2026; operation timings and total build time again on 12 December. The scripts are in `tools/bench/`, `tools/occt_*.py` and
 `tools/compare_view.py`, so every number here can be measured again.
 
 ---
 
 ## Where Nano is better
 
-- **Size: 772 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 870 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 332 KB against 17.9 MB.
+  downloads it: 371 KB against 17.9 MB.
 - **Memory:** Nano's own working memory peaked at 5.9 MB on the heaviest test part (0.5 MB
   on a typical one). OCCT's process used 269 MB just to load, before modelling anything.
 - **More parts built:** of 126 test parts, Nano built 123 valid solids and OCCT 118. OCCT
   failed on 5 parts that Nano built, and crashed outright on 2 of them. Nano built every
   part that OCCT built.
-- **Speed on most operations:** faster than native OCCT at the median on Booleans (2.4×),
-  meshing (4×), validity checks (2.4×), mass properties (8×), STEP write (10×), STEP read
-  (8.5×) and native saves (17×). That is with Nano running as WebAssembly and OCCT as
-  native machine code.
+- **Speed:** faster than native OCCT at the median on Booleans (2.4×), fillets (8.5×),
+  chamfers (8×), shells (13×), offsets (4×), meshing (4×), validity checks (2.4×), mass
+  properties (8×), STEP write (10×), STEP read (8.5×) and native saves (17×). Building
+  all the parts both kernels built takes 0.98 s against 2.18 s. That is with Nano running
+  as WebAssembly and OCCT as native machine code.
 - **Exact mass properties:** Nano's volumes are accurate to about 1e-9. OCCT's default
   integration, the one most apps call, was off by up to 1e-6 on these parts; its exact
   mode is 8× slower than Nano.
@@ -37,11 +39,10 @@ Measured on 11 December 2026; fillets, chamfers and total build time again on 12
 
 ## Where Nano is worse
 
-- **Some shells and offsets are slow:** the 3 offset parts take about 200 ms against
-  4 ms in OCCT. The rounded pipe tee shell takes 1.4 s. Shelling an equal-diameter pipe
-  cross, which both kernels fail, takes 4.8 s before Nano reports the failure.
-- **Total time is a little higher:** building all the parts both kernels built took
-  2.7 s in Nano against 2.2 s in OCCT, because a few slow shells and offsets dominate.
+- **A few shells are slower:** a plain pipe tee (36 ms against 3.5 ms) and a box rounded
+  on every edge, open where its top meets the rounds tangentially (86 ms against 11 ms).
+  Shelling an equal-diameter pipe cross, which both kernels fail, takes 4.8 s before Nano
+  reports the failure.
 - **Fewer features in regular and occasional use:** no hidden-line views for 2D
   drawings, no IGES, no STL import, no text, no projecting wires onto shapes, no n-sided
   filling surfaces, no defeaturing. Repair of messy imports is narrower than OCCT's full
@@ -74,10 +75,10 @@ Xeon cores at 2.1 GHz.
 | Fuse | 48 | 1.32 | 3.35 | 2.5× faster |
 | Cut | 91 | 1.75 | 4.15 | 2.4× faster |
 | Validity check | 118 | 0.80 | 1.95 | 2.4× faster |
-| Shell | 16 | 4.63 | 11.01 | 2.4× faster at the median; 12× slower in total |
+| Shell | 16 | 0.83 | 11.01 | 13× faster; 3.4× faster in total |
 | Fillet | 88 | 0.53 | 4.57 | 8.5× faster |
 | Chamfer | 20 | 0.28 | 2.33 | 8.2× faster |
-| Offset | 3 | 202 | 4.2 | 48× slower |
+| Offset | 3 | 0.98 | 4.2 | 4.3× faster |
 
 Single-part timings (a knob, best of 5) show OCCT's native speed on simple operations:
 10–12× faster than Nano on a bore cut, meshing and mass properties, and about equal on an
@@ -160,8 +161,8 @@ cases.
 
 ## What would close the gaps
 
-1. Faster complex shells and offsets.
-2. The blends still built by a Boolean (see "Fillets and chamfers" below).
+1. The blends and shells still built by Booleans (see "Fillets and chamfers" below, and
+   the two shells above).
 3. Hidden-line views for drawings (OCCT's HLRBRep).
 4. IGES read and write.
 5. STEP curves written to the model's tolerance, for smaller files.

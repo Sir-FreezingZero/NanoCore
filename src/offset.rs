@@ -983,6 +983,9 @@ fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join
             LAST_INNER = other.0;
         }
         if t > 0.0 {
+            if let Some(r) = hollow_direct(st, solid, other, &rm)? {
+                return Ok(r);
+            }
             boolean::boolean(st, Op::Cut, &[solid, other], 0.0)
         } else {
             // outward walls: the grown body minus the original, opened at the removed faces
@@ -990,6 +993,115 @@ fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join
             Ok(grown_cut)
         }
     }
+}
+
+/// Inward walls put together without a Boolean, when the inner body (every face moved
+/// in by t but the removed ones, which keep their surfaces) lies inside the solid touching
+/// it only on the removed faces: the solid's faces but the removed ones, the inner body's
+/// faces turned inside out but the removed ones' images, and at each opening the rims
+/// between each of its loops and the matching loop of its image (an opening and its image
+/// on one surface, the image within it). Removed faces must not meet each other (their
+/// images would then share stretches of their boundaries). None where it is not so: the
+/// Boolean decides then.
+fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Option<S>> {
+    let outer_sh: Vec<S> = st.kids(solid.fwd()).to_vec();
+    let inner_sh: Vec<S> = st.kids(inner.fwd()).to_vec();
+    if outer_sh.len() != 1 || inner_sh.len() != 1 {
+        { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 301; } return Ok(None); }
+    }
+    let (osh, ish) = (outer_sh[0].xor(solid.rev()), inner_sh[0].xor(inner.rev()));
+    let ofs: Vec<S> = st.kids(osh.fwd()).iter().map(|f| f.xor(osh.rev())).collect();
+    let ifs: Vec<S> = st.kids(ish.fwd()).iter().map(|f| f.xor(ish.rev())).collect();
+    // openings and their images (one face of the inner body on the same surface, as many
+    // loops), not meeting one another
+    let mut pairs: Vec<(S, S)> = Vec::new();
+    let mut removed = removed.to_vec();
+    removed.sort_unstable();
+    removed.dedup();
+    for &r in &removed {
+        let Some(&rf) = ofs.iter().find(|f| f.idx() == r) else { return Ok(None) };
+        let s = st.f[rf.i()].s;
+        let im: Vec<S> = ifs.iter().copied().filter(|f| st.f[f.i()].s == s).collect();
+        if im.len() != 1 || im[0].rev() != rf.rev() || st.kids(im[0].fwd()).len() != st.kids(rf.fwd()).len() {
+            { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 302; } return Ok(None); }
+        }
+        // every edge of the opening convex (its neighbours move in away from it, so the
+        // image lies within it)
+        let adj = adjacency(st, &ofs);
+        for e in st.explore(rf, Kind::Edge) {
+            let Some(us) = adj.e.iter().find(|x| x.0 == e.idx()).map(|x| &x.1) else { return Ok(None) };
+            if us.len() != 2 || edge_kind(st, e, us) != 1 {
+                return Ok(None);
+            }
+        }
+        pairs.push((rf, im[0]));
+    }
+    for (i, a) in pairs.iter().enumerate() {
+        let ea = st.explore(a.0, Kind::Edge);
+        for b in &pairs[i + 1..] {
+            if st.explore(b.0, Kind::Edge).iter().any(|x| ea.iter().any(|y| y.idx() == x.idx())) {
+                { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 303; } return Ok(None); }
+            }
+        }
+    }
+    let mut faces: Vec<S> = ofs.iter().copied().filter(|f| !removed.contains(&f.idx())).collect();
+    let mut rims: Vec<(S, S, S)> = Vec::new();
+    for &(rf, im) in &pairs {
+        let s = st.f[rf.i()].s;
+        let tol = max(st.f[rf.i()].tol, st.f[im.i()].tol);
+        let (wr, wi): (Vec<S>, Vec<S>) = (st.kids(rf.fwd()).to_vec(), st.kids(im.fwd()).to_vec());
+        for (a, b) in wr.iter().zip(wi.iter()) {
+            let la: Vec<S> = st.kids(a.fwd()).to_vec();
+            let lb: Vec<S> = st.kids(b.fwd()).to_vec();
+            // (the image's loop the other way round: its edges reversed, in reverse order)
+            let na = st.wire(&la)?.xor(a.rev());
+            let lb: Vec<S> = lb.iter().rev().map(|x| x.flip()).collect();
+            let nb = st.wire(&lb)?.xor(b.rev());
+            let rim = st.face(s, &[na, nb], tol)?;
+            faces.push(rim.xor(rf.rev()));
+            rims.push((rf, im, rim));
+        }
+    }
+    let im_ids: Vec<u32> = pairs.iter().map(|p| p.1.idx()).collect();
+    faces.extend(ifs.iter().filter(|f| !im_ids.contains(&f.idx())).map(|f| f.flip()));
+    let shells = if pairs.is_empty() {
+        // closed: the inner body's shell turned inside out is a void
+        let a = st.shell(&ofs)?;
+        let b = st.shell(&ifs.iter().map(|f| f.flip()).collect::<Vec<_>>())?;
+        alloc::vec![a, b]
+    } else {
+        alloc::vec![st.shell(&faces)?]
+    };
+    let out = st.solid(&shells)?;
+    // the solid's faces were valid and the inner body has just been checked in full: what
+    // is new is the assembly (topology) and the rims (an outer loop going round
+    // counter-clockwise in the surface's (u, v), the image's loop clockwise inside it)
+    let area = |l: &Vec<V2>| {
+        let mut a = 0.0;
+        for i in 0..l.len() {
+            let (p, q) = (l[i], l[(i + 1) % l.len()]);
+            a += p[0] * q[1] - p[1] * q[0];
+        }
+        0.5 * a
+    };
+    for &(_, _, rim) in &rims {
+        let ls = mass::uv_loops(st, rim, 4)?;
+        if ls.len() != 2 || !(area(&ls[0]) > 0.0) || !(area(&ls[1]) < 0.0) || ls[1].iter().any(|q| mass::winding_uv(&ls[..1], *q) == 0) {
+            { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 305; } return Ok(None); }
+        }
+    }
+    if !st.check(out).ok() {
+        { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 304; } return Ok(None); }
+    }
+    // history as the Boolean's: each opening and its image went into its rims
+    let op = st.op_begin(20 + Op::Cut as u16, &0.0f64.to_le_bytes(), &[solid, inner]);
+    for &(rf, im, rim) in &rims {
+        let (a, b, c) = (st.f[rf.i()].tag, st.f[im.i()].tag, st.f[rim.i()].tag);
+        st.op_rec(op, crate::lineage::H::Modified, a, c)?;
+        st.op_rec(op, crate::lineage::H::Modified, b, c)?;
+    }
+    st.op_end(op, out);
+    Ok(Some(out))
 }
 
 /// Hollow (t > 0, rounded joins) from its definition: the wall is the solid's points

@@ -1141,3 +1141,17 @@ Diagnostics: feature "debug" builds export `nk_dbg` (decline reason codes, `err:
   2.71 s (was 11.26 s; OCCT 2.18 s). Warm blend steps: 86 of 96 parts faster, geomean
   0.21. Still slower: k7, k13 (blends on slanted walls meeting), b13, e33, w14 (blend
   strips crossing fuse seams), free-form tees and crossed holes (1.1-1.6x).
+
+### 2026-12-12: shells without the Boolean
+- `offset::hollow_direct`: inward shells assembled from the solid's faces, the inner body's
+  faces flipped, and per opening one rim face per loop (the opening's loop and its image's
+  loop reversed: edges reversed in reverse order, not the wire flag). Conditions: one
+  shell each, each opening's image the inner face on its surface, openings not meeting
+  each other and meeting their neighbours at convex edges (else the image can stick out
+  of the opening: f22_10), the image loop wholly inside. The result is checked for
+  topology and rim loop orientation (the inner body had the full check).
+- Cold benchmark: shell median 0.83 ms (OCCT 11.01), total 69 ms (235); all parts 0.98 s
+  (OCCT 2.18). Slower: w17 plain tube tee (36 ms vs 3.5: resurface pcurve fitting, the
+  inner body's full check, the rolling-ball join), w02 (opening tangent to the rounds:
+  slab fallback, 86 ms vs 11), w10 (1.4x).
+- Full fuzz regression and all batteries identical.
