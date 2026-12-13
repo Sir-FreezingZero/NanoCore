@@ -246,8 +246,9 @@ Requirements:
 
 - **Speed outliers:** fillets and chamfers are faster than OCCT on every test part, and
   shells at the median, but two shells still go through Booleans and run 1.4 to 10 times
-  slower: a plain pipe tee and a shell opened where its top meets rounded edges (see
-  COMPARISON.md).
+  slower: a plain pipe tee and a shell opened where its top meets rounded edges. Mass
+  properties on parts with long fitted curves or offset fillets are exact but slower
+  than OCCT's default integration (a pipe tee 14 ms against 1.2 ms; see COMPARISON.md).
 - **Missing features:** hidden-line views for 2D drawings, IGES files, text,
   projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
   imported files is narrower than OCCT's full ShapeFix set.

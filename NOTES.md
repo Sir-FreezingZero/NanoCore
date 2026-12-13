@@ -1252,3 +1252,40 @@ and corner edges convex, its two joints with the boss concave). OCCT's result is
   with the same propagation gave 10501.057090 / 3328.798137 (1e-10).
 - 53 ms (OCCT's invalid result: 40 ms): the second stage is Boolean-built; doing it in
   place needs the torus blend's end on the boss as a traced curve.
+
+### 2026-12-13: compact intersection curves; fitted splines in mass and mesh
+Curved-intersection parts were slow in mass, mesh and check because traced intersection
+curves were cubics through every traced point (500-1000 spans), and fitted B-splines
+were integrated and meshed span by span.
+- `isect::compact`: after the dense cubic fit, a degree-7 spline through exact points
+  (projected onto both surfaces) spread evenly over it, at their chord-length
+  parameters, on its own domain; checked at 8 points a span against both surfaces to the
+  same target (1e-9 of the part's size); count grows by a third until within; kept only
+  if smaller, and only where the surfaces cross at more than about 11 degrees all along
+  (near a tangency the curve turns ever faster; an even spacing broke a mesh there,
+  m9 mesh_of_circles_touching_from_inside). Pipe tee loops 513-1047 -> 97-105 control
+  points. Tried: quintic (2-4x fewer only), degree 9 (no better), arc-length parameters
+  (no better: the floor is the samples' own precision, ~1e-9).
+- Mass, B-spline faces covering their whole domain: along a finely fitted direction (cubic
+  or higher, simple knots, 16+ spans: `fine_runs`, runs of spans turning at most pi/16),
+  8x8 Gauss over a run's cell, taken where the same over its halves agrees to 1e-10, else
+  the knot cells (and the rest of that face by knot cells: the fit's parameter is not
+  smooth there; a swept quarter arc was off 1.4e-9 without this check). Not on offsets
+  (their integrand takes the base's second derivatives). Steps of fitted NURBS faces are
+  the runs' shortest. Offsets of a whole-domain B-spline face take the tensor path too.
+- Tried and dropped: runs along fitted pcurves (any rule). A traced curve round a sharp
+  apex (f3_13's cone sliver) has a rippling parameter; 8 Gauss points over runs were off
+  2e-5 there, and gating with halves or 4-vs-8 comparisons fell back so often it was
+  slower. Pcurves stay exact per span; they are shorter now through the compact curves.
+- Mesh: fitted 3D curves are seeded at their runs, not every knot (then refined by
+  deflection and angle as before).
+- Same session, best of 3, 118 parts (OCCT rerun now): mass total 1840 -> 846 ms
+  (OCCT default 406; median 0.78 vs 1.04; slower on 39), mesh 760 -> 240 ms (OCCT 698;
+  slower on 4, at most 1.3x; triangles 173k -> 123k, OCCT 91k), check 222 -> 184 ms
+  (OCCT 291), STEP 7.92 -> 7.02 MB (OCCT 7.90). Mass on a pipe tee 25 -> 14 ms, shelled
+  filleted tee 550 -> 260 ms, filleted tee 94 -> 11 ms, drilled block 245 -> 20 ms.
+- Regression: all fuzz sets and batteries the same except f22_104 (was SelfIntersect,
+  now valid; OCCT fails it), f3_152 and f5_26 (one and two more faces, same volume: now
+  OCCT's face counts), w10 2.2e-9 (its intersection geometry).
+- Still slow: e19 mass (pcurve spans x 9 surface samples a Gauss point on cylinders),
+  w10/w17 (the offset of the rolling-ball surface, by knot cells), l2_ruled_twist.

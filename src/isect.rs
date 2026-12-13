@@ -1700,8 +1700,9 @@ fn fit_refined(g: &mut Geo, s1: u32, s2: u32, pts: Vec<V3>, tol: f64) -> R<(u32,
     let scale_ = pts.iter().map(|x| len(*x)).fold(1.0, max);
     let target = min(1e-9 * scale_, 0.1 * tol);
     let mut last = None;
+    let mut ts: Vec<f64> = Vec::new();
     for round in 0..5 {
-        let mut ts = alloc::vec![0.0];
+        ts = alloc::vec![0.0];
         for k in 1..pts.len() {
             ts.push(ts[k - 1] + dist(pts[k], pts[k - 1]).max(1e-12));
         }
@@ -1737,7 +1738,76 @@ fn fit_refined(g: &mut Geo, s1: u32, s2: u32, pts: Vec<V3>, tol: f64) -> R<(u32,
             pts.insert(k, x);
         }
     }
-    Ok(last.unwrap())
+    let (c, dom) = last.unwrap();
+    Ok(compact(g, s1, s2, c, dom, ts.len(), target).unwrap_or((c, dom)))
+}
+
+/// The same intersection with fewer spans: a degree-7 spline through exact intersection
+/// points spread evenly over the dense cubic `c` (by its parameter, near arc length), at
+/// their own chord-length parameters, on its own domain. Its error falls with the eighth
+/// power of the spacing where the cubic's falls with the fourth: at the same accuracy it
+/// needs several times fewer points (about five times fewer on a pipe tee), where the
+/// surfaces cross at an angle (above about 11 degrees) all along. Each try is
+/// measured against both surfaces at eight points a span; the count grows by a third
+/// until within `target`, and the cubic stays when the new curve would not be smaller.
+fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, target: f64) -> Option<(u32, [f64; 2])> {
+    let mut m = nd / 16;
+    if m < 8 {
+        return None;
+    }
+    // only where the surfaces cross at an angle all along: near a tangency the
+    // intersection turns ever faster (its curvature grows as the angle closes), which the
+    // trace follows with crowded points and an even spacing would not
+    {
+        let gr = &*g;
+        let (mut h1, mut h2) = (None, None);
+        for i in 0..=nd {
+            let p = eval::curve(gr, c, dom[0] + (dom[1] - dom[0]) * i as f64 / nd as f64).p;
+            let (n1, n2) = (fval(gr, s1, p, &mut h1).1, fval(gr, s2, p, &mut h2).1);
+            let (l1, l2) = (len(n1), len(n2));
+            if !(l1 > 0.0 && l2 > 0.0) || len(cross(n1, n2)) < 0.2 * l1 * l2 {
+                return None;
+            }
+        }
+    }
+    while 2 * m < nd {
+        // (a degree-7 spline through m + 1 points: m + 7 control points)
+        let gr = &*g;
+        let (mut h1, mut h2) = (None, None);
+        let mut pts: Vec<V3> = Vec::with_capacity(m + 1);
+        for i in 0..=m {
+            let p = eval::curve(gr, c, dom[0] + (dom[1] - dom[0]) * i as f64 / m as f64).p;
+            let e = if i == 0 || i == m { p } else { onto_both(gr, s1, s2, p, &mut h1, &mut h2) };
+            if !e.iter().all(|v| v.is_finite()) || dist(e, p) > 1e-6 * (1.0 + len(p)) {
+                return None;
+            }
+            pts.push(e);
+        }
+        let mut t = alloc::vec![0.0];
+        for i in 1..=m {
+            t.push(t[i - 1] + dist(pts[i], pts[i - 1]).max(1e-12));
+        }
+        let flat: Vec<f64> = pts.iter().flat_map(|x| *x).collect();
+        let (kn, cp) = crate::fit::interpolate(&t, &flat, 3, 7).ok()?;
+        let cps: Vec<V3> = cp.chunks(3).map(|q| [q[0], q[1], q[2]]).collect();
+        let q = g.nurbs_curve(7, &cps, None, &kn).ok()?;
+        let gr = &*g;
+        let mut worst: f64 = 0.0;
+        'chk: for i in 0..m {
+            for j in 1..8 {
+                let p = eval::curve(gr, q, t[i] + (t[i + 1] - t[i]) * j as f64 / 8.0).p;
+                worst = worst.max(abs(fval(gr, s1, p, &mut h1).0).max(abs(fval(gr, s2, p, &mut h2).0)));
+                if worst > target {
+                    break 'chk;
+                }
+            }
+        }
+        if worst <= target {
+            return Some((q, [0.0, t[m]]));
+        }
+        m += (m + 2) / 3;
+    }
+    None
 }
 
 /// Largest deviation of curve c over [t0, t1] from both surfaces (measured, for the

@@ -43,6 +43,11 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   on every edge, open where its top meets the rounds tangentially (86 ms against 11 ms).
   Shelling an equal-diameter pipe cross, which both kernels fail, takes 4.8 s before Nano
   reports the failure.
+- **Mass properties on some curved parts are slower:** where a part carries long fitted
+  curves or the offset of a rolling-ball fillet, Nano integrates them exactly, span by
+  span, and stays slower than OCCT's default integration: a pipe tee 14 ms against 1.2 ms,
+  a shelled filleted tee 260 ms against 14 ms. Over the 118 parts Nano is faster at the
+  median (0.78 against 1.04 ms) and slower on 39.
 - **Fewer features in regular and occasional use:** no hidden-line views for 2D
   drawings, no IGES, no text, no projecting wires onto shapes, no n-sided
   filling surfaces, no defeaturing. Repair of messy imports is narrower than OCCT's full
@@ -68,7 +73,7 @@ Xeon cores at 2.1 GHz.
 | STEP write | 118 | 0.34 | 5.07 | 15× faster |
 | STEP read | 118 | 1.03 | 13.57 | 13× faster |
 | Mass properties (exact) | 118 | 0.85 | 7.15 | 8.4× faster |
-| Mesh (0.1 mm, 0.5 rad) | 118 | 1.24 | 4.94 | 4.0× faster, with 1.9× more triangles |
+| Mesh (0.1 mm, 0.5 rad) | 118 | 1.19 | 4.88 | 4.1× faster, with 1.4× the triangles in total |
 | Fuse | 48 | 1.32 | 3.35 | 2.5× faster |
 | Cut | 91 | 1.75 | 4.15 | 2.4× faster |
 | Validity check | 118 | 0.80 | 1.95 | 2.4× faster |
@@ -111,8 +116,8 @@ memory grows but never shrinks; the most Nano reserved during the run was 30 MB.
 |---|---|---|
 | Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 772 KB |
 | Same, gzipped | 17.9 MB | 332 KB |
-| STEP files, 118 parts | 7.90 MB | 7.96 MB (74% of OCCT's at the median, smaller on 95) |
-| Native files, 118 parts | 9.88 MB text, 7.37 MB binary | 2.73 MB (27% of OCCT's binary at the median) |
+| STEP files, 118 parts | 7.90 MB | 7.02 MB (74% of OCCT's at the median, smaller on 99) |
+| Native files, 118 parts | 9.88 MB text, 7.37 MB binary | 2.44 MB (27% of OCCT's binary at the median) |
 
 ## Capabilities
 

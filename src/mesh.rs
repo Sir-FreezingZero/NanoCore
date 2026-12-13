@@ -56,10 +56,18 @@ fn edge_params(st: &Store, e: S, defl: f64, ang: f64) -> Vec<f64> {
             (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect()
         }
         Curve::Nurbs(h) => {
-            // start from the distinct knots inside the range, then refine adaptively
-            let (ko, nk) = h.knots_u();
+            // start from the distinct knots inside the range (a fitted curve's runs of
+            // spans instead: its knots follow the fit, not the shape), then refine
+            // adaptively
+            let ks: Vec<f64> = match crate::mass::fine_cuts3(g, h) {
+                Some(r) => r,
+                None => {
+                    let (ko, nk) = h.knots_u();
+                    g.reals[ko..ko + nk].to_vec()
+                }
+            };
             let mut seeds = alloc::vec![t0];
-            for &k in &g.reals[ko..ko + nk] {
+            for &k in &ks {
                 if k > t0 && k < t1 && k > *seeds.last().unwrap() {
                     seeds.push(k);
                 }

@@ -71,8 +71,13 @@ pub fn steps(g: &Geo, s: u32) -> [f64; 2] {
         Surf::Cyl { .. } | Surf::Cone { .. } => [SEG, INF],
         Surf::Sphere { .. } | Surf::Torus { .. } => [SEG, SEG],
         Surf::Nurbs(h) => {
+            // half a span; along a finely fitted direction, its shortest geometric segment
             let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
-            [(du[1] - du[0]) / (2 * (h.n[0] - h.deg[0] as u32)) as f64, (dv[1] - dv[0]) / (2 * (h.n[1] - h.deg[1] as u32)) as f64]
+            let st = |d: usize, r: [f64; 2]| match fine_cuts(g, h, d) {
+                Some(c) => c.windows(2).map(|x| x[1] - x[0]).fold(INF, min),
+                None => (r[1] - r[0]) / (2 * (h.n[d] - h.deg[d] as u32)) as f64,
+            };
+            [st(0, du), st(1, dv)]
         }
         Surf::Extrusion { c, .. } => [curve_step(g, *c), INF],
         Surf::Revolution { c, .. } => [SEG, curve_step(g, *c)],
@@ -81,6 +86,73 @@ pub fn steps(g: &Geo, s: u32) -> [f64; 2] {
             [t[0].min(SEG * 2.0), t[1].min(SEG * 2.0)]
         }
     }
+}
+
+/// Gauss segment ends along direction d of a finely fitted B-spline surface (cubic or
+/// higher, all interior knots simple, sixteen spans or more: an interpolant of a smooth
+/// shape, as rolling-ball blends and lofts are): runs of knot spans that turn by at most
+/// half the step a cylinder gets (the control net's turning, which bounds the surface's). Over such a run the integrand is smooth to the fit's own
+/// accuracy (the joints are C2 or better, their jumps of the fit's size), so 8 Gauss points
+/// take it as they take a cylinder's eighth of a turn; per span they were wasted.
+/// None where the spline is not of that kind (designed shapes keep their joints).
+fn fine_cuts(g: &Geo, h: &crate::geom::Nurbs, d: usize) -> Option<Vec<f64>> {
+    let (o, nk) = if d == 0 { h.knots_u() } else { h.knots_v() };
+    let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
+    let dim = h.dim as usize;
+    let cp = |i: usize, r: usize| -> V3 {
+        let j = if d == 0 { i * nv + r } else { r * nv + i };
+        let b = h.cps() + j * dim;
+        let w = if h.rational { g.reals[h.weights() + j] } else { 1.0 };
+        [g.reals[b] / w, g.reals[b + 1] / w, if dim > 2 { g.reals[b + 2] / w } else { 0.0 }]
+    };
+    fine_runs(&g.reals[o..o + nk], h.deg[d] as usize, h.n[d] as usize, if d == 0 { nv } else { nu }, &cp)
+}
+
+/// `fine_cuts` for a fitted 3D curve (an intersection traced and interpolated).
+pub(crate) fn fine_cuts3(g: &Geo, h: &crate::geom::Nurbs) -> Option<Vec<f64>> {
+    let (o, nk) = h.knots_u();
+    let dim = h.dim as usize;
+    let cp = |i: usize, _: usize| -> V3 {
+        let b = h.cps() + i * dim;
+        let w = if h.rational { g.reals[h.weights() + i] } else { 1.0 };
+        [g.reals[b] / w, g.reals[b + 1] / w, g.reals[b + 2] / w]
+    };
+    fine_runs(&g.reals[o..o + nk], h.deg[0] as usize, h.n[0] as usize, 1, &cp)
+}
+
+/// The runs of knot spans of a fitted spline (knots k, degree deg, n control points in
+/// each of `rows` rows given by cp): None unless cubic or higher with all interior knots
+/// simple and sixteen spans or more.
+fn fine_runs(k: &[f64], deg: usize, n: usize, rows: usize, cp: &dyn Fn(usize, usize) -> V3) -> Option<Vec<f64>> {
+    if deg < 3 || n < deg + 16 || (deg..n).any(|i| !(k[i + 1] > k[i])) {
+        return None;
+    }
+    // turning at each control point, the most over the rows
+    let mut turn = alloc::vec![0.0f64; n];
+    for r in 0..rows {
+        for i in 1..n - 1 {
+            let (a, b) = (sub(cp(i, r), cp(i - 1, r)), sub(cp(i + 1, r), cp(i, r)));
+            let (la, lb) = (len(a), len(b));
+            if la > 0.0 && lb > 0.0 {
+                turn[i] = turn[i].max(acos((dot(a, b) / (la * lb)).clamp(-1.0, 1.0)));
+            }
+        }
+    }
+    // (control i's turning counted at its Greville abscissa)
+    let grev = |i: usize| k[i + 1..i + deg + 1].iter().sum::<f64>() / deg as f64;
+    let mut out = alloc::vec![k[deg]];
+    let (mut acc, mut i) = (0.0, 0);
+    for j in deg + 1..=n {
+        while i < n && grev(i) <= k[j] {
+            acc += turn[i];
+            i += 1;
+        }
+        if j == n || acc > 0.5 * SEG {
+            out.push(k[j]);
+            acc = 0.0;
+        }
+    }
+    Some(out)
 }
 
 /// One oriented boundary use of an edge in a face: 2D curve and traversal range.
@@ -177,7 +249,12 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
     let low = fast || matches!(g.surfs[s as usize], Surf::Plane { .. });
     // an untrimmed B-spline face (boundary = the four iso lines of its domain, as made by
     // lofts and sweeps): tensor Gauss over the knot cells, no nested line integrals
-    if let (Surf::Nurbs(h), false) = (&g.surfs[s as usize], fast) {
+    // (an offset of one too: the same domain, and the base's knots and segments)
+    let base = match &g.surfs[s as usize] {
+        Surf::Offset { s: b, .. } => *b,
+        _ => s,
+    };
+    if let (Surf::Nurbs(h), false) = (&g.surfs[base as usize], fast) {
         let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
         let mut area = 0.0;
         let mut rect = st.kids(f.fwd()).len() == 1;
@@ -222,16 +299,85 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
                 }
                 o
             };
-            let (cu, cv) = (cuts(&ku, stp[0], rat[0], h.deg[0]), cuts(&kv, stp[1], rat[1], h.deg[1]));
-            let (lu, lv) = (!rat[0] && h.deg[0] <= 3 && cu.len() > 17, !rat[1] && h.deg[1] <= 3 && cv.len() > 17);
+            // (not on an offset: its integrand takes the base's second derivatives, two
+            // orders less smooth at the knots)
+            let (fu, fv) = if base == s { (fine_cuts(g, h, 0), fine_cuts(g, h, 1)) } else { (None, None) };
+            let cu = fu.clone().unwrap_or_else(|| cuts(&ku, stp[0], rat[0], h.deg[0]));
+            let cv = fv.clone().unwrap_or_else(|| cuts(&kv, stp[1], rat[1], h.deg[1]));
+
+            // the knot cells' own cuts and rules (where runs are not used, or where a run's
+            // cell turns out not smooth enough for them)
+            let (ou, ov) = (cuts(&ku, stp[0], rat[0], h.deg[0]), cuts(&kv, stp[1], rat[1], h.deg[1]));
+            let (ou_l, ov_l) = (!rat[0] && h.deg[0] <= 3 && ou.len() > 17, !rat[1] && h.deg[1] <= 3 && ov.len() > 17);
+            let cell = |a: [f64; 2], b: [f64; 2], lu: bool, lv: bool, acc: &mut Acc| {
+                gauss_n(a[0], a[1], lu, &mut |uu, wu| {
+                    gauss_n(b[0], b[1], lv, &mut |vv, wv| {
+                        let e = eval::surf(g, s, uu, vv);
+                        integrand(&e, sgn, c0, w * wu * wv, acc);
+                    })
+                });
+            };
+            if fu.is_none() && fv.is_none() {
+                for a in ou.windows(2) {
+                    for b in ov.windows(2) {
+                        cell([a[0], a[1]], [b[0], b[1]], ou_l, ov_l, acc);
+                    }
+                }
+                return Ok(());
+            }
+            // a run's cell: 8x8 Gauss points over it, accepted where the same over its two
+            // halves agrees (the surface smooth across the knots inside: a fit's knots are
+            // smooth joints only where its parameter is), else its knot cells one by one
+            let inside = |c: &[f64], x: [f64; 2]| -> Vec<f64> {
+                let mut v = alloc::vec![x[0]];
+                v.extend(c.iter().copied().filter(|k| *k > x[0] && *k < x[1]));
+                v.push(x[1]);
+                v
+            };
+            // (one cell found not smooth enough: the fit's parameter is not, and the rest
+            // of the face goes by knot cells without trying)
+            let mut trust = true;
             for a in cu.windows(2) {
                 for b in cv.windows(2) {
-                    gauss_n(a[0], a[1], lu, &mut |uu, wu| {
-                        gauss_n(b[0], b[1], lv, &mut |vv, wv| {
-                            let e = eval::surf(g, s, uu, vv);
-                            integrand(&e, sgn, c0, w * wu * wv, acc);
-                        })
-                    });
+                    let (a, b) = ([a[0], a[1]], [b[0], b[1]]);
+                    if !trust {
+                        for x in inside(&ou, a).windows(2) {
+                            for y in inside(&ov, b).windows(2) {
+                                cell([x[0], x[1]], [y[0], y[1]], ou_l, ov_l, acc);
+                            }
+                        }
+                        continue;
+                    }
+                    // (the cell, and its halves at the middle knot of its longer run: the
+                    // halves' sum is taken where the two agree)
+                    let (iu, iv) = (inside(&ou, a), inside(&ov, b));
+                    let (mut e1, mut e2) = ([0.0f64; 14], [0.0f64; 14]);
+                    cell(a, b, false, false, &mut e1);
+                    if iu.len() >= iv.len() && iu.len() > 2 {
+                        let m = iu[iu.len() / 2];
+                        cell([a[0], m], b, false, false, &mut e2);
+                        cell([m, a[1]], b, false, false, &mut e2);
+                    } else if iv.len() > 2 {
+                        let m = iv[iv.len() / 2];
+                        cell(a, [b[0], m], false, false, &mut e2);
+                        cell(a, [m, b[1]], false, false, &mut e2);
+                    } else {
+                        e2 = e1;
+                    }
+                    let pm = eval::surf(g, s, 0.5 * (a[0] + a[1]), 0.5 * (b[0] + b[1])).p;
+                    let l = len(sub(pm, c0)) + 1.0;
+                    if abs(e2[0] - e1[0]) <= 1e-10 * abs(e2[0]) && abs(e2[1] - e1[1]) <= 1e-10 * (abs(e2[1]) + abs(e2[0]) * l) {
+                        for j in 0..14 {
+                            acc[j] += e2[j];
+                        }
+                        continue;
+                    }
+                    trust = false;
+                    for x in iu.windows(2) {
+                        for y in iv.windows(2) {
+                            cell([x[0], x[1]], [y[0], y[1]], ou_l, ov_l, acc);
+                        }
+                    }
                 }
             }
             return Ok(());
