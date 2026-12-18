@@ -55,7 +55,11 @@ Measured on 11 December 2026; operation timings and total build time again on 12
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
   WebAssembly build uses one.
 - **Large messy STEP imports differ:** on a 4,121-face robot arm and a 10,504-face
-  suspension, Nano's volume differs from OCCT's import by 1.9% and 0.9%.
+  suspension, the per-solid differences from OCCT were traced. Most are OCCT's: it splits a
+  valid 351-face shell and adds its pocket as a separate solid, leaves four windows of a
+  B-spline face untrimmed, misses up to 0.75% in its default volume mode, and gives a bearing
+  with balls in its cavity 241.8 against the 353.3 its faces enclose. Nano still gets one
+  face wrong: a swept B-spline spring face (4 solids of the suspension, 398 against 792).
 - **Maturity:** OCCT has decades of use in production. Nano's testing is broad, with 127
   realistic parts, 2,340 random parts and real STEP files, but it is new.
 

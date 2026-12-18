@@ -976,8 +976,18 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     /// Build wires in (u,v): pcurves with periodic shifts, degenerate edges at
     /// singular junctions, seams for wrapping loops. Returns wires, outer first.
-    fn assemble(&mut self, s: u32, loops: &mut Vec<Vec<S>>, poles: &[S], outer: Option<usize>) -> R<Vec<S>> {
+    fn assemble(&mut self, s: u32, loops: &mut Vec<Vec<S>>, poles: &[S], mut outer: Option<usize>) -> R<Vec<S>> {
         let per = eval::periods(&self.st.g, s);
+        // a loop whose every edge it also runs back along is a slit: it bounds nothing,
+        // and the face is the surface around it (a ball given as a sphere with two
+        // meridian slits, in the suspension's ball joints). Dropped; a sphere left with no
+        // loop is the whole sphere.
+        let slit = |l: &Vec<S>| !l.is_empty() && l.iter().all(|x| l.iter().any(|y| y.idx() == x.idx() && y.rev() != x.rev()));
+        if loops.iter().any(slit) && (loops.iter().any(|l| !slit(l)) || matches!(self.st.g.surfs[s as usize], Surf::Sphere { .. })) {
+            let keep: Vec<bool> = loops.iter().map(|l| !slit(l)).collect();
+            outer = outer.filter(|o| keep[*o]).map(|o| keep[..o].iter().filter(|k| **k).count());
+            loops.retain(|l| !slit(l));
+        }
         if loops.is_empty() {
             return self.natural(s, poles);
         }
@@ -1174,6 +1184,36 @@ impl<'a, 'b> Reader<'a, 'b> {
                         }
                         natural_u0 = Some(u0);
                     }
+                }
+            }
+        }
+        // each loop's period was chosen at its first use, by the anchor or the use before:
+        // a hole of a face crossing the seam can land a period away from the outer loop
+        // (a ring of a closed B-spline with windows in it). Holes go where the outer loop
+        // holds them.
+        if natural_u0.is_none() && uses.len() > 1 && (per[0] > 0.0 || per[1] > 0.0) {
+            let polys: Vec<Vec<V2>> = uses.iter().map(|out| self.loop_poly(out)).collect();
+            let o = outer.unwrap_or_else(|| (0..polys.len()).fold(0, |b, i| if area_of(&polys[i]) > area_of(&polys[b]) { i } else { b }));
+            let ring = [polys[o].clone()];
+            let span = |k: usize| if per[k] > 0.0 { 2 } else { 0 };
+            for (i, out) in uses.iter_mut().enumerate() {
+                if i == o || wrap.iter().any(|w| w.0 == i) || polys[i].is_empty() {
+                    continue;
+                }
+                let held = |d: [f64; 2]| polys[i].iter().filter(|q| crate::mass::winding_uv(&ring, [q[0] + d[0], q[1] + d[1]]) != 0).count();
+                let mut best = ([0.0, 0.0], held([0.0, 0.0]));
+                for a in -span(0)..=span(0) {
+                    for b in -span(1)..=span(1) {
+                        let d = [a as f64 * per[0], b as f64 * per[1]];
+                        let n = held(d);
+                        if n > best.1 {
+                            best = (d, n);
+                        }
+                    }
+                }
+                for u in out.iter_mut() {
+                    u.sh[0] += best.0[0];
+                    u.sh[1] += best.0[1];
                 }
             }
         }
@@ -2062,6 +2102,114 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     // ------------------------------------------------------------ shells, solids
 
+    /// A solid's boundary as closed pieces oriented by how deeply each is nested: the
+    /// outermost encloses material (positive volume), a cavity in it is empty (negative),
+    /// a body inside that cavity is material again, and so on. Each connected piece of the
+    /// given shells (faces joined through edges) becomes a shell of its own. The flags
+    /// cannot be trusted for this: some writers give a void shell already facing its
+    /// cavity and still mark its use reversed, and put balls lying in a cavity into the
+    /// cavity's own shell (the suspension's ball-joint housings). A single piece is left
+    /// as it is.
+    fn nested(&mut self, shells: &[S]) -> R<Vec<S>> {
+        // connected pieces: faces sharing an edge (union-find over face indices)
+        let faces: Vec<S> = shells.iter().flat_map(|sh| self.st.kids(*sh).to_vec()).collect();
+        let n = faces.len();
+        let mut up: Vec<usize> = (0..n).collect();
+        fn root(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        let mut by_edge = IdMap::new(4 * n + 16);
+        for (i, f) in faces.iter().enumerate() {
+            for e in self.st.explore(*f, Kind::Edge) {
+                match by_edge.get(e.idx()) {
+                    Some(j) => {
+                        let (a, b) = (root(&mut up, i), root(&mut up, j as usize));
+                        up[a] = b;
+                    }
+                    None => {
+                        by_edge.insert(e.idx(), i as u32);
+                    }
+                }
+            }
+        }
+        let mut groups: Vec<(usize, Vec<S>)> = Vec::new();
+        for (i, f) in faces.iter().enumerate() {
+            let r = root(&mut up, i);
+            match groups.iter_mut().find(|g| g.0 == r) {
+                Some(g) => g.1.push(*f),
+                None => groups.push((r, alloc::vec![*f])),
+            }
+        }
+        if groups.len() == 1 && shells.len() == 1 {
+            return Ok(shells.to_vec());
+        }
+        let pieces: Vec<S> = groups.iter().map(|g| self.st.shell(&g.1)).collect::<R<_>>()?;
+        // depth: how many other pieces hold this one (ray parity, whatever their
+        // orientation). A piece may touch another (a cavity's wall on the body's face, its
+        // vertices on the body's edges): its points are taken inside its faces, and the
+        // first one off the other piece decides.
+        let tol = self.st.tol.lin.max(1e-9);
+        let mut out = Vec::with_capacity(pieces.len());
+        for (k, &pc) in pieces.iter().enumerate() {
+            let mut qs: Vec<V3> = Vec::new();
+            for f in self.st.kids(pc).to_vec() {
+                let sf = self.st.f[f.i()].s;
+                let loops = crate::mass::uv_loops(self.st, f, 1)?;
+                if loops.iter().all(|l| l.is_empty()) {
+                    // (a closed surface without boundary, a whole sphere)
+                    qs.push(eval::surf(&self.st.g, sf, 0.3, 0.3).p);
+                    continue;
+                }
+                let (mut lo, mut hi) = ([f64::INFINITY; 2], [-f64::INFINITY; 2]);
+                for q in loops.iter().flatten() {
+                    for d in 0..2 {
+                        lo[d] = lo[d].min(q[d]);
+                        hi[d] = hi[d].max(q[d]);
+                    }
+                }
+                'grid: for i in 0..7 {
+                    for j in 0..7 {
+                        let p = [lo[0] + (hi[0] - lo[0]) * (i as f64 + 0.5) / 7.0, lo[1] + (hi[1] - lo[1]) * (j as f64 + 0.5) / 7.0];
+                        if crate::mass::winding_uv(&loops, p) != 0 {
+                            qs.push(eval::surf(&self.st.g, sf, p[0], p[1]).p);
+                            break 'grid;
+                        }
+                    }
+                }
+            }
+            qs.extend(self.st.explore(pc, Kind::Vertex).iter().map(|v| self.st.v[v.i()].p));
+            let mut depth = 0;
+            for (j, &other) in pieces.iter().enumerate() {
+                if j == k {
+                    continue;
+                }
+                for q in &qs {
+                    match crate::boolean::classify(self.st, other, *q, tol)? {
+                        2 => continue,
+                        c => {
+                            depth += (c == 1) as usize;
+                            break;
+                        }
+                    }
+                }
+            }
+            let vol = crate::mass::volume_sign(self.st, pc).unwrap_or(0.0);
+            let want = if depth % 2 == 0 { 1.0 } else { -1.0 };
+            out.push(if vol * want < 0.0 {
+                let fs: Vec<S> = self.st.kids(pc).iter().map(|f| f.flip()).collect();
+                self.st.shell(&fs)?
+            } else {
+                pc
+            });
+        }
+        // (the outermost first)
+        Ok(out)
+    }
+
     fn shell(&mut self, id: u32) -> R<S> {
         if let Some(v) = self.cached(id) {
             return Ok(S(v));
@@ -2143,14 +2291,17 @@ impl<'a, 'b> Reader<'a, 'b> {
         let r = match self.nm(id) {
             b"MANIFOLD_SOLID_BREP" => {
                 let sh = self.shell(p.rf(&a[1]))?;
-                self.st.solid(&[sh])?
+                let shs = self.nested(&[sh])?;
+                self.st.solid(&shs)?
             }
             b"BREP_WITH_VOIDS" => {
+                // (orientation from the geometry, not the flags: see `nested`)
                 let mut shs = alloc::vec![self.shell(p.rf(&a[1]))?];
                 for v in self.list(&a[2]) {
                     let x = self.shell(p.rf(v))?;
                     shs.push(x);
                 }
+                let shs = self.nested(&shs)?;
                 self.st.solid(&shs)?
             }
             b"SHELL_BASED_SURFACE_MODEL" => {

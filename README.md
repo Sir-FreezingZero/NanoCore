@@ -159,7 +159,10 @@ curvature, and a constrained Delaunay triangulation connects them to the edge sa
 
 The reader parses the Part 21 text, then builds geometry and topology from the entities,
 including assemblies, names and colours. It ends by checking every edge against its 2D
-curves and raising tolerances only where the file's own geometry needs it. The writer
+curves and raising tolerances only where the file's own geometry needs it. Voids and
+disconnected pieces of a shell are oriented by how deep they are nested, not by the file's
+flags. Loops that only retrace their own edges are dropped. Holes on a face that crosses the
+seam of a closed surface are shifted into the outer loop. The writer
 emits AP214 (or AP203) with one product per assembly node.
 
 ### Determinism, memory and size

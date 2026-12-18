@@ -1289,3 +1289,24 @@ were integrated and meshed span by span.
   OCCT's face counts), w10 2.2e-9 (its intersection geometry).
 - Still slow: e19 mass (pcurve spans x 9 surface samples a Gauss point on cylinders),
   w10/w17 (the offset of the rolling-ball surface, by knot cells), l2_ruled_twist.
+
+## 2026-12-18: large STEP imports (robot arm, buggy suspension)
+
+- **Voids and nested pieces:** a `BREP_WITH_VOIDS` void or a disconnected piece of one shell
+  is oriented by how deep it is nested (ray parity against the other pieces, at points inside
+  its faces, skipping points on the other piece): even depth is material, odd depth is a
+  cavity. Flags in the file are not trusted; the suspension's voids were authored already
+  facing their cavity and flagged `.F.` on top of that. Fixes solids 72/73, 91/92, 98/99, 2/3,
+  117/118 and so on (481.05 against OCCT 481.19, for example).
+- **Slit loops:** a loop that runs every edge both ways bounds nothing. It is dropped, and
+  a sphere left with no loop is the whole sphere (the bearing's balls: 8 of 10 had been empty).
+- **Holes on a face across the seam of a closed surface:** each loop took its period from
+  the first loop's start point, so a window could land one period outside the outer loop
+  (robot base face 62: the mesh lost the holes, 27% too much area). Every inner loop is now
+  shifted by whole periods to where the outer loop holds it.
+- **Robot solid 7 verdict, revised:** the file's 351-face shell is connected, every edge is
+  used once each way, and Nano's exact volume (347,719,914) now matches its mesh (347,716,400).
+  OCCT splits off a 10-face pocket, counts it as material, and leaves the four windows untrimmed.
+- **Open:** the suspension's swept spring face (solids 89/90/96/97). Its loop has an
+  out-and-back edge pair, and a pcurve crosses the face diagonally (a projection lands on
+  the next turn of the coil). Area −38.9, where OCCT has 176.7.
