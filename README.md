@@ -2,7 +2,7 @@
 
 A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
 WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
-declarations, is **887 KB** (384 KB gzipped). It runs in any browser or in Node, with no
+declarations, is **884 KB** (383 KB gzipped). It runs in any browser or in Node, with no
 dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
 chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
 mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
@@ -253,8 +253,8 @@ Requirements:
   a few parts are not: two shells still go through Booleans (a plain pipe tee, a shell
   opened where its top meets rounded edges). Mass properties on parts with long fitted
   curves or offset fillets are exact but slower than OCCT's default integration (a
-  shelled filleted tee 378 ms against 13 ms). Large imported STEP files are slower in
-  WebAssembly (a 4,121-face robot arm 12.1 s against OCCT's 5.4 s; 3.0 s native), as are
+  shelled filleted tee 235 ms against 9 ms). Large imported STEP files are slower in
+  WebAssembly (a 4,121-face robot arm 6.5 s against OCCT's 3.8 s; 1.7 s native), as are
   exact mass properties of their solids. See COMPARISON.md.
 - **Missing features:** hidden-line views for 2D drawings, IGES files, text,
   projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy

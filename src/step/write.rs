@@ -492,7 +492,7 @@ impl<'a> W<'a> {
         let mut lo = [f64::MAX; 2];
         for u in crate::mass::uses(self.st, f)? {
             for t in [u.t0, 0.5 * (u.t0 + u.t1), u.t1] {
-                let p = crate::eval::curve2(g, u.c2, t)[0];
+                let p = crate::eval::curve2_pt(g, u.c2, t);
                 lo = [lo[0].min(p[0]), lo[1].min(p[1])];
             }
         }

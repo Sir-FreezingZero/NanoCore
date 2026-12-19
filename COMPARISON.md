@@ -1,13 +1,13 @@
 # Nano Kernel vs Open CASCADE
 
-Nano Kernel is about 1/75 the size of Open CASCADE (OCCT), starts 28× faster and uses a
+Nano Kernel is about 1/75 the size of Open CASCADE (OCCT), starts 36× faster and uses a
 fraction of its memory. It builds more of the test parts, and is faster at the median on
 every modelling operation, on meshing, checks, exact mass properties and files. Building
 the whole test set takes about a third of OCCT's time. Each kernel reads every STEP file
 the other writes. Nano is slower on large imported STEP files, and it lacks a few
 less-used OCCT features: hidden-line drawings, text and others.
 
-Measured on 19 December 2026. The scripts are in `tools/bench/` (`bench_nano.mjs`,
+Measured on 19 December 2026, both kernels in one run on the same machine. The scripts are in `tools/bench/` (`bench_nano.mjs`,
 `bench_occt.py`, `extra_nano.mjs`, `extra_occt.py`, `rusage.py`, `knob*.{mjs,py}`,
 summarised by `report.py`), `tools/occt_*.py` and `tools/compare_view.py`, so every
 number here can be measured again.
@@ -16,24 +16,24 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 886 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 884 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 384 KB against 17.9 MB.
-- **Start-up:** loading the library takes 34 ms against 951 ms; a whole process that
-  loads the kernel and builds a box takes 0.08 s against 1.34 s.
+  downloads it: 383 KB against 17.9 MB.
+- **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
+  loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
   Nano's own working memory peaked at 3.5 MB on the heaviest test part (0.4 MB on a
-  typical one). On the two large STEP files the whole process peaked at 162 and 208 MB,
-  against OCCT's 362 and 397 MB.
+  typical one). On the two large STEP files the whole process peaked at 163 and 210 MB,
+  against OCCT's 366 and 397 MB.
 - **More parts built:** of 127 test parts, Nano built 126 valid solids and OCCT 118. OCCT
   failed on 8 parts that Nano built (invalid on 4, crashed on 2). Nano built every part
   that OCCT built.
 - **Speed:** faster than native OCCT at the median on every modelling operation: shells
-  (11×), cuts (5.5×), fillets (5.4×), chamfers (4.1×), fuses (3.6×), offsets (2.6×), and on
-  meshing (3.4×), validity checks (2.2×), exact mass properties (7×), STEP write (13×),
-  STEP read (8×), native save (8×) and load (4×). Its slowest cases are faster too: at the
-  90th percentile and the maximum, Nano is ahead on every operation but fuse. Building
-  all the parts both kernels built takes 1.04 s against 2.91 s. That is with Nano running
+  (9.6×), cuts (5×), fillets (5.4×), chamfers (4×), fuses (3.3×), offsets (2×), and on
+  meshing (3.7×), validity checks (2.2×), exact mass properties (7×), STEP write (11×),
+  STEP read (8×), native save (7×) and load (4×). Its slowest cases are faster too: at the
+  90th percentile and the maximum, Nano is ahead on every modelling operation. Building
+  all the parts both kernels built takes 0.59 s against 1.75 s. That is with Nano running
   as WebAssembly and OCCT as native machine code.
 - **Watertight meshes:** 117 of 118 meshes are closed (6 open edges in all), against
   OCCT's 101 (77 open edges), at the same accuracy (median volume error 5.6e-4 and 5.7e-4).
@@ -60,18 +60,18 @@ number here can be measured again.
 ## Where Nano is worse
 
 - **Large imported STEP files are slower** in the WebAssembly build: a 4,121-face robot
-  arm imports in 12.1 s against OCCT's 5.4 s, a 10,504-face suspension in 16.5 s against
-  11.0 s. Native Nano takes 3.0 s and 4.5 s; the shipped build is compiled for size
+  arm imports in 6.5 s against OCCT's 3.8 s, a 10,504-face suspension in 9.3 s against
+  8.7 s. Native Nano takes 1.7 s and 2.4 s; the shipped build is compiled for size
   first, and B-spline evaluation dominates these files. Exact mass properties of all the
-  robot arm's solids take 81 s against OCCT's 16 s (its default mode: 1.8 s).
-- **Mass properties against OCCT's default mode:** equal at the median (1.3 against
-  1.1 ms) and slower on 62 of 118 parts. Where a part carries long fitted curves or the
+  robot arm's solids take 57 s against OCCT's 11 s (its default mode: 0.9 s).
+- **Mass properties against OCCT's default mode:** close at the median (0.92 against
+  0.75 ms) and slower on 66 of 118 parts. Where a part carries long fitted curves or the
   offset of a rolling-ball fillet, Nano integrates them exactly, span by span: a shelled
-  filleted tee takes 378 ms against OCCT's default 13 ms (exact mode 110 ms).
+  filleted tee takes 235 ms against OCCT's default 9 ms.
 - **More triangles:** meshes at the same settings and accuracy have 1.36× OCCT's
   triangles in total (1.22× at the median).
-- **A few cases are slower:** validity checks on 25 parts, STEP read on 7 (an imported
-  shelled tee with long fitted curves reads in 0.8 s), fuses on 5. Shelling an
+- **A few cases are slower:** validity checks on 16 parts, native load on 7, STEP read on
+  2 (an imported shelled tee with long fitted curves reads in 0.6 s). Shelling an
   equal-diameter pipe cross, which both kernels fail, takes 4.8 s before Nano reports the
   failure.
 - **Fewer features in regular and occasional use:** no hidden-line views for 2D
@@ -90,39 +90,39 @@ number here can be measured again.
 Time per operation on the parts both kernels built: median, 90th percentile and maximum,
 in milliseconds. "Nano is" is the median of the per-part ratios. OCCT 8.0.1 ran natively
 through its Python bindings; Nano ran as WebAssembly in Node 22. The machine had 2 Intel
-Xeon cores at 2.1 GHz.
+Xeon cores at 2.3 GHz.
 
 | Operation | Parts | Nano p50 / p90 / max | OCCT p50 / p90 / max | Nano is | Nano slower on |
 |---|---|---|---|---|---|
-| Native save | 118 | 0.14 / 0.34 / 4.0 | 1.17 / 2.65 / 12.5 | 8.3× faster | 1 |
-| Native load | 118 | 0.11 / 0.35 / 1.0 | 0.42 / 0.83 / 2.1 | 4.1× faster | 6 |
-| STEP write | 118 | 0.66 / 2.14 / 7.7 | 7.46 / 12.95 / 41.0 | 12.6× faster | 0 |
-| STEP read | 118 | 2.13 / 13.12 / 827 | 15.80 / 39.51 / 113 | 8.3× faster | 7 |
-| Validity check | 118 | 1.12 / 4.06 / 20.5 | 2.30 / 5.37 / 19.6 | 2.2× faster | 25 |
-| Mesh (0.1 mm, 0.5 rad) | 118 | 1.51 / 5.71 / 26.9 | 5.45 / 13.38 / 68.4 | 3.4× faster | 4 |
-| Mass properties (exact) | 118 | 1.34 / 28.2 / 378 | 8.23 / 62.6 / 288 | 7.0× faster | 7 |
-| Mass properties (OCCT default) | 118 | 1.34 / 28.2 / 378 | 1.07 / 12.3 / 47.6 | equal | 62 |
-| Cut | 91 | 0.83 / 7.29 / 73.8 | 5.40 / 20.38 / 295 | 5.5× faster | 4 |
-| Fillet | 88 | 0.89 / 12.53 / 30.5 | 6.08 / 24.75 / 85.9 | 5.4× faster | 5 |
-| Fuse | 48 | 1.06 / 18.19 / 25.1 | 4.28 / 15.25 / 30.1 | 3.6× faster | 5 |
-| Chamfer | 20 | 0.48 / 10.15 / 14.6 | 2.58 / 30.10 / 40.1 | 4.1× faster | 2 |
-| Shell | 16 | 1.27 / 24.92 / 31.7 | 16.75 / 47.67 / 81.6 | 11× faster | 2 |
-| Offset | 3 | 1.57 / 2.98 / 3.0 | 4.72 / 6.61 / 6.6 | 2.6× faster | 0 |
+| Native save | 118 | 0.09 / 0.24 / 0.9 | 0.70 / 1.62 / 3.9 | 7.1× faster | 0 |
+| Native load | 118 | 0.08 / 0.23 / 0.9 | 0.28 / 0.52 / 1.1 | 4.0× faster | 7 |
+| STEP write | 118 | 0.43 / 1.91 / 5.8 | 4.57 / 7.95 / 26.9 | 10.8× faster | 1 |
+| STEP read | 118 | 1.40 / 7.15 / 619 | 10.93 / 19.72 / 73.5 | 7.8× faster | 2 |
+| Validity check | 118 | 0.67 / 2.68 / 9.5 | 1.52 / 3.31 / 14.8 | 2.2× faster | 16 |
+| Mesh (0.1 mm, 0.5 rad) | 118 | 1.07 / 3.60 / 17.6 | 3.80 / 8.56 / 32.9 | 3.7× faster | 3 |
+| Mass properties (exact) | 118 | 0.92 / 16.7 / 235 | 5.30 / 47.9 / 193 | 7.2× faster | 5 |
+| Mass properties (OCCT default) | 118 | 0.92 / 16.7 / 235 | 0.75 / 8.28 / 31.9 | 0.9× | 66 |
+| Cut | 91 | 0.56 / 6.39 / 38.7 | 3.25 / 13.96 / 143 | 5.0× faster | 3 |
+| Fillet | 88 | 0.54 / 6.20 / 13.7 | 3.52 / 13.05 / 63.9 | 5.4× faster | 2 |
+| Fuse | 48 | 0.67 / 7.97 / 13.2 | 2.68 / 12.92 / 18.0 | 3.3× faster | 0 |
+| Chamfer | 20 | 0.35 / 1.84 / 8.4 | 1.82 / 23.03 / 28.5 | 4.0× faster | 0 |
+| Shell | 16 | 0.97 / 14.22 / 19.8 | 8.99 / 35.70 / 36.5 | 9.6× faster | 2 |
+| Offset | 3 | 0.96 / 1.71 / 1.7 | 3.23 / 3.47 / 3.5 | 2.0× faster | 0 |
 
 Single-part timings (a knob, best of 5) show OCCT's native speed on simple operations:
-2.5× faster than Nano on a bore cut and mass properties; Nano is 2× faster at meshing it
-and 3.4× faster on an 8-groove cut (91 ms against 308 ms).
+3.4× faster than Nano on a bore cut and 3.6× on mass properties; Nano is 1.8× faster at
+meshing it and 3.4× faster on an 8-groove cut (43 ms against 146 ms).
 
 ## Large STEP files
 
 | | Robot arm (4,121 faces) | | Suspension (10,504 faces) | |
 |---|---|---|---|---|
 | | Nano | OCCT | Nano | OCCT |
-| Import | 12.1 s | 5.4 s | 16.5 s | 11.0 s |
+| Import | 6.5 s | 3.8 s | 9.3 s | 8.7 s |
 | Valid solids | 60 of 60 | 61 of 61 | 211 of 211 | 202 of 211 |
-| Check all solids | 1.4 s | 2.2 s | 3.6 s | 5.5 s |
-| Exact mass, all solids | 81 s | 16 s | 37 s | 35 s |
-| Process memory, peak | 162 MB | 362 MB | 208 MB | 397 MB |
+| Check all solids | 0.8 s | 1.4 s | 2.3 s | 5.1 s |
+| Exact mass, all solids | 57 s | 11 s | 31 s | 30 s |
+| Process memory, peak | 163 MB | 366 MB | 210 MB | 397 MB |
 | Kernel memory, peak | 59 MB | not separable | 125 MB | not separable |
 
 OCCT's robot arm has one solid more: a shell in the file lists the same 10 faces twice,
@@ -133,7 +133,7 @@ and OCCT's healing makes a second solid of it.
 | Measure | OCCT | Nano |
 |---|---|---|
 | Kernel loaded, one box built (whole process) | 275 MB | 49 MB |
-| Peak over all 127 parts (whole process) | 318 MB | 153 MB |
+| Peak over all 127 parts (whole process) | 321 MB | 164 MB |
 | Kernel working memory, typical part | not separable | 0.4 MB |
 | Kernel working memory, largest part | not separable | 3.5 MB |
 
@@ -146,10 +146,10 @@ memory grows but never shrinks.
 
 | Measure | OCCT | Nano |
 |---|---|---|
-| Loading the library | 951 ms | 34 ms |
-| First box after loading | 1.6 ms | 3.6 ms |
-| Whole process: load, build a box, exit | 1.34 s | 0.08 s |
-| Full benchmark run, CPU time (user + system) | 20.4 s | 23.5 s |
+| Loading the library | 791 ms | 22 ms |
+| First box after loading | 1.4 ms | 2.3 ms |
+| Whole process: load, build a box, exit | 1.14 s | 0.05 s |
+| Full benchmark run, CPU time (user + system) | 12.6 s | 15.6 s |
 | Cores used | 1 (parallel mode off) | 1 |
 
 The full run does more than build the parts: each part is also checked, meshed,
@@ -176,8 +176,8 @@ Each kernel read the STEP file the other wrote for each of the 118 parts.
 
 | | Valid | Volume against the writer's, median / max | Read time, median |
 |---|---|---|---|
-| Nano reads OCCT's files | 118 | 2e-13 / 3.2e-6 | 4.9 ms |
-| OCCT reads Nano's files | 118 | 3.9e-15 / 3.6e-4 | 23.8 ms |
+| Nano reads OCCT's files | 118 | 2e-13 / 3.2e-6 | 2.1 ms |
+| OCCT reads Nano's files | 118 | 3.9e-15 / 3.6e-4 | 9.5 ms |
 
 The largest differences are not read errors. On two L-brackets the kernels built
 different corners (their own volumes differ by 1e-5). On a shelled tee, OCCT's exact
@@ -188,9 +188,9 @@ Nano.
 
 | What | OCCT | Nano |
 |---|---|---|
-| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 886 KB |
-| Same, gzipped | 17.9 MB | 384 KB |
-| STEP files, 118 parts | 7.90 MB | 7.02 MB (74% of OCCT's at the median, smaller on 99) |
+| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 884 KB |
+| Same, gzipped | 17.9 MB | 383 KB |
+| STEP files, 118 parts | 7.90 MB | 7.00 MB (74% of OCCT's at the median, smaller on 99) |
 | Native files, 118 parts, geometry only | 2.85 MB text, 2.36 MB binary | 2.17 MB (75% of OCCT's binary at the median, smaller on 98) |
 
 Earlier versions of this table counted OCCT's native files with the meshes it stores in
@@ -244,9 +244,9 @@ cases.
 
 ## What would close the gaps
 
-1. Faster B-spline evaluation and pcurve sampling for large STEP imports (samples are
-   taken again from scratch in each refinement round), and faster exact mass properties
-   on long fitted curves.
+1. Faster large STEP imports in WebAssembly (B-spline basis evaluation is still a third
+   of the time; samples are taken again in each refinement round), and faster exact mass
+   properties on long fitted curves and large imported solids.
 2. Meshes with fewer triangles at the same accuracy.
 3. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
 4. Hidden-line views for drawings (OCCT's HLRBRep).

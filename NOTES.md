@@ -1379,3 +1379,27 @@ Still behind OCCT: large imports in the WebAssembly build (12.1 s and 16.5 s aga
 and 11.0 s; the build is compiled for size and B-spline evaluation dominates), exact mass
 of the robot arm's solids (81 s against 16 s), mass against OCCT's default mode (equal at
 the median, slower on 62 parts), 1.36× the triangles at the same mesh accuracy.
+
+## 2026-12-19: faster B-spline evaluation (large STEP imports)
+
+The thing most likely to hold a user up was importing large STEP files: in the shipped
+WebAssembly build a 4,121-face robot arm took 10 s and a 10,504-face suspension 15 s
+(import plus meshing for display; meshing is 1.5-2 s of it). Two thirds of the import is
+pcurve computation, and that is B-spline evaluation:
+- **Point-only evaluation** (`eval::point`, `curve_pt`, `curve2_pt`): `surf`, `curve` and
+  `curve2` always computed first and second derivatives, and 334 call sites read only the
+  position. The new functions run the same arithmetic for the position alone (433,258
+  points compared bit for bit on the robot arm's surfaces; closed B-splines wrap their
+  parameters as `surf` does).
+- **Basis functions with one division a term:** each N_{j,d-1}/(U_{j+d}-U_j) is shared by
+  its two neighbours of degree d (Piegl and Tiller's A2.2), with the denominators still
+  taken as knot differences so repeated knots stay exact.
+- Tried and dropped: a 4-step path follow to confirm projections before the 16-step one.
+  It changed the suspension's volume by 2.4e-5: steps that long can land on the same
+  wrong sheet as the projection, so they confirm nothing.
+
+Native imports 3.0/4.5 s to 1.7/2.4 s; WebAssembly, same machine as OCCT: robot arm 6.5 s
+against OCCT's 3.8 s (was 2.2x OCCT's time, now 1.7x), suspension 9.3 s against 8.7 s
+(was 1.5x, now 1.07x). Every other operation gained too (all 118 parts build in 0.59 s
+against OCCT's 1.75 s). Results unchanged: batteries, 20-set regression, STEP corpus.
+Package 884,181 bytes (-2.8 KB: less derivative code inlined).

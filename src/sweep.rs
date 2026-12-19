@@ -516,9 +516,9 @@ impl Framer {
                 // guide point in the normal plane, nearest (in parameter) to the last one
                 let mut best: Option<(f64, usize, f64, V3)> = None;
                 for (gi, &(c, a, b)) in self.guide.iter().enumerate() {
-                    let mut h = |u: f64| dot(sub(eval::curve(&st.g, c, u).p, p), t);
+                    let mut h = |u: f64| dot(sub(eval::curve_pt(&st.g, c, u), p), t);
                     for (u, _) in isect::roots(&mut h, a, b, 64, 1e-12) {
-                        let q = eval::curve(&st.g, c, u).p;
+                        let q = eval::curve_pt(&st.g, c, u);
                         let key = if self.gprev.1.is_nan() { dist(q, p) } else { abs(u - self.gprev.1) + if gi == self.gprev.0 { 0.0 } else { 1e9 } };
                         if best.map_or(true, |b| key < b.0) {
                             best = Some((key, gi, u, q));

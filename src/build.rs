@@ -102,7 +102,7 @@ pub(crate) fn wire_samples(st: &Store, w: S, per: usize) -> Vec<V3> {
             let f = k as f64 / per as f64;
             let f = if e.rev() { 1.0 - f } else { f };
             let t = ed.t[0] + (ed.t[1] - ed.t[0]) * f;
-            out.push(if ed.c == NONE { st.v[ed.v[0] as usize].p } else { eval::curve(&st.g, ed.c, t).p });
+            out.push(if ed.c == NONE { st.v[ed.v[0] as usize].p } else { eval::curve_pt(&st.g, ed.c, t) });
         }
     }
     out

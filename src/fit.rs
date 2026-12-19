@@ -338,7 +338,7 @@ pub fn fit_surf(g: &mut Geo, pts: &[V3], nu: usize, nv: usize, p: usize, nfit: O
     let mut e: f64 = 0.0;
     for i in 0..nu {
         for j in 0..nv {
-            e = e.max(dist(eval::surf(g, s, tu[i], tv[j]).p, pts[i * nv + j]));
+            e = e.max(dist(eval::point(g, s, tu[i], tv[j]), pts[i * nv + j]));
         }
     }
     Ok((s, e))
@@ -553,13 +553,13 @@ mod tests {
         let id = g.nurbs_curve2(3, &cps, None, &k).unwrap();
         let mut worst: f64 = 0.0;
         for (i, &s) in t.iter().enumerate() {
-            let q = eval::curve2(&g, id, s)[0];
+            let q = eval::curve2_pt(&g, id, s);
             worst = worst.max((q[0] - pts[2 * i]).abs() + (q[1] - pts[2 * i + 1]).abs());
         }
         assert!(worst < 1e-12, "{}", worst);
         // between samples the circle is approximated closely
         let mid = 0.5 * (t[20] + t[21]);
-        let q = eval::curve2(&g, id, mid)[0];
+        let q = eval::curve2_pt(&g, id, mid);
         assert!(((q[0] * q[0] + q[1] * q[1]).sqrt() - 1.0).abs() < 1e-4);
         assert!(interpolate(&[0.0, 0.0], &[0.0, 0.0], 1, 1).is_err());
     }
@@ -600,7 +600,7 @@ mod fit_tests {
             worst = worst.max(abs((q[0] - 0.0) * (q[0]) / 9.0 + q[1] * q[1] / 4.0 - 1.0)).max(abs(q[2]));
         }
         assert!(worst < 1e-14, "ellipse {}", worst);
-        assert!(dist(h.point(0.0), eval::curve(&g, c, 0.3).p) < 1e-14 && dist(h.point(1.0), eval::curve(&g, c, 4.9).p) < 1e-14);
+        assert!(dist(h.point(0.0), eval::curve_pt(&g, c, 0.3)) < 1e-14 && dist(h.point(1.0), eval::curve_pt(&g, c, 4.9)) < 1e-14);
         let l = g.line([0.0; 3], [1.0, 1.0, 0.0]).unwrap();
         let mut cs = alloc::vec![h.clone(), to_hc(&g, l, -1.0, 2.0).unwrap()];
         let poly = interp_curve(&mut g, &(0..9).map(|i| cubic(i as f64 / 8.0)).collect::<Vec<_>>(), 3).unwrap();
@@ -621,7 +621,7 @@ mod fit_tests {
         let mut w3: f64 = 0.0;
         for i in 0..=50 {
             let t = i as f64 / 50.0;
-            w3 = w3.max(dist(tr.point(t), eval::curve(&g, poly, 0.2 + 0.5 * t).p));
+            w3 = w3.max(dist(tr.point(t), eval::curve_pt(&g, poly, 0.2 + 0.5 * t)));
         }
         assert!(w3 < 1e-12, "trim {}", w3);
         std::println!("hc: ellipse {:.1e}, compat {:.1e}, trim {:.1e}", worst, w2, w3);
@@ -646,7 +646,7 @@ mod fit_tests {
         let hc = interp_curve(&mut g, &helix, 3).unwrap();
         let f = helix.as_flattened();
         let tp = chord_params(f, 3).unwrap();
-        let pe = (0..60).map(|i| dist(eval::curve(&g, hc, tp[i]).p, helix[i])).fold(0.0, f64::max);
+        let pe = (0..60).map(|i| dist(eval::curve_pt(&g, hc, tp[i]), helix[i])).fold(0.0, f64::max);
         assert!(pe < 1e-12, "{}", pe);
         // approximation: 400 noisy-free samples of a helix within 1e-4 with far fewer poles
         let dense: Vec<V3> = (0..400).map(|i| { let a = i as f64 * 0.03; [2.0 * cos(a), 2.0 * sin(a), 0.3 * a] }).collect();
@@ -655,7 +655,7 @@ mod fit_tests {
             let crate::geom::Curve::Nurbs(h) = g.curves[ac as usize] else { panic!() };
             // independent check of the reported error
             let td = chord_params(dense.as_flattened(), 3).unwrap();
-            let me = (0..400).map(|i| dist(eval::curve(&g, ac, td[i]).p, dense[i])).fold(0.0, f64::max);
+            let me = (0..400).map(|i| dist(eval::curve_pt(&g, ac, td[i]), dense[i])).fold(0.0, f64::max);
             assert!(me <= tol && (me - err).abs() < 1e-12, "tol {} err {} {}", tol, me, err);
             assert!(h.n[0] < 400);
             std::println!("approx helix tol {:.0e}: {} poles, max error {:.2e}", tol, h.n[0], me);
@@ -671,7 +671,7 @@ mod fit_tests {
             for j in 0..nv {
                 let tu = grid_params(&grid, nu, nv, 0).unwrap();
                 let tv = grid_params(&grid, nu, nv, 1).unwrap();
-                se = se.max(dist(eval::surf(&g, s, tu[i], tv[j]).p, grid[i * nv + j]));
+                se = se.max(dist(eval::point(&g, s, tu[i], tv[j]), grid[i * nv + j]));
             }
         }
         assert!(se < 1e-12, "surf interp {}", se);

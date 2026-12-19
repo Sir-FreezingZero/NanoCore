@@ -713,7 +713,7 @@ impl<'a> B<'a> {
                                 },
                             };
                             for (ta, tb, _) in xs {
-                                let p = eval::curve(&self.st.g, ed.c, ta).p;
+                                let p = eval::curve_pt(&self.st.g, ed.c, ta);
 #[cfg(feature = "debug")]
                                 unsafe {
                                     SRC = 1;
@@ -844,7 +844,7 @@ impl<'a> B<'a> {
                 if tb - ta <= 1e-12 * (1.0 + abs(ta)) {
                     continue;
                 }
-                let m = eval::curve(&self.st.g, ed.c, 0.5 * (ta + tb)).p;
+                let m = eval::curve_pt(&self.st.g, ed.c, 0.5 * (ta + tb));
                 let ne = if unchanged {
                     e
                 } else {
@@ -998,7 +998,7 @@ impl<'a> B<'a> {
                             _ => isect::curve_curve(&fa_, brs[i].t, &fb_, brs[j].t, tol),
                         };
                         for (ti, tj, _) in xs {
-                            let p = eval::curve(&self.st.g, ci, ti).p;
+                            let p = eval::curve_pt(&self.st.g, ci, ti);
 #[cfg(feature = "debug")]
                             unsafe {
                                 SRC = 3;
@@ -1140,11 +1140,11 @@ impl<'a> B<'a> {
         // end it meets, even when the projection found the vertex at the other end only
         if !br.closed {
             for te in br.t {
-                let pe = eval::curve(&self.st.g, br.c, te).p;
+                let pe = eval::curve_pt(&self.st.g, br.c, te);
                 let g = &self.st.g;
                 // the same point again only if the curve goes away in between
                 let near = |x: &(f64, u32)| dist(self.st.v[x.1 as usize].p, pe) <= 10.0 * tol + self.st.v[x.1 as usize].tol;
-                let away = |x: &(f64, u32)| dist(eval::curve(g, br.c, 0.5 * (x.0 + te)).p, pe) > 10.0 * tol + self.st.v[x.1 as usize].tol;
+                let away = |x: &(f64, u32)| dist(eval::curve_pt(g, br.c, 0.5 * (x.0 + te)), pe) > 10.0 * tol + self.st.v[x.1 as usize].tol;
                 if ps.iter().any(|x| near(x) && !away(x)) {
                     continue;
                 }
@@ -1192,7 +1192,7 @@ impl<'a> B<'a> {
         let mut segs: Vec<(f64, f64, u32, u32)> = Vec::new();
         if br.closed {
             if ps.is_empty() {
-                let p = eval::curve(g, br.c, br.t[0]).p;
+                let p = eval::curve_pt(g, br.c, br.t[0]);
                 segs.push((br.t[0], br.t[1], NONE, NONE));
                 let _ = p;
             } else {
@@ -1223,7 +1223,7 @@ impl<'a> B<'a> {
                 } else if tb - per <= br.t[0] + eps {
                     s2.push((ta, br.t[1], va, vb));
                 } else {
-                    let w = self.vtx(eval::curve(&self.st.g, br.c, br.t[0]).p)?;
+                    let w = self.vtx(eval::curve_pt(&self.st.g, br.c, br.t[0]))?;
                     s2.push((ta, br.t[1], va, w));
                     s2.push((br.t[0], tb - per, w, vb));
                 }
@@ -1234,7 +1234,7 @@ impl<'a> B<'a> {
             if tb - ta <= 1e-12 * (1.0 + abs(ta)) {
                 continue;
             }
-            let m = eval::curve(&self.st.g, br.c, 0.5 * (ta + tb)).p;
+            let m = eval::curve_pt(&self.st.g, br.c, 0.5 * (ta + tb));
             let ok = |x: usize, st: &Store, faces: &[FInfo]| -> bool {
                 let (u, v, _) = eval::invert(&st.g, faces[x].s, m, None, [-1e9, 1e9, -1e9, 1e9]);
                 in_face(st, &faces[x], [u, v], m, 10.0 * tol) != 0
@@ -1247,7 +1247,7 @@ impl<'a> B<'a> {
                 SRC = 4;
             }
             let (va, vb) = if va == NONE {
-                let v = self.vtx(eval::curve(&self.st.g, br.c, ta).p)?;
+                let v = self.vtx(eval::curve_pt(&self.st.g, br.c, ta))?;
                 (v, v)
             } else {
                 (va, vb)
@@ -1291,7 +1291,7 @@ impl<'a> B<'a> {
             for &(pid, ..) in &self.epieces[slot as usize].clone() {
                 let pe = self.pieces[pid as usize].e;
                 let ed = self.st.e[pe.i()];
-                let m = eval::curve(&self.st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
+                let m = eval::curve_pt(&self.st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
                 let fi = &self.faces[fidx as usize];
                 let (u, v, _) = eval::invert(&self.st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
                 if in_face(self.st, fi, [u, v], m, 10.0 * self.tol) != 0 && !self.inner[fidx as usize].contains(&pid) {
@@ -1316,7 +1316,7 @@ impl<'a> B<'a> {
         if per[0] > 0.0 || per[1] > 0.0 {
             let ed = self.st.e[pe.i()];
             let g = &self.st.g;
-            let mid = eval::curve2(g, c2, 0.5 * (ed.t[0] + ed.t[1]))[0];
+            let mid = eval::curve2_pt(g, c2, 0.5 * (ed.t[0] + ed.t[1]));
             let lift = |q: V2, at: V2| -> V2 {
                 [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }]
             };
@@ -1325,7 +1325,7 @@ impl<'a> B<'a> {
                 let m = [mid[0] + sh[0], mid[1] + sh[1]];
                 m[0] >= fi_.uvb[0] - 1e-9 && m[0] <= fi_.uvb[1] + 1e-9 && m[1] >= fi_.uvb[2] - 1e-9 && m[1] <= fi_.uvb[3] + 1e-9 && mass::inside_uv(&fi_.loops, m)
             };
-            let mut cands: Vec<V2> = anchors.iter().map(|&(t, at)| lift(eval::curve2(g, c2, t)[0], at)).collect();
+            let mut cands: Vec<V2> = anchors.iter().map(|&(t, at)| lift(eval::curve2_pt(g, c2, t), at)).collect();
             let b = fi_.uvb;
             cands.push(lift(mid, [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])]));
             let sh = cands.iter().copied().find(|&sh| inside(sh)).unwrap_or(cands[0]);
@@ -1344,7 +1344,7 @@ impl<'a> B<'a> {
         // whole periods, so it is the one within half a period of `at` in each periodic
         // parameter (in the others it is the same curve)
         let same_lift = |g: &crate::geom::Geo, c: u32| {
-            let q = eval::curve2(g, c, t)[0];
+            let q = eval::curve2_pt(g, c, t);
             (0..2).all(|k| !(per[k] > 0.0) || abs(q[k] - at[k]) < 0.5 * per[k])
         };
         if let Some(pc) = self.st.pcurve(pe, s) {
@@ -1355,12 +1355,12 @@ impl<'a> B<'a> {
             }
             if pc[1] != NONE {
                 // both lifts taken and neither starts here: a third lift
-                let q = eval::curve2(&self.st.g, pc[0], t)[0];
+                let q = eval::curve2_pt(&self.st.g, pc[0], t);
                 let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
                 return crate::pcurve::shifted(&mut self.st.g, pc[0], sh);
             }
             // a second lift: make the pair
-            let q = eval::curve2(&self.st.g, pc[0], t)[0];
+            let q = eval::curve2_pt(&self.st.g, pc[0], t);
             let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
             let c2 = crate::pcurve::shifted(&mut self.st.g, pc[0], sh)?;
             let pair = if reversed { [pc[0], c2] } else { [c2, pc[0]] };
@@ -1378,7 +1378,7 @@ impl<'a> B<'a> {
         // is known; no inside test, which is ambiguous for a piece along the old face's
         // own seam boundary)
         let c = crate::pcurve::compute(self.st, pe, s)?;
-        let q = eval::curve2(&self.st.g, c, t)[0];
+        let q = eval::curve2_pt(&self.st.g, c, t);
         let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
         let c = crate::pcurve::shifted(&mut self.st.g, c, sh)?;
         self.st.add_pcurve(pe, s, [c, NONE])?;
@@ -1399,9 +1399,9 @@ impl<'a> B<'a> {
                 continue;
             }
             // within the edge's tolerance in space of the iso-line at every sample
-            let xm = eval::curve2(g, c2, 0.5 * (ed.t[0] + ed.t[1]))[0][k];
+            let xm = eval::curve2_pt(g, c2, 0.5 * (ed.t[0] + ed.t[1]))[k];
             let on = (0..=8).all(|i| {
-                let q = eval::curve2(g, c2, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0)[0];
+                let q = eval::curve2_pt(g, c2, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0);
                 let sd = eval::surf(g, fi_.s, q[0], q[1]);
                 abs(q[k] - xm) * len(if k == 0 { sd.su } else { sd.sv }) <= self.tol + ed.tol
             });
@@ -1410,7 +1410,7 @@ impl<'a> B<'a> {
             }
             // at the seam (the face's period boundary), within the tolerance in space
             // (measured at the middle: an end may be a pole, where every u is the point)
-            let qm = eval::curve2(g, c2, 0.5 * (ed.t[0] + ed.t[1]))[0];
+            let qm = eval::curve2_pt(g, c2, 0.5 * (ed.t[0] + ed.t[1]));
             let l = lo + p * round((qm[k] - lo) / p);
             let sdm = eval::surf(g, fi_.s, qm[0], qm[1]);
             if abs(qm[k] - l) * len(if k == 0 { sdm.su } else { sdm.sv }) > self.tol + ed.tol {
@@ -1427,8 +1427,8 @@ impl<'a> B<'a> {
     }
 
     fn half(&self, e: S, c2: u32, t: [f64; 2], va: u32, vb: u32) -> Half {
-        let a = eval::curve2(&self.st.g, c2, t[0])[0];
-        let b = eval::curve2(&self.st.g, c2, t[1])[0];
+        let a = eval::curve2_pt(&self.st.g, c2, t[0]);
+        let b = eval::curve2_pt(&self.st.g, c2, t[1]);
         Half { e, c2, t, a, b, va, vb }
     }
 
@@ -1469,11 +1469,11 @@ impl<'a> B<'a> {
                     // (matched at the piece's middle: an end may be a pole, where u is
                     // arbitrary; the old edge's parameter there by projection)
                     let tm = 0.5 * (tt[0] + tt[1]);
-                    let pm = eval::curve(&self.st.g, ped.c, tm).p;
+                    let pm = eval::curve_pt(&self.st.g, ped.c, tm);
                     let oc = self.st.e[u.e.i()].c;
                     let (lo, hi) = (min(ota, otb), max(ota, otb));
                     let to = if oc != NONE { eval::project_curve(&self.st.g, oc, lo, hi, pm).0 } else { 0.5 * (ota + otb) };
-                    let at = eval::curve2(&self.st.g, u.c2, to)[0];
+                    let at = eval::curve2_pt(&self.st.g, u.c2, to);
                     self.pc_lift(pc.e, s, tm, at, !fwd, fi)?
                 };
                 bnd.push(pc.e.idx());
@@ -1496,8 +1496,8 @@ impl<'a> B<'a> {
             // on its left (going +v at the upper u lift, -v at the lower; for a seam in v,
             // -u at the upper v lift, +u at the lower)
             if let Some((k, lo, hi)) = self.on_seam_iso(fi, pc.e, c2) {
-                let (a, b) = (eval::curve2(&self.st.g, c2, ed.t[0])[0], eval::curve2(&self.st.g, c2, ed.t[1])[0]);
-                let x = eval::curve2(&self.st.g, c2, 0.5 * (ed.t[0] + ed.t[1]))[0][k];
+                let (a, b) = (eval::curve2_pt(&self.st.g, c2, ed.t[0]), eval::curve2_pt(&self.st.g, c2, ed.t[1]));
+                let x = eval::curve2_pt(&self.st.g, c2, 0.5 * (ed.t[0] + ed.t[1]))[k];
                 let shift = |to: f64| if k == 0 { [to - x, 0.0] } else { [0.0, to - x] };
                 // the forward half's run along the seam
                 let up = if k == 0 { b[1] > a[1] } else { b[0] < a[0] };
@@ -1594,7 +1594,7 @@ impl<'a> B<'a> {
         // the point and whether the half ended inside the disc
         let exit = |h: &Half, from_end: bool, p: V2, un: V2, rho: f64| -> (V2, bool) {
             let (t0, t1) = if from_end { (h.t[1], h.t[0]) } else { (h.t[0], h.t[1]) };
-            let at = |t: f64| eval::curve2(g, h.c2, t)[0];
+            let at = |t: f64| eval::curve2_pt(g, h.c2, t);
             let f = |q: V2| { let (x, y) = ((q[0] - p[0]) / un[0], (q[1] - p[1]) / un[1]); sqrt(x * x + y * y) };
             // outward in halving steps from the node, then to the crossing by regula falsi
             // (Illinois: the end kept twice has its value halved), the bracket kept
@@ -1766,7 +1766,7 @@ impl<'a> B<'a> {
                     crate::geom::Curve2::Nurbs(_) => 32,
                 };
                 for i in 0..ns {
-                    out.push(eval::curve2(g, h.c2, h.t[0] + (h.t[1] - h.t[0]) * i as f64 / ns as f64)[0]);
+                    out.push(eval::curve2_pt(g, h.c2, h.t[0] + (h.t[1] - h.t[0]) * i as f64 / ns as f64));
                 }
             }
             out
@@ -1977,7 +1977,7 @@ impl<'a> B<'a> {
                     let sep = 0.25 * cands[0].0;
                     let alt = cands.iter().filter(|x| x.0 < 0.0).take(6).chain(cands.iter().skip(1).filter(|x| x.0 > 0.0).take(2));
                     for &(_, w) in alt.filter(|x| d2(x.1, uv) > sep * sep && abs(x.0) > 0.05 * cands[0].0) {
-                        let q = eval::surf(&self.st.g, info.s, w[0], w[1]).p;
+                        let q = eval::point(&self.st.g, info.s, w[0], w[1]);
                         let (c2, i2) = classify_in(self.st, owned, q, self.tol * 10.0);
                         if c2 != 2 {
                             (c, idx) = (c2, i2);
@@ -2216,7 +2216,7 @@ impl<'a> B<'a> {
         // (angle, material ahead (counter-clockwise about t), index). The direction
         // into each face is taken to a point a short way inside it (not the tangent),
         // so faces tangent along the edge are still ordered by their curvature.
-        let elen = dist(eval::curve(&self.st.g, ed.c, ed.t[0]).p, cd.p) + dist(eval::curve(&self.st.g, ed.c, ed.t[1]).p, cd.p);
+        let elen = dist(eval::curve_pt(&self.st.g, ed.c, ed.t[0]), cd.p) + dist(eval::curve_pt(&self.st.g, ed.c, ed.t[1]), cd.p);
         let delta = 1e-3 * elen.max(1e-6);
         let mut a: Vec<(f64, bool, usize)> = Vec::new();
         for (k, &u) in grp.iter().enumerate() {
@@ -2237,7 +2237,7 @@ impl<'a> B<'a> {
             let left = [-d2_[1], d2_[0]];
             let l3 = len(add(scale(se.su, left[0]), scale(se.sv, left[1]))).max(1e-300);
             let qq = [q[0][0] + left[0] * delta / l3, q[0][1] + left[1] * delta / l3];
-            let w = sub(eval::surf(&self.st.g, s, qq[0], qq[1]).p, cd.p);
+            let w = sub(eval::point(&self.st.g, s, qq[0], qq[1]), cd.p);
             let into = sub(w, scale(t, dot(w, t)));
             let ang = atan2(dot(into, y), dot(into, x));
             // material of the solid lies opposite to n; ahead if rotating from `into`

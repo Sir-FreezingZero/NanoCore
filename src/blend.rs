@@ -173,7 +173,7 @@ fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
     let ed = st.e[e.i()];
     let c = ed.c;
     let t0 = ed.t[0];
-    let p0 = eval::curve(&st.g, c, t0).p;
+    let p0 = eval::curve_pt(&st.g, c, t0);
     let (n1, i1) = frame_at(st, &uses[0], e, t0)?;
     let (n2_, i2) = frame_at(st, &uses[1], e, t0)?;
     let convex = dot(i1, n2_) < 0.0;
@@ -545,15 +545,15 @@ fn edge_to_circle(st: &Store, x: S, c: V3, z: V3, r: f64) -> Option<f64> {
     // the range of the distance from the centre over the edge
     let (lo, hi) = match g.curves[xd.c as usize] {
         Curve::Line { .. } => {
-            let (p, q) = (eval::curve(g, xd.c, xd.t[0]).p, eval::curve(g, xd.c, xd.t[1]).p);
+            let (p, q) = (eval::curve_pt(g, xd.c, xd.t[0]), eval::curve_pt(g, xd.c, xd.t[1]));
             let pq = sub(q, p);
             let t = clamp(dot(sub(c, p), pq) / dot(pq, pq).max(1e-300), 0.0, 1.0);
             (rad(madd(p, pq, t)), max(rad(p), rad(q)))
         }
         Curve::Conic { f, a, b } if abs(a - b) <= 1e-12 * a => {
-            let (mut lo, mut hi) = (rad(eval::curve(g, xd.c, xd.t[0]).p), rad(eval::curve(g, xd.c, xd.t[1]).p));
+            let (mut lo, mut hi) = (rad(eval::curve_pt(g, xd.c, xd.t[0])), rad(eval::curve_pt(g, xd.c, xd.t[1])));
             lo = min(lo, hi);
-            hi = max(hi, rad(eval::curve(g, xd.c, xd.t[0]).p));
+            hi = max(hi, rad(eval::curve_pt(g, xd.c, xd.t[0])));
             // the arc's points nearest and farthest from the centre, where on the arc
             let w = sub(c, f.o);
             let w = sub(w, scale(f.z, dot(w, f.z)));
@@ -745,8 +745,8 @@ fn isolated_rim(st: &mut Store, cur: S, e: S, b: Blend, rf: Option<S>) -> R<Opti
         let Some(epc) = st.pcurve(e, s) else { no!(222) };
         let c2 = crate::pcurve::compute(st, cc[k], s)?;
         let cd = st.e[cc[k].i()];
-        let (ea, eb) = (eval::curve2(&st.g, epc[0], ed.t[0])[0], eval::curve2(&st.g, epc[0], ed.t[1])[0]);
-        let (ca, cb) = (eval::curve2(&st.g, c2, cd.t[0])[0], eval::curve2(&st.g, c2, cd.t[1])[0]);
+        let (ea, eb) = (eval::curve2_pt(&st.g, epc[0], ed.t[0]), eval::curve2_pt(&st.g, epc[0], ed.t[1]));
+        let (ca, cb) = (eval::curve2_pt(&st.g, c2, cd.t[0]), eval::curve2_pt(&st.g, c2, cd.t[1]));
         let per = eval::periods(&st.g, s);
         let mut sh = [0.0; 2];
         for j in 0..2 {
@@ -835,7 +835,7 @@ fn loop_area(st: &Store, lp: &[S]) -> V3 {
         for j in 0..8 {
             let k = j as f64 / 8.0;
             let t = if u.rev() { ed.t[1] - (ed.t[1] - ed.t[0]) * k } else { ed.t[0] + (ed.t[1] - ed.t[0]) * k };
-            pts.push(eval::curve(&st.g, ed.c, t).p);
+            pts.push(eval::curve_pt(&st.g, ed.c, t));
         }
     }
     let mut a = [0.0; 3];
@@ -917,7 +917,7 @@ fn loop_pcurves(st: &mut Store, s: u32, lp: &[S], wrev: bool) -> R<bool> {
     }
     let ends = |st: &Store, x: S, c: u32| -> (V2, V2) {
         let ed = st.e[x.i()];
-        let (a, b) = (eval::curve2(&st.g, c, ed.t[0])[0], eval::curve2(&st.g, c, ed.t[1])[0]);
+        let (a, b) = (eval::curve2_pt(&st.g, c, ed.t[0]), eval::curve2_pt(&st.g, c, ed.t[1]));
         if x.rev() { (b, a) } else { (a, b) }
     };
     let n = lp.len();
@@ -980,7 +980,7 @@ fn curve_gap(st: &Store, z: S, e: S, tol: f64) -> Option<f64> {
     let mut m = f64::INFINITY;
     for (a, b) in [(zd, ed), (ed, zd)] {
         for t in a.t {
-            m = min(m, foot(b.c, b.t, eval::curve(g, a.c, t).p));
+            m = min(m, foot(b.c, b.t, eval::curve_pt(g, a.c, t)));
         }
     }
     let mut pairs: Vec<(V3, (u32, [f64; 2]), (u32, [f64; 2]))> = Vec::new();
@@ -1023,7 +1023,7 @@ fn in_strip(st: &Store, z: S, o: V3, d: V3, l: [f64; 2], w: V3, reach: f64, m: f
     }
     let loc = |p: V3| [dot(sub(p, o), d), dot(sub(p, o), w)];
     let inside = |q: [f64; 2]| q[0] >= l[0] - m && q[0] <= l[1] + m && q[1] >= -m && q[1] <= reach + m;
-    let (a, b) = (eval::curve(&st.g, zd.c, zd.t[0]).p, eval::curve(&st.g, zd.c, zd.t[1]).p);
+    let (a, b) = (eval::curve_pt(&st.g, zd.c, zd.t[0]), eval::curve_pt(&st.g, zd.c, zd.t[1]));
     if inside(loc(a)) || inside(loc(b)) {
         return Some(true);
     }
@@ -1122,7 +1122,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
         if xd.c == NONE || xd.v[0] == xd.v[1] || !matches!(st.g.curves[xd.c as usize], Curve::Line { .. }) {
             return None;
         }
-        let (a, c) = (eval::curve(&st.g, xd.c, xd.t[0]).p, eval::curve(&st.g, xd.c, xd.t[1]).p);
+        let (a, c) = (eval::curve_pt(&st.g, xd.c, xd.t[0]), eval::curve_pt(&st.g, xd.c, xd.t[1]));
         let l = dist(a, c);
         Some((a, unit(sub(c, a), 1e-300)?, l))
     };
@@ -1808,7 +1808,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
                 let ang = |p: V3| { let l = fr.to_local(p); atan2(l[1] / mb, l[0] / ma) };
                 let cc = st.g.conic(fr, ma, mb)?;
                 let (ta, tc) = (ang(a), ang(c));
-                if dist(eval::curve(&st.g, cc, ta).p, a) > tol || dist(eval::curve(&st.g, cc, tc).p, c) > tol {
+                if dist(eval::curve_pt(&st.g, cc, ta), a) > tol || dist(eval::curve_pt(&st.g, cc, tc), c) > tol {
                     no!(92);
                 }
                 if ta < tc { st.edge(cc, ta, tc, va, vc, 0.0)? } else { st.edge(cc, tc, ta, vc, va, 0.0)? }
@@ -1841,7 +1841,7 @@ fn network(st: &mut Store, cur: S, es: &[S], rfs: &[Option<S>], b: Blend) -> R<O
                     (t0, t1, _) = span(&fr);
                 }
                 let cc = st.g.conic(fr, ma, mb)?;
-                if dist(eval::curve(&st.g, cc, t0).p, a) > tol || dist(eval::curve(&st.g, cc, t1).p, c) > tol {
+                if dist(eval::curve_pt(&st.g, cc, t0), a) > tol || dist(eval::curve_pt(&st.g, cc, t1), c) > tol {
                     no!(83);
                 }
                 st.edge(cc, t0, t1, va, vc, 0.0)?
@@ -2401,7 +2401,7 @@ fn refind(st: &Store, solid: S, geo: &[(u32, [f64; 2])], rad: f64) -> Vec<S> {
         if ed.c == NONE {
             continue;
         }
-        let ps = [0.2, 0.5, 0.8].map(|k| eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * k).p);
+        let ps = [0.2, 0.5, 0.8].map(|k| eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * k));
         let on = geo.iter().any(|(c, t)| ps.iter().all(|p| {
             let (u, d) = eval::project_curve(&st.g, *c, t[0], t[1], *p);
             d <= tol && u >= min(t[0], t[1]) - 1e-9 && u <= max(t[0], t[1]) + 1e-9
@@ -2869,7 +2869,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                         let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
                         *m = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
                         let inward = if k == 0 { ed.t[0] + 0.25 * (ed.t[1] - ed.t[0]) } else { ed.t[1] - 0.25 * (ed.t[1] - ed.t[0]) };
-                        conv_side.push((walls[0], eval::curve(&st.g, ed.c, inward).p, pv));
+                        conv_side.push((walls[0], eval::curve_pt(&st.g, ed.c, inward), pv));
                         continue;
                     }
                     if walls.len() != 1 || planes.len() != 1 || abs(dot(planes[0].z, d)) < 0.2 {
@@ -2927,7 +2927,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                         ext_
                     };
                     let inward = if k == 0 { ed.t[0] + 0.25 * len_ } else { ed.t[1] - 0.25 * len_ };
-                    side_trims.push((ws[0], eval::curve(&st.g, ed.c, inward).p, pv));
+                    side_trims.push((ws[0], eval::curve_pt(&st.g, ed.c, inward), pv));
                 }
             }
             // concave ends where two treated concave straight edges meet (a vertex of three
@@ -3086,7 +3086,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                         min(ext_ / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0])))
                     };
                     let inward = if k == 0 { ed.t[0] + 0.25 * (ed.t[1] - ed.t[0]) } else { ed.t[1] - 0.25 * (ed.t[1] - ed.t[0]) };
-                    side_trims.push((ws[0], eval::curve(&st.g, ed.c, inward).p, pv));
+                    side_trims.push((ws[0], eval::curve_pt(&st.g, ed.c, inward), pv));
                 }
             }
             let (m_ang, span) = if closed { (0.0, TAU) } else {
@@ -3119,7 +3119,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                     if xd.c == NONE {
                         continue;
                     }
-                    let m = eval::curve(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1])).p;
+                    let m = eval::curve_pt(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1]));
                     let on = infos.iter().any(|fi| {
                         let (u, w, d) = eval::invert(&st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
                         d <= tol + xd.tol && crate::boolean::in_face(st, fi, [u, w], m, tol + xd.tol) != 0
@@ -3586,8 +3586,8 @@ fn fillet_var_raw(st: &mut Store, solid: S, e: S, r0: f64, r1: f64, law: Law) ->
             return fail(Code::Unsupported, u.f.0, 2.0);
         }
     }
-    let p0 = eval::curve(&st.g, ed.c, ed.t[0]).p;
-    let p1 = eval::curve(&st.g, ed.c, ed.t[1]).p;
+    let p0 = eval::curve_pt(&st.g, ed.c, ed.t[0]);
+    let p1 = eval::curve_pt(&st.g, ed.c, ed.t[1]);
     let l = dist(p0, p1);
     let t = scale(sub(p1, p0), 1.0 / l);
     let (n1, i1) = frame_at(st, &uses[0], e, ed.t[0])?;

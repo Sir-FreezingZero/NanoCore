@@ -356,7 +356,7 @@ mod tests {
         for c in cs {
             let c2 = curve(&mut g, c, &tr2).unwrap();
             for t in [0.1, 0.5, 0.9] {
-                assert!(dist(tr2.pt(eval::curve(&g, c, t).p), eval::curve(&g, c2, t).p) < 1e-13);
+                assert!(dist(tr2.pt(eval::curve_pt(&g, c, t)), eval::curve_pt(&g, c2, t)) < 1e-13);
             }
         }
         let ss = [g.torus(f, 4.0, 1.0).unwrap(), g.revolution(cs[1], [0.0; 3], [0.0, 0.0, 1.0]).unwrap(), g.cone(f, 1.0, 0.3).unwrap()];

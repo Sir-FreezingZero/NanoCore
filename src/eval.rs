@@ -60,21 +60,20 @@ fn qdiv(a: f64, b: f64) -> f64 {
 pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; MAXP]; 3]) {
     // rows of the Cox-de Boor triangle, rolling: row d holds N_{i-d+m, d}(t), m = 0..=d;
     // only the last three rows are kept (degree p, p-1, p-2 are all the derivatives need)
+    // (each N_{j,d-1}/(U_{j+d}-U_j) is shared by its two neighbours of degree d: one
+    // division a term)
     let mut rows = [[0.0f64; MAXP]; 3];
     rows[0][0] = 1.0;
     for d in 1..=p {
         let (c, q) = (d % 3, (d - 1) % 3);
-        for m in 0..=d {
-            let j = i + m - d;
-            let mut v = 0.0;
-            if m >= 1 {
-                v += qdiv(t - u[j], u[j + d] - u[j]) * rows[q][m - 1];
-            }
-            if m < d {
-                v += qdiv(u[j + d + 1] - t, u[j + d + 1] - u[j + 1]) * rows[q][m];
-            }
-            rows[c][m] = v;
+        let mut saved = 0.0;
+        for r in 0..d {
+            // N_{i-d+1+r, d-1} over its knot span U_{i+1+r} - U_{i+1+r-d}
+            let x = qdiv(rows[q][r], u[i + 1 + r] - u[i + 1 + r - d]);
+            rows[c][r] = saved + (u[i + 1 + r] - t) * x;
+            saved = (t - u[i + 1 + r - d]) * x;
         }
+        rows[c][d] = saved;
     }
     let row = |d: usize| -> &[f64; MAXP] { &rows[d % 3] };
     // derivatives from the lower-degree rows: N' and N'' by the standard recurrences,
@@ -130,14 +129,15 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
 }
 
 /// Homogeneous NURBS curve derivatives: returns (point, d1, d2) in `dim` coords.
-fn nurbs_curve(g: &Geo, h: &Nurbs, t: f64) -> [[f64; 3]; 3] {
+/// Point and derivatives up to order `nd` (the rest zero) of a NURBS curve.
+fn nurbs_curve(g: &Geo, h: &Nurbs, t: f64, nd: usize) -> [[f64; 3]; 3] {
     let p = h.deg[0] as usize;
     let n = h.n[0] as usize;
     let (ko, nk) = h.knots_u();
     let u = &g.reals[ko..ko + nk];
     let i = span(u, n, p, t);
     let mut b = [[0.0; MAXP]; 3];
-    basis(u, i, p, t, 2, &mut b);
+    basis(u, i, p, t, nd, &mut b);
     let dim = h.dim as usize;
     let cp = h.cps();
     let wo = h.weights();
@@ -145,7 +145,7 @@ fn nurbs_curve(g: &Geo, h: &Nurbs, t: f64) -> [[f64; 3]; 3] {
     for r in 0..=p {
         let j = i - p + r;
         let w = if h.rational { g.reals[wo + j] } else { 1.0 };
-        for k in 0..3 {
+        for k in 0..=nd {
             let bk = b[k][r] * w;
             for c in 0..dim {
                 a[k][c] += bk * g.reals[cp + j * dim + c];
@@ -182,9 +182,28 @@ pub fn curve(g: &Geo, c: u32, t: f64) -> CD {
             }
         }
         Curve::Nurbs(h) => {
-            let r = nurbs_curve(g, h, t);
+            let r = nurbs_curve(g, h, t, 2);
             CD { p: r[0], d1: r[1], d2: r[2] }
         }
+    }
+}
+
+/// Position only: `curve_pt(..)` without the derivatives (the same bits).
+pub fn curve_pt(g: &Geo, c: u32, t: f64) -> V3 {
+    match &g.curves[c as usize] {
+        Curve::Nurbs(h) => nurbs_curve(g, h, t, 0)[0],
+        _ => curve(g, c, t).p,
+    }
+}
+
+/// Position only: `curve2_pt(..)` without the derivatives (the same bits).
+pub fn curve2_pt(g: &Geo, c: u32, t: f64) -> V2 {
+    match &g.curves2[c as usize] {
+        Curve2::Nurbs(h) => {
+            let r = nurbs_curve(g, h, t, 0);
+            [r[0][0], r[0][1]]
+        }
+        _ => curve2(g, c, t)[0],
     }
 }
 
@@ -201,7 +220,7 @@ pub fn curve2(g: &Geo, c: u32, t: f64) -> [V2; 3] {
             [[o[0] + p[0], o[1] + p[1]], f(-a * s, b * co), f(-a * co, -b * s)]
         }
         Curve2::Nurbs(h) => {
-            let r = nurbs_curve(g, h, t);
+            let r = nurbs_curve(g, h, t, 2);
             [[r[0][0], r[0][1]], [r[1][0], r[1][1]], [r[2][0], r[2][1]]]
         }
     }
@@ -261,6 +280,44 @@ fn rot3(a: V3, w: V3, u: f64) -> [V3; 3] {
         add(add(scale(w, -s), scale(ax, c)), scale(ap, s)),
         add(add(scale(w, -c), scale(ax, -s)), scale(ap, c)),
     ]
+}
+
+/// Position only: `surf(..).p` without the derivatives (a B-spline's with the same
+/// arithmetic, so the same bits).
+pub fn point(g: &Geo, s: u32, u: f64, v: f64) -> V3 {
+    match &g.surfs[s as usize] {
+        Surf::Nurbs(h) => {
+            // (a closed one wraps its parameters, as in `surf`)
+            let wrap = |x: f64, d: [f64; 2], on: bool| if on && (x < d[0] || x > d[1]) { d[0] + rem(x - d[0], d[1] - d[0]) } else { x };
+            let (u, v) = if h.closed == 0 { (u, v) } else { (wrap(u, g.domain(h, 0), h.closed & 1 != 0), wrap(v, g.domain(h, 1), h.closed & 2 != 0)) };
+            let (pu, pv) = (h.deg[0] as usize, h.deg[1] as usize);
+            let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
+            let (ko, nk) = h.knots_u();
+            let ku = &g.reals[ko..ko + nk];
+            let (ko, nk) = h.knots_v();
+            let kv = &g.reals[ko..ko + nk];
+            let (iu, iv) = (span(ku, nu, pu, u), span(kv, nv, pv, v));
+            let mut bu = [[0.0; MAXP]; 3];
+            let mut bv = [[0.0; MAXP]; 3];
+            basis(ku, iu, pu, u, 0, &mut bu);
+            basis(kv, iv, pv, v, 0, &mut bv);
+            let (cp, wo) = (h.cps(), h.weights());
+            let mut a = [0.0f64; 4];
+            for r in 0..=pu {
+                for t in 0..=pv {
+                    let k = (iu - pu + r) * nv + iv - pv + t;
+                    let w = if h.rational { g.reals[wo + k] } else { 1.0 };
+                    let b = bu[0][r] * bv[0][t] * w;
+                    a[0] += b * g.reals[cp + 3 * k];
+                    a[1] += b * g.reals[cp + 3 * k + 1];
+                    a[2] += b * g.reals[cp + 3 * k + 2];
+                    a[3] += b;
+                }
+            }
+            scale([a[0], a[1], a[2]], 1.0 / a[3])
+        }
+        _ => surf(g, s, u, v).p,
+    }
 }
 
 pub fn surf(g: &Geo, s: u32, u: f64, v: f64) -> SD {
@@ -400,7 +457,7 @@ pub fn periods(g: &Geo, s: u32) -> [f64; 2] {
             let d = curve_domain(g, *c);
             match &g.curves[*c as usize] {
                 Curve::Conic { .. } => [TAU, 0.0],
-                Curve::Nurbs(_) if dist(curve(g, *c, d[0]).p, curve(g, *c, d[1]).p) < 1e-9 => [d[1] - d[0], 0.0],
+                Curve::Nurbs(_) if dist(curve_pt(g, *c, d[0]), curve_pt(g, *c, d[1])) < 1e-9 => [d[1] - d[0], 0.0],
                 _ => [0.0, 0.0],
             }
         }
@@ -456,10 +513,10 @@ pub fn invert(g: &Geo, s: u32, p: V3, hint: Option<V2>, box_: [f64; 4]) -> (f64,
             // project along the direction onto the profile: 1D search on the curve
             let dm = curve_domain(g, *c);
             let dm = if dm[1] - dm[0] > 1e6 { [-1e3, 1e3] } else { dm };
-            let o = curve(g, *c, dm[0]).p;
+            let o = curve_pt(g, *c, dm[0]);
             let q = madd(p, *d, -dot(sub(p, o), *d));
             let (t, _) = project_curve(g, *c, dm[0], dm[1], q);
-            (t, dot(sub(p, curve(g, *c, t).p), *d))
+            (t, dot(sub(p, curve_pt(g, *c, t)), *d))
         }
         Surf::Revolution { c, o, a } if hint.is_none() => {
             // match height and radius on the profile, then the angle
@@ -467,7 +524,7 @@ pub fn invert(g: &Geo, s: u32, p: V3, hint: Option<V2>, box_: [f64; 4]) -> (f64,
             let dm = if dm[1] - dm[0] > 1e6 { [-1e3, 1e3] } else { dm };
             let hr = |x: V3| -> V2 { let w = sub(x, *o); let h = dot(w, *a); [h, len(madd(w, *a, -h))] };
             let target = hr(p);
-            let f = |t: f64| -> f64 { let z = hr(curve(g, *c, t).p); (z[0] - target[0]) * (z[0] - target[0]) + (z[1] - target[1]) * (z[1] - target[1]) };
+            let f = |t: f64| -> f64 { let z = hr(curve_pt(g, *c, t)); (z[0] - target[0]) * (z[0] - target[0]) + (z[1] - target[1]) * (z[1] - target[1]) };
             let mut best = (dm[0], f64::MAX);
             for i in 0..=64 {
                 let t = dm[0] + (dm[1] - dm[0]) * i as f64 / 64.0;
@@ -485,7 +542,7 @@ pub fn invert(g: &Geo, s: u32, p: V3, hint: Option<V2>, box_: [f64; 4]) -> (f64,
                 if f(m1) < f(m2) { hi = m2 } else { lo = m1 }
             }
             let t = 0.5 * (lo + hi);
-            let base = sub(curve(g, *c, t).p, *o);
+            let base = sub(curve_pt(g, *c, t), *o);
             let b = madd(base, *a, -dot(base, *a));
             let w = sub(p, *o);
             let pw = madd(w, *a, -dot(w, *a));
@@ -501,16 +558,16 @@ pub fn invert(g: &Geo, s: u32, p: V3, hint: Option<V2>, box_: [f64; 4]) -> (f64,
                     (q.0, q.1)
                 }
             };
-            return (r.0, r.1, dist(surf(g, s, r.0, r.1).p, p));
+            return (r.0, r.1, dist(point(g, s, r.0, r.1), p));
         }
     };
-    (u, v, dist(surf(g, s, u, v).p, p))
+    (u, v, dist(point(g, s, u, v), p))
 }
 
 /// Of two exact parameter candidates, the one on the surface; if both are, the one
 /// nearest the hint (periodic directions compared modulo their period).
 fn pick(g: &Geo, s: u32, p: V3, hint: Option<V2>, a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
-    let (da, db) = (dist(surf(g, s, a.0, a.1).p, p), dist(surf(g, s, b.0, b.1).p, p));
+    let (da, db) = (dist(point(g, s, a.0, a.1), p), dist(point(g, s, b.0, b.1), p));
     let tol = 1e-9 * (1.0 + len(p));
     if da > db + tol {
         return b;
@@ -633,7 +690,7 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
             // into [t0, t0 + 2 PI): in range when not past t1
             let t = t0 + rem(t - t0, TAU);
             let t = if full || t <= t1 { t } else if t - t1 < t0 + TAU - t { t1 } else { t0 };
-            let d = dist(curve(g, c, t).p, q);
+            let d = dist(curve_pt(g, c, t), q);
             if d < bd {
                 bd = d;
                 bt = t;
@@ -646,7 +703,7 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
     let (mut bt, mut bd) = (t0, f64::MAX);
     for i in 0..=n_ {
         let t = t0 + (t1 - t0) * i as f64 / n_ as f64;
-        let d = dist(curve(g, c, t).p, q);
+        let d = dist(curve_pt(g, c, t), q);
         if d < bd {
             bd = d;
             bt = t;
@@ -657,13 +714,13 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
     let full = matches!(g.curves[c as usize], Curve::Conic { .. }) && t1 - t0 >= TAU * (1.0 - 1e-12);
     let (mut t, d) = newton_curve(g, c, t0, t1, q, bt, full);
     // a closed curve met at its start/end: the foot may lie just inside the other end
-    if !full && (t == t0 || t == t1) && dist(curve(g, c, t0).p, curve(g, c, t1).p) <= 1e-9 * (1.0 + bd) {
+    if !full && (t == t0 || t == t1) && dist(curve_pt(g, c, t0), curve_pt(g, c, t1)) <= 1e-9 * (1.0 + bd) {
         let (u, e) = newton_curve(g, c, t0, t1, q, t0 + t1 - t, false);
         if e < d {
             t = u;
         }
     }
-    let d = dist(curve(g, c, t).p, q);
+    let d = dist(curve_pt(g, c, t), q);
     if d < bd { (t, d) } else { (bt, bd) }
 }
 
@@ -677,12 +734,12 @@ pub fn curve_hull(g: &Geo, c: u32, t0: f64, t1: f64) -> Option<[f64; 6]> {
     };
     match &g.curves[c as usize] {
         Curve::Line { .. } => {
-            grow(&curve(g, c, t0).p);
-            grow(&curve(g, c, t1).p);
+            grow(&curve_pt(g, c, t0));
+            grow(&curve_pt(g, c, t1));
         }
         Curve::Conic { f, a, b: bb } => {
-            grow(&curve(g, c, t0).p);
-            grow(&curve(g, c, t1).p);
+            grow(&curve_pt(g, c, t0));
+            grow(&curve_pt(g, c, t1));
             // each coordinate's extremes in range
             let y = f.y();
             for k in 0..3 {
@@ -690,7 +747,7 @@ pub fn curve_hull(g: &Geo, c: u32, t0: f64, t1: f64) -> Option<[f64; 6]> {
                 for j in -4..=4 {
                     let t = base + PI * j as f64;
                     if t > t0 && t < t1 {
-                        grow(&curve(g, c, t).p);
+                        grow(&curve_pt(g, c, t));
                     }
                 }
             }
@@ -726,7 +783,7 @@ pub(crate) fn newton_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3, mut t: f64,
         }
         t = nt;
     }
-    (t, dist(curve(g, c, t).p, q))
+    (t, dist(curve_pt(g, c, t), q))
 }
 
 /// Closest (u, v) on surface s within the box `r` = [u0, u1, v0, v1] to q: (u, v, dist).
@@ -759,7 +816,7 @@ pub fn project_surf_n(g: &Geo, s: u32, r: [f64; 4], q: V3, cap: usize) -> (f64, 
         for j in 0..=nv {
             let u = r[0] + (r[1] - r[0]) * i as f64 / nu as f64;
             let v = r[2] + (r[3] - r[2]) * j as f64 / nv as f64;
-            let d = dist(surf(g, s, u, v).p, q);
+            let d = dist(point(g, s, u, v), q);
             if d < seeds[3].2 {
                 // insertion into the 4 best seeds
                 let mut k = 3;
@@ -810,7 +867,7 @@ pub fn project_surf_n(g: &Geo, s: u32, r: [f64; 4], q: V3, cap: usize) -> (f64, 
                 break;
             }
         }
-        let d = dist(surf(g, s, u, v).p, q);
+        let d = dist(point(g, s, u, v), q);
         if d < best.2 {
             best = (u, v, d);
         }
@@ -857,7 +914,7 @@ mod tests {
         let p = [-1.5, 0.3, 0.4];
         let (u, v, d) = invert(&g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
         assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v), "u {} v {}", u, v);
-        let foot = surf(&g, s, u, v).p;
+        let foot = point(&g, s, u, v);
         assert!(abs(foot[1] - 0.3) < 1e-12 && abs(foot[2] - 0.4) < 1e-12 && abs(d - abs(-1.5 - foot[0])) < 1e-12, "{:?} {}", foot, d);
     }
 
@@ -918,22 +975,22 @@ mod tests {
             let s1: f64 = b[1][..4].iter().sum();
             assert!((s - 1.0).abs() < 1e-14 && s1.abs() < 1e-12, "t {} sum {} {}", t, s, s1);
         }
-        assert_eq!(curve(&g, c, 0.0).p, pts[0]);
-        assert!(dist(curve(&g, c, 1.0).p, pts[6]) < 1e-14);
+        assert_eq!(curve_pt(&g, c, 0.0), pts[0]);
+        assert!(dist(curve_pt(&g, c, 1.0), pts[6]) < 1e-14);
         // derivative check
         let h = 1e-6;
         for t in [0.1, 0.4, 0.8] {
             let k = curve(&g, c, t);
-            let d = scale(sub(curve(&g, c, t + h).p, curve(&g, c, t - h).p), 0.5 / h);
+            let d = scale(sub(curve_pt(&g, c, t + h), curve_pt(&g, c, t - h)), 0.5 / h);
             assert!(dist(d, k.d1) < 1e-6 * len(k.d1));
         }
         // projection recovers a parameter
-        let q = add(curve(&g, c, 0.42).p, [0.0, 0.0, 0.5]);
+        let q = add(curve_pt(&g, c, 0.42), [0.0, 0.0, 0.5]);
         let (t, d) = project_curve(&g, c, 0.0, 1.0, q);
         assert!((t - 0.42).abs() < 1e-9 && (d - 0.5).abs() < 1e-12, "{} {}", t, d);
         // surface projection on a torus
         let to = g.torus(Frame::WORLD, 5.0, 1.0).unwrap();
-        let q = add(surf(&g, to, 0.8, 1.1).p, scale(unit(normal(&surf(&g, to, 0.8, 1.1)), 0.0).unwrap(), 0.25));
+        let q = add(point(&g, to, 0.8, 1.1), scale(unit(normal(&surf(&g, to, 0.8, 1.1)), 0.0).unwrap(), 0.25));
         let (u, v, d) = project_surf(&g, to, [0.0, TAU, 0.0, TAU], q);
         assert!((u - 0.8).abs() < 1e-9 && (v - 1.1).abs() < 1e-9 && (d - 0.25).abs() < 1e-12);
     }

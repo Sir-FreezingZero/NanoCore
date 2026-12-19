@@ -85,7 +85,7 @@ fn edge_params(st: &Store, e: S, defl: f64, ang: f64) -> Vec<f64> {
 fn refine(g: &crate::geom::Geo, c: u32, a: f64, b: f64, defl: f64, ang: f64, depth: u32, out: &mut Vec<f64>) {
     let (pa, pb) = (eval::curve(g, c, a), eval::curve(g, c, b));
     let m = 0.5 * (a + b);
-    let pm = eval::curve(g, c, m).p;
+    let pm = eval::curve_pt(g, c, m);
     let chord = sub(pb.p, pa.p);
     let l2 = dot(chord, chord);
     let dev = if l2 > 0.0 {
@@ -650,14 +650,14 @@ fn untangle(st: &Store, root: S, eslot: &crate::build::M, ets: &mut [Vec<f64>]) 
                 let tol = ed.tol.max(st.v[ed.v[0] as usize].tol).max(st.v[ed.v[1] as usize].tol);
                 let slot = eslot.get(u.e.idx()).unwrap();
                 if ed.c == NONE {
-                    let a = eval::curve2(g, u.c2, u.t0)[0];
-                    let b = eval::curve2(g, u.c2, u.t1)[0];
+                    let a = eval::curve2_pt(g, u.c2, u.t0);
+                    let b = eval::curve2_pt(g, u.c2, u.t1);
                     sg.push(Sg { q: [a, b], tol, slot: NONE, k: 0, c: NONE, t: [0.0; 2], v: ed.v[0], exact: matches!(g.curves2[u.c2 as usize], crate::geom::Curve2::Line { .. }), ui: uvs.len() as u32, ns: 2 });
                     uvs.push(alloc::vec![a, b]);
                     continue;
                 }
                 let ts = &ets[slot as usize];
-                let qs: Vec<V2> = ts.iter().map(|&t| eval::curve2(g, u.c2, t)[0]).collect();
+                let qs: Vec<V2> = ts.iter().map(|&t| eval::curve2_pt(g, u.c2, t)).collect();
                 let exact = ts.len() == 2 && matches!(g.curves2[u.c2 as usize], crate::geom::Curve2::Line { .. });
                 for k in 1..ts.len() {
                     sg.push(Sg { q: [qs[k - 1], qs[k]], tol, slot, k: k as u32 - 1, c: ed.c, t: [ts[k - 1], ts[k]], v: NONE, exact, ui: uvs.len() as u32, ns: ts.len() as u32 });
@@ -685,7 +685,7 @@ fn untangle(st: &Store, root: S, eslot: &crate::build::M, ets: &mut [Vec<f64>]) 
                     let p = st.v[x.v as usize].p;
                     [p, p]
                 } else {
-                    [eval::curve(g, x.c, x.t[0]).p, eval::curve(g, x.c, x.t[1]).p]
+                    [eval::curve_pt(g, x.c, x.t[0]), eval::curve_pt(g, x.c, x.t[1])]
                 }
             };
             // sweep along u: chords ordered by their low u, quantised monotonically to
@@ -842,7 +842,7 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
             } else {
                 gid.push(next_gid);
                 next_gid += 1;
-                ps.push(eval::curve(g, ed.c, t).p);
+                ps.push(eval::curve_pt(g, ed.c, t));
             }
         }
         let first = (m.edge_pts.len() / 3) as u32;
@@ -882,13 +882,13 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
             let cnt = ts.len();
             if ed.c == NONE {
                 // degenerate: sample in uv with the face's steps; all map to the vertex
-                let a = eval::curve2(g, u.c2, u.t0)[0];
-                let b = eval::curve2(g, u.c2, u.t1)[0];
+                let a = eval::curve2_pt(g, u.c2, u.t0);
+                let b = eval::curve2_pt(g, u.c2, u.t1);
                 let k = (abs(b[0] - a[0]) / h[0]).max(abs(b[1] - a[1]) / h[1]);
                 let k = if k.is_finite() { (ceil(k) as usize).clamp(1, 10_000) } else { 1 };
                 for j in 0..k {
                     let t = u.t0 + (u.t1 - u.t0) * j as f64 / k as f64;
-                    uv.push(eval::curve2(g, u.c2, t)[0]);
+                    uv.push(eval::curve2_pt(g, u.c2, t));
                     gids.push(gs[0]);
                     p3.push(ps[0]);
                 }
@@ -1009,7 +1009,7 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
                 uv.push(q);
                 gids.push(next_gid);
                 next_gid += 1;
-                p3.push(eval::surf(g, s, q[0], q[1]).p);
+                p3.push(eval::point(g, s, q[0], q[1]));
             }
         }
         if uv.len() > MAX_FACE_POINTS {
@@ -1067,7 +1067,7 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
             for q in core::mem::take(&mut extra) {
                 uv.push(q);
                 gids.push(next_gid + (uv.len() - n0 - 1) as u32);
-                p3.push(eval::surf(g, s, q[0], q[1]).p);
+                p3.push(eval::point(g, s, q[0], q[1]));
                 scaled.push([q[0] * mu, q[1] * mv]);
             }
             let t2 = cdt(&scaled, &segs)?;

@@ -31,8 +31,8 @@ pub fn settle_tol(st: &mut Store, root: S) {
             let mut gap: f64 = 0.0;
             for k in 0..=n {
                 let t = u.t0 + (u.t1 - u.t0) * k as f64 / n as f64;
-                let q = eval::curve2(&st.g, u.c2, t)[0];
-                gap = gap.max(dist(eval::surf(&st.g, s, q[0], q[1]).p, eval::curve(&st.g, ed.c, t).p));
+                let q = eval::curve2_pt(&st.g, u.c2, t);
+                gap = gap.max(dist(eval::point(&st.g, s, q[0], q[1]), eval::curve_pt(&st.g, ed.c, t)));
             }
             if gap > st.tol.eff(ed.tol) {
                 st.e[u.e.i()].tol = gap * 1.05;
@@ -104,8 +104,8 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                 let mut gap: f64 = 0.0;
                 for i in 0..=8 {
                     let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0;
-                    let q = eval::curve2(g, c2, t)[0];
-                    gap = gap.max(dist(eval::surf(g, s, q[0], q[1]).p, eval::curve(g, ed.c, t).p));
+                    let q = eval::curve2_pt(g, c2, t);
+                    gap = gap.max(dist(eval::point(g, s, q[0], q[1]), eval::curve_pt(g, ed.c, t)));
                 }
                 if gap < 0.1 {
                     if gap > st.tol.eff(ed.tol) {
@@ -145,7 +145,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
             let mut lost = [false; 2];
             for i in 0..=n {
                 let t = t0 + (t1 - t0) * i as f64 / n as f64;
-                let q = eval::curve(g, ed.c, t).p;
+                let q = eval::curve_pt(g, ed.c, t);
                 let (mut u, mut v, _) = eval::invert(g, s, q, prev.or(seed), [-1e5, 1e5, -1e5, 1e5]);
                 if prev.is_none() && seed.is_none() {
                     // first sample of a non-analytic surface: global search over its domain
@@ -177,7 +177,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     // (a curve lying off the surface within its tolerance is no reason:
                     // only a jump of the distance from the previous sample past the
                     // tolerance is, however far apart the samples are)
-                    let mut d = dist(eval::surf(g, s, u, v).p, q);
+                    let mut d = dist(eval::point(g, s, u, v), q);
                     let jump = out.is_empty() || (d > 10.0 * prev_d && d > ptol);
                     // the projection agrees with following the curve: the curve lies off the
                     // surface there, no turn was skipped, and no search can do better
@@ -190,11 +190,11 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                                 let mut w = uvp;
                                 for j in 1..=m {
                                     let tj = tp + (t - tp) * j as f64 / m as f64;
-                                    let (a, b, _) = eval::invert(g, s, eval::curve(g, ed.c, tj).p, Some(w), [-1e5, 1e5, -1e5, 1e5]);
+                                    let (a, b, _) = eval::invert(g, s, eval::curve_pt(g, ed.c, tj), Some(w), [-1e5, 1e5, -1e5, 1e5]);
                                     w = [a, b];
                                 }
-                                let dm = dist(eval::surf(g, s, w[0], w[1]).p, q);
-                                if dist(eval::surf(g, s, w[0], w[1]).p, eval::surf(g, s, u, v).p) <= 1e-3 * d {
+                                let dm = dist(eval::point(g, s, w[0], w[1]), q);
+                                if dist(eval::point(g, s, w[0], w[1]), eval::point(g, s, u, v)) <= 1e-3 * d {
                                     held = true;
                                     break;
                                 }
@@ -234,7 +234,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     let out_v = if per[1] == 0.0 { side(v, dv) * dot(gap, es.sv) / len(es.sv).max(1e-300) } else { 0.0 };
                     if d > 1e-9 * (1.0 + len(q)) && out_u.max(out_v) > 0.1 * d {
                         let (wu, wv) = eval::newton_uv_ext(g, s, [u, v], q, 0.05); let w = [wu, wv];
-                        let dx = dist(eval::surf(g, s, w[0], w[1]).p, q);
+                        let dx = dist(eval::point(g, s, w[0], w[1]), q);
                         if dx < 0.5 * d {
                             u = w[0];
                             v = w[1];
@@ -307,7 +307,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     let mut d = [0.0; 2];
                     d[o] = slope;
                     // the 3D curve may sit off the surface: tolerance covers the gap
-                    let gap = smp.iter().map(|x| dist(eval::surf(g, s, x.1[0], x.1[1]).p, x.2)).fold(0.0, max);
+                    let gap = smp.iter().map(|x| dist(eval::point(g, s, x.1[0], x.1[1]), x.2)).fold(0.0, max);
                     if gap > st.tol.eff(st.e[e.i()].tol) {
                         st.e[e.i()].tol = gap * 1.05;
                         for kk in 0..2 {
@@ -337,7 +337,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
         for _round in 0..6 {
             let smp = sample(&st.g, n, seed);
             // irreducible part: distance of the 3D curve from the surface at the samples
-            let sgap = smp.iter().map(|x| dist(eval::surf(&st.g, s, x.1[0], x.1[1]).p, x.2)).fold(0.0, max);
+            let sgap = smp.iter().map(|x| dist(eval::point(&st.g, s, x.1[0], x.1[1]), x.2)).fold(0.0, max);
             let ts: Vec<f64> = smp.iter().map(|x| x.0).collect();
             let uv: Vec<f64> = smp.iter().flat_map(|x| x.1).collect();
             let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 5)?;
@@ -348,8 +348,8 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
             let mut err: f64 = 0.0;
             for i in 0..n {
                 let t = 0.5 * (ts[i] + ts[i + 1]);
-                let uv = eval::curve2(g, c2, t)[0];
-                err = err.max(dist(eval::surf(g, s, uv[0], uv[1]).p, eval::curve(g, ed.c, t).p));
+                let uv = eval::curve2_pt(g, c2, t);
+                err = err.max(dist(eval::point(g, s, uv[0], uv[1]), eval::curve_pt(g, ed.c, t)));
             }
             let err = err.max(sgap);
             if best.map_or(true, |b| err < b.1) {
@@ -385,7 +385,7 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
         Curve2::Conic { .. } => [-TAU, 2.0 * TAU],
         Curve2::Line { .. } => [-1e9, 1e9],
     };
-    let on = |g: &crate::geom::Geo, t: f64| { let q = eval::curve2(g, c2, t)[0]; eval::surf(g, s, q[0], q[1]) };
+    let on = |g: &crate::geom::Geo, t: f64| { let q = eval::curve2_pt(g, c2, t); eval::surf(g, s, q[0], q[1]) };
     // closest 2D-curve parameter to a 3D point, from a seed
     let proj = |g: &crate::geom::Geo, q: V3, seed: f64, lo: f64, hi: f64| -> f64 {
         // Gauss-Newton with the analytic derivative d/ds S(c(s)) = Su u' + Sv v'
@@ -415,7 +415,7 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
     let mut sgap: f64 = 0.0;
     for i in 0..=n {
         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
-        sgap = sgap.max(dist(on(g, t).p, eval::curve(g, ed.c, t).p));
+        sgap = sgap.max(dist(on(g, t).p, eval::curve_pt(g, ed.c, t)));
     }
     // same parameterisation as the 3D curve (checked at the edge's own parameters)
     let same = sgap <= st.tol.eff(ed.tol).max(1e-7) * 10.0;
@@ -429,8 +429,8 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
         }
         return Ok(Some(c2));
     }
-    let p0 = eval::curve(g, ed.c, ed.t[0]).p;
-    let p1 = eval::curve(g, ed.c, ed.t[1]).p;
+    let p0 = eval::curve_pt(g, ed.c, ed.t[0]);
+    let p1 = eval::curve_pt(g, ed.c, ed.t[1]);
     let per = eval::periods(g, s);
     let sbox = crate::step::read::surf_box(g, s);
     let seed_scan = |g: &crate::geom::Geo, q: V3| -> f64 {
@@ -467,7 +467,7 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
     let (s0, mut s1) = (seed_scan(g, p0), seed_scan(g, p1));
     if ed.v[0] == ed.v[1] {
         // closed edge: the 2D curve spans a full period (or its whole domain)
-        let mid = eval::curve(g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
+        let mid = eval::curve_pt(g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
         let span = match g.curves2[c2 as usize] {
             Curve2::Line { d, .. } => (0..2).filter(|&k| per[k] > 0.0 && abs(d[k]) > 1e-9).map(|k| per[k] / abs(d[k])).next().unwrap_or(0.0),
             _ => dom[1] - dom[0],
@@ -493,11 +493,11 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
         let mut sp = s0;
         for i in 0..=m {
             let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / m as f64;
-            let q = eval::curve(g, ed.c, t).p;
+            let q = eval::curve_pt(g, ed.c, t);
             let x = if i == 0 { s0 } else if i == m { s1 } else { proj(g, q, sp + (s1 - s0) / m as f64, dom[0].min(s0.min(s1)), dom[1].max(s0.max(s1))) };
             sp = x;
-            let w = eval::curve2(g, c2, x)[0];
-            gap = gap.max(dist(eval::surf(g, s, w[0], w[1]).p, q));
+            let w = eval::curve2_pt(g, c2, x);
+            gap = gap.max(dist(eval::point(g, s, w[0], w[1]), q));
             ts.push(t);
             uv.extend_from_slice(&w);
         }
@@ -512,8 +512,8 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
         let mut err = gap;
         for i in 0..m {
             let t = 0.5 * (ts[i] + ts[i + 1]);
-            let w = eval::curve2(g, r, t)[0];
-            err = err.max(dist(eval::surf(g, s, w[0], w[1]).p, eval::curve(g, ed.c, t).p));
+            let w = eval::curve2_pt(g, r, t);
+            err = err.max(dist(eval::point(g, s, w[0], w[1]), eval::curve_pt(g, ed.c, t)));
         }
         if best.map_or(true, |b| err < b.1) {
             best = Some((r, err));

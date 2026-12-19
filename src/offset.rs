@@ -224,7 +224,7 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
 /// refined to a tenth of the approximation tolerance (as image_curve).
 fn rewrap(st: &mut Store, c: u32, r0: f64, per: f64, ta: f64, tb: f64) -> R<u32> {
     let g = &st.g;
-    let at = |t: f64| eval::curve(g, c, r0 + eval::rem(t - r0, per)).p;
+    let at = |t: f64| eval::curve_pt(g, c, r0 + eval::rem(t - r0, per));
     let tol = st.tol.approx * 0.1;
     let mut n = match &g.curves[c as usize] {
         Curve::Nurbs(h) => h.n[0] as usize,
@@ -299,7 +299,7 @@ fn side(st: &Store, e: S, u: &EUse, t: f64) -> Option<(V3, V3)> {
     let s = st.f[u.f as usize].s;
     let pc = st.pcurve(e, s)?;
     let c2 = if u.back && pc[1] != NONE { pc[1] } else { pc[0] };
-    let q = eval::curve2(&st.g, c2, t)[0];
+    let q = eval::curve2_pt(&st.g, c2, t);
     let nn = natural_normal(st, s, q);
     let mut tg = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300)?;
     if u.back {
@@ -651,7 +651,7 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
             let (fa, fb) = (us[0].f, us[1].f);
             let sa = new_of(fa).map_or(st.f[fa as usize].s, |x| x.s);
             let sb = new_of(fb).map_or(st.f[fb as usize].s, |x| x.s);
-            let om = eval::curve(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
+            let om = eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
             let pm = solve_point(st, &[sa, sb], om, ltol)?;
             let mut bb = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
             mass::edge_box(st, es, &mut bb);
@@ -662,7 +662,7 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
                 if i == 4 {
                     continue;
                 }
-                let o = eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0).p;
+                let o = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0);
                 if let Ok(q) = solve_point(st, &[sa, sb], o, ltol) {
                     qs.push(q);
                 }
@@ -751,8 +751,8 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
                 let per = eval::periods(&st.g, sn);
                 if per != [0.0, 0.0] {
                     if let Some(old) = st.pcurve(es, so) {
-                        let qo = eval::curve2(&st.g, old[0], 0.5 * (ed.t[0] + ed.t[1]))[0];
-                        let qn = eval::curve2(&st.g, c2, 0.5 * (t0 + t1))[0];
+                        let qo = eval::curve2_pt(&st.g, old[0], 0.5 * (ed.t[0] + ed.t[1]));
+                        let qn = eval::curve2_pt(&st.g, c2, 0.5 * (t0 + t1));
                         let k = |i: usize| if per[i] > 0.0 { per[i] * round((qo[i] - qn[i]) / per[i]) } else { 0.0 };
                         c2 = pcurve::shifted(&mut st.g, c2, [k(0), k(1)])?;
                     }
@@ -1155,7 +1155,7 @@ fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
     let p0 = eval::curve(&st.g, c, t0);
     match st.g.curves[c as usize] {
         Curve::Line { .. } => {
-            let p1 = eval::curve(&st.g, c, t1).p;
+            let p1 = eval::curve_pt(&st.g, c, t1);
             let d = sub(p1, p0.p);
             let l = len(d);
             let f = crate::math::Frame::new(p0.p, d, None).ok_or(Error::new(Code::Degenerate, c, l))?;
@@ -1178,7 +1178,7 @@ fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
             let w = st.wire(&[ce])?;
             let disk = planar_face(st, &[w])?;
             let va = st.vertex(p0.p, 0.0)?;
-            let vb = st.vertex(eval::curve(&st.g, c, t1).p, 0.0)?;
+            let vb = st.vertex(eval::curve_pt(&st.g, c, t1), 0.0)?;
             let path = st.edge(c, t0, t1, va, vb, 0.0)?;
             let pw = st.wire(&[path])?;
             crate::sweep::sweep(st, disk, pw, crate::sweep::Mode::Frenet)
@@ -1284,7 +1284,7 @@ fn wall(st: &mut Store, a: S, b: S, s0: S, s1: S) -> R<S> {
             let c = pcurve::compute(st, e, s)?;
             let c2 = if e == s0 && s0 == s1 {
                 // seam: forward use at u = 1, reversed use at u = 0
-                let u = eval::curve2(&st.g, c, st.e[e.i()].t[0])[0][0];
+                let u = eval::curve2_pt(&st.g, c, st.e[e.i()].t[0])[0];
                 if u < 0.5 { [pcurve::shifted(&mut st.g, c, [1.0, 0.0])?, c] } else { [c, pcurve::shifted(&mut st.g, c, [-1.0, 0.0])?] }
             } else {
                 [c, NONE]

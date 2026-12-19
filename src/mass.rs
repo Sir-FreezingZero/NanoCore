@@ -364,7 +364,7 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
                     } else {
                         e2 = e1;
                     }
-                    let pm = eval::surf(g, s, 0.5 * (a[0] + a[1]), 0.5 * (b[0] + b[1])).p;
+                    let pm = eval::point(g, s, 0.5 * (a[0] + a[1]), 0.5 * (b[0] + b[1]));
                     let l = len(sub(pm, c0)) + 1.0;
                     if abs(e2[0] - e1[0]) <= 1e-10 * abs(e2[0]) && abs(e2[1] - e1[1]) <= 1e-10 * (abs(e2[1]) + abs(e2[0]) * l) {
                         for j in 0..14 {
@@ -443,7 +443,7 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
                     continue;
                 }
                 let inner = &ks[1..ks.len() - 1];
-                let at = |t: f64| eval::curve2(g, u.c2, t)[0][dir];
+                let at = |t: f64| eval::curve2_pt(g, u.c2, t)[dir];
                 let mut ta = lo;
                 let mut xa = at(lo);
                 for i in 1..=ns {
@@ -684,7 +684,7 @@ pub fn uv_loops(st: &Store, f: S, per_seg: usize) -> R<Vec<Vec<V2>>> {
         let l = &mut out[u.wire as usize];
         for k in 0..n {
             let t = u.t0 + (u.t1 - u.t0) * k as f64 / n as f64;
-            l.push(eval::curve2(&st.g, u.c2, t)[0]);
+            l.push(eval::curve2_pt(&st.g, u.c2, t));
         }
     }
     Ok(out)
@@ -743,7 +743,7 @@ pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
                 for j in -4..=4 {
                     let t = base + PI * j as f64;
                     if t > t0 && t < t1 {
-                        grow(b, eval::curve(g, ed.c, t).p);
+                        grow(b, eval::curve_pt(g, ed.c, t));
                     }
                 }
             }
@@ -763,7 +763,7 @@ pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
                             let dm = eval::curve(g, ed.c, m).d1[k];
                             if (dm < 0.0) == (prev < 0.0) { lo = m } else { hi = m }
                         }
-                        grow(b, eval::curve(g, ed.c, 0.5 * (lo + hi)).p);
+                        grow(b, eval::curve_pt(g, ed.c, 0.5 * (lo + hi)));
                     }
                     prev = d;
                 }
@@ -810,7 +810,7 @@ fn face_box(st: &Store, f: S, b: &mut [f64; 6]) -> R<()> {
                     }
                 }
                 if ok && u >= r[0] && u <= r[1] && v >= r[2] && v <= r[3] && inside_uv(&loops, [u, v]) {
-                    grow(b, eval::surf(g, s, u, v).p);
+                    grow(b, eval::point(g, s, u, v));
                 }
             }
         }

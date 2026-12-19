@@ -36,7 +36,7 @@ pub fn check(st: &Store, root: S) -> Report {
         }
         for k in 0..2 {
             let v = &st.v[ed.v[k] as usize];
-            let d = dist(eval::curve(g, ed.c, ed.t[k]).p, v.p);
+            let d = dist(eval::curve_pt(g, ed.c, ed.t[k]), v.p);
             if d > st.tol.eff(v.tol) + st.tol.eff(ed.tol) {
                 r.bad_vertices += 1;
                 r.note(Code::Geometry, S::new(Kind::Vertex, ed.v[k]).0, d);
@@ -50,9 +50,9 @@ pub fn check(st: &Store, root: S) -> Report {
             continue;
         }
         let mut l = 0.0;
-        let mut prev = eval::curve(g, ed.c, ed.t[0]).p;
+        let mut prev = eval::curve_pt(g, ed.c, ed.t[0]);
         for i in 1..=8 {
-            let p = eval::curve(g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0).p;
+            let p = eval::curve_pt(g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0);
             l += dist(p, prev);
             prev = p;
         }
@@ -91,9 +91,9 @@ pub fn check(st: &Store, root: S) -> Report {
             }
             for k in 0..=4 {
                 let t = u.t0 + (u.t1 - u.t0) * k as f64 / 4.0;
-                let uv = eval::curve2(g, u.c2, t)[0];
-                let ps = eval::surf(g, fs, uv[0], uv[1]).p;
-                let pc = if ed.c == NONE { st.v[ed.v[0] as usize].p } else { eval::curve(g, ed.c, t).p };
+                let uv = eval::curve2_pt(g, u.c2, t);
+                let ps = eval::point(g, fs, uv[0], uv[1]);
+                let pc = if ed.c == NONE { st.v[ed.v[0] as usize].p } else { eval::curve_pt(g, ed.c, t) };
                 let d = dist(ps, pc);
                 if d > tol {
                     r.bad_pcurves += 1;
@@ -144,10 +144,10 @@ pub fn crossings_n(st: &Store, f: S, us: &[mass::Use], dens: usize) -> Vec<(V3, 
     let stp = mass::steps(g, fs);
     for (k, u) in us.iter().enumerate() {
         let n = mass::nseg(g, u, stp) * dens;
-        let mut prev = eval::curve2(g, u.c2, u.t0)[0];
+        let mut prev = eval::curve2_pt(g, u.c2, u.t0);
         ends.push(prev);
         for i in 1..=n {
-            let q = eval::curve2(g, u.c2, u.t0 + (u.t1 - u.t0) * i as f64 / n as f64)[0];
+            let q = eval::curve2_pt(g, u.c2, u.t0 + (u.t1 - u.t0) * i as f64 / n as f64);
             segs.push((k, prev, q));
             spar.push((u.t0 + (u.t1 - u.t0) * (i - 1) as f64 / n as f64, u.t0 + (u.t1 - u.t0) * i as f64 / n as f64));
             prev = q;
@@ -253,8 +253,8 @@ pub fn crossings_n(st: &Store, f: S, us: &[mass::Use], dens: usize) -> Vec<(V3, 
                             break;
                         }
                     }
-                    let (cp, cq) = (eval::curve2(g, ui.c2, si)[0], eval::curve2(g, uj.c2, sj)[0]);
-                    let (pp, pq) = (eval::surf(g, fs, cp[0], cp[1]).p, eval::surf(g, fs, cq[0], cq[1]).p);
+                    let (cp, cq) = (eval::curve2_pt(g, ui.c2, si), eval::curve2_pt(g, uj.c2, sj));
+                    let (pp, pq) = (eval::point(g, fs, cp[0], cp[1]), eval::point(g, fs, cq[0], cq[1]));
                     if dist(pp, pq) > 4.0 * et.max(st.tol.lin) {
                         continue;
                     }
@@ -308,7 +308,7 @@ fn coincide(st: &Store, a: &mass::Use, ta: f64, b: &mass::Use, tb: f64) -> bool 
     let (blo, bhi) = (b0.min(tb), b0.max(tb));
     for k in 1..=8 {
         let t = a0 + (ta - a0) * k as f64 / 8.0;
-        let p = eval::curve(g, ea.c, t).p;
+        let p = eval::curve_pt(g, ea.c, t);
         let (_, d) = eval::project_curve(g, eb.c, blo, bhi, p);
         if d > tol {
             return false;

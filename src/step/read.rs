@@ -389,7 +389,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             Curve::Conic { .. } => TAU,
             Curve::Nurbs(h) => {
                 let d = g.domain(h, 0);
-                if dist(eval::curve(g, c, d[0]).p, eval::curve(g, c, d[1]).p) < 1e-9 { d[1] - d[0] } else { 0.0 }
+                if dist(eval::curve_pt(g, c, d[0]), eval::curve_pt(g, c, d[1])) < 1e-9 { d[1] - d[0] } else { 0.0 }
             }
             _ => 0.0,
         }
@@ -461,7 +461,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             flip = !flip;
         }
         let g = &self.st.g;
-        let (d0, d1) = (dist(eval::curve(g, c, t0).p, self.st.v[v0.i()].p), dist(eval::curve(g, c, t1).p, self.st.v[v1.i()].p));
+        let (d0, d1) = (dist(eval::curve_pt(g, c, t0), self.st.v[v0.i()].p), dist(eval::curve_pt(g, c, t1), self.st.v[v1.i()].p));
         self.raise_vtol(v0, d0);
         self.raise_vtol(v1, d1);
         let e = self.st.edge(c, t0, t1, v0, v1, 0.0).map_err(|x| Error::new(x.code, id, x.info))?;
@@ -588,8 +588,8 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// uv at the start and end of an oriented use.
     fn ends(&self, u: &Use) -> [V2; 2] {
         let ed = &self.st.e[u.e.i()];
-        let a = eval::curve2(&self.st.g, u.c2, ed.t[0])[0];
-        let b = eval::curve2(&self.st.g, u.c2, ed.t[1])[0];
+        let a = eval::curve2_pt(&self.st.g, u.c2, ed.t[0]);
+        let b = eval::curve2_pt(&self.st.g, u.c2, ed.t[1]);
         let (a, b) = ([a[0] + u.sh[0], a[1] + u.sh[1]], [b[0] + u.sh[0], b[1] + u.sh[1]]);
         if u.e.rev() { [b, a] } else { [a, b] }
     }
@@ -762,7 +762,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         if ed.c == NONE || !(t > ed.t[0] && t < ed.t[1]) {
             return Ok(());
         }
-        let p = eval::curve(&self.st.g, ed.c, t).p;
+        let p = eval::curve_pt(&self.st.g, ed.c, t);
         // never a sliver next to an existing vertex
         let near = 10.0 * self.st.tol.eff(ed.tol);
         if ed.v.iter().any(|&v| dist(self.st.v[v as usize].p, p) <= near) {
@@ -816,7 +816,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 let tol = 10.0 * self.st.tol.eff(ed.tol).max(1e-9 * (1.0 + r));
                 let g = &self.st.g;
-                let (q0, q1) = (eval::curve(g, ed.c, ed.t[0]).p, eval::curve(g, ed.c, ed.t[1]).p);
+                let (q0, q1) = (eval::curve_pt(g, ed.c, ed.t[0]), eval::curve_pt(g, ed.c, ed.t[1]));
                 let mut cuts: Vec<(f64, V3)> = Vec::new();
                 for pp in poles {
                     let (t, d) = eval::project_curve(g, ed.c, ed.t[0], ed.t[1], pp);
@@ -933,7 +933,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     if gl > 1e-7 && self.singular_dir(s, a).is_some() {
                         let v = S::new(Kind::Vertex, self.st.ends(prev.e)[1]);
                         let vp = self.st.v[v.i()].p;
-                        let mid = eval::surf(&self.st.g, s, 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])).p;
+                        let mid = eval::point(&self.st.g, s, 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]));
                         if dist(mid, vp) <= 1e-6 * (1.0 + len(vp)) + self.st.tol.eff(self.st.v[v.i()].tol) {
                             let de = self.st.edge(NONE, 0.0, gl, v, v, 0.0)?;
                             let c2 = self.st.g.line2(a, [gap[0] / gl, gap[1] / gl])?;
@@ -991,7 +991,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             {
                 // a small mismatch at a regular point is within the vertex tolerance
                 let v = S::new(Kind::Vertex, self.st.ends(out.last().unwrap().e)[1]);
-                let (pa, pb) = (eval::surf(&self.st.g, s, a[0], a[1]).p, eval::surf(&self.st.g, s, b[0], b[1]).p);
+                let (pa, pb) = (eval::point(&self.st.g, s, a[0], a[1]), eval::point(&self.st.g, s, b[0], b[1]));
                 let d = dist(pa, pb);
                 if self.singular_dir(s, a).is_none() && d <= 2.0 * self.st.tol.eff(self.st.v[v.i()].tol) * 1.01 + 1e-6 * (1.0 + len(pa)) {
                     self.raise_vtol(v, d);
@@ -1000,7 +1000,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             let v = S::new(Kind::Vertex, self.st.ends(out.last().unwrap().e)[1]);
             let vp = self.st.v[v.i()].p;
-            let mid = eval::surf(&self.st.g, s, 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])).p;
+            let mid = eval::point(&self.st.g, s, 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]));
             if self.singular_dir(s, a).is_some() && dist(mid, vp) <= 1e-6 * (1.0 + len(vp)) + self.st.tol.eff(self.st.v[v.i()].tol) {
                 let de = self.st.edge(NONE, 0.0, gl, v, v, 0.0)?;
                 let c2 = self.st.g.line2(a, [gap[0] / gl, gap[1] / gl])?;
@@ -1159,7 +1159,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let ts: Vec<f64> = (0..=n).map(|i| l * i as f64 / n as f64).collect();
         let mut pts = Vec::with_capacity(3 * (n + 1));
         for &t in &ts {
-            pts.extend_from_slice(&eval::surf(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t).p);
+            pts.extend_from_slice(&eval::point(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t));
         }
         let (kn, cp) = crate::fit::interpolate(&ts, &pts, 3, 3)?;
         let cps: Vec<V3> = cp.chunks(3).map(|q| [q[0], q[1], q[2]]).collect();
@@ -1168,7 +1168,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut err: f64 = 0.0;
         for i in 0..n {
             let t = 0.5 * (ts[i] + ts[i + 1]);
-            err = err.max(dist(eval::curve(&self.st.g, c3, t).p, eval::surf(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t).p));
+            err = err.max(dist(eval::curve_pt(&self.st.g, c3, t), eval::point(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t)));
         }
         if err > self.st.tol.lin {
             self.st.e[sm.i()].tol = err * 1.05;
@@ -1182,7 +1182,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// (modulo the period) in direction k.
     fn crossing_at(&self, l: &[Use], k: usize, at: f64, pk: f64) -> Option<(S, f64)> {
         let g = &self.st.g;
-        let d = |u: &Use, t: f64| -> f64 { eval::rem(eval::curve2(g, u.c2, t)[0][k] + u.sh[k] - at + 0.5 * pk, pk) - 0.5 * pk };
+        let d = |u: &Use, t: f64| -> f64 { eval::rem(eval::curve2_pt(g, u.c2, t)[k] + u.sh[k] - at + 0.5 * pk, pk) - 0.5 * pk };
         for u in l {
             let ed = &self.st.e[u.e.i()];
             if ed.c == NONE {
@@ -1226,7 +1226,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             for k in 0..64 {
                 let f = k as f64 / 64.0;
                 let t = if u.e.rev() { ed.t[1] + (ed.t[0] - ed.t[1]) * f } else { ed.t[0] + (ed.t[1] - ed.t[0]) * f };
-                let q = eval::curve2(&self.st.g, u.c2, t)[0];
+                let q = eval::curve2_pt(&self.st.g, u.c2, t);
                 pts.push([q[0] + u.sh[0], q[1] + u.sh[1]]);
             }
         }
@@ -1273,7 +1273,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 let ed = &self.st.e[e.i()];
                 for k in 0..=8 {
                     let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 8.0;
-                    let q = eval::curve2(&self.st.g, c, t)[0];
+                    let q = eval::curve2_pt(&self.st.g, c, t);
                     let d = eval::surf(&self.st.g, s, q[0], q[1]);
                     for j in 0..2 {
                         lo[j] = min(lo[j], q[j]);
@@ -1318,7 +1318,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let n = 8;
             for k in 0..n {
                 let (ta, tb) = (ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / n as f64, ed.t[0] + (ed.t[1] - ed.t[0]) * (k + 1) as f64 / n as f64);
-                let (p, q) = (eval::curve2(&self.st.g, c, ta)[0], eval::curve2(&self.st.g, c, tb)[0]);
+                let (p, q) = (eval::curve2_pt(&self.st.g, c, ta), eval::curve2_pt(&self.st.g, c, tb));
                 let d = 0.5 * (p[0] * q[1] - q[0] * p[1]);
                 a += if e.rev() { -d } else { d };
             }
@@ -1357,7 +1357,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             (Surf::Revolution { c, o, a }, 0) => xform::curve(g, c, &Tr::rotate(o, a, at)),
             (Surf::Extrusion { c, d }, 0) => {
-                let q = eval::curve(g, c, at).p;
+                let q = eval::curve_pt(g, c, at);
                 g.line(q, d)
             }
             (Surf::Nurbs(h), _) => {
@@ -1416,7 +1416,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         // the iso-curve parameter is the free surface parameter, up to a branch shift
         let q0 = self.st.v[v0.i()].p;
         let mut t0 = f0;
-        let p0 = eval::curve(&self.st.g, c, t0).p;
+        let p0 = eval::curve_pt(&self.st.g, c, t0);
         if dist(p0, q0) > 1e-6 * (1.0 + len(q0)) {
             // conic iso-curves are periodic: shift into the curve's branch (a whole
             // number of periods; a vertex off the surface only widens its tolerance)
@@ -1426,11 +1426,11 @@ impl<'a, 'b> Reader<'a, 'b> {
                 t0 = f0 + pc * round((tt - f0) / pc);
             }
         }
-        let d0 = dist(eval::curve(&self.st.g, c, t0).p, q0);
+        let d0 = dist(eval::curve_pt(&self.st.g, c, t0), q0);
         self.raise_vtol(v0, d0);
         let t1 = t0 + (f1 - f0);
         let e = self.st.edge(c, t0, t1, v0, v1, 0.0)?;
-        let d = dist(eval::curve(&self.st.g, c, t1).p, self.st.v[v1.i()].p);
+        let d = dist(eval::curve_pt(&self.st.g, c, t1), self.st.v[v1.i()].p);
         self.raise_vtol(v1, d);
         let _ = t1;
         Ok(e)
@@ -1625,7 +1625,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             let mut prev: Option<V2> = None;
                             for i in 0..=n {
                                 let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
-                                let mut q = eval::curve2(&self.st.g, u.c2, t)[0];
+                                let mut q = eval::curve2_pt(&self.st.g, u.c2, t);
                                 q = [q[0] + u.sh[0], q[1] + u.sh[1]];
                                 q[k] += back;
                                 if let Some(p0) = prev {
@@ -1672,7 +1672,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let ts: Vec<f64> = (0..=n).map(|i| l * i as f64 / n as f64).collect();
             let mut pts = Vec::with_capacity(3 * (n + 1));
             for &t in &ts {
-                pts.extend_from_slice(&eval::surf(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t).p);
+                pts.extend_from_slice(&eval::point(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t));
             }
             let (kn, cp) = crate::fit::interpolate(&ts, &pts, 3, 3)?;
             let cps: Vec<V3> = cp.chunks(3).map(|q| [q[0], q[1], q[2]]).collect();
@@ -1683,7 +1683,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let mut err: f64 = 0.0;
             for i in 0..n {
                 let t = 0.5 * (ts[i] + ts[i + 1]);
-                err = err.max(dist(eval::curve(&self.st.g, c3, t).p, eval::surf(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t).p));
+                err = err.max(dist(eval::curve_pt(&self.st.g, c3, t), eval::point(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t)));
             }
             if err > self.st.tol.lin {
                 self.st.e[sm.i()].tol = err * 1.05;
@@ -1839,7 +1839,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             if let (Some((_, u1)), Some(vp)) = (slant, vp0) {
                 let u0 = uses[li][0];
                 let p0 = self.ends(&u0)[0];
-                let pp = eval::surf(&self.st.g, s, u1, vp).p;
+                let pp = eval::point(&self.st.g, s, u1, vp);
                 let pv = match poles.iter().find(|v| dist(self.st.v[v.i()].p, pp) < 1e-6 * (1.0 + len(pp))) {
                     Some(v) => {
                         let d = dist(self.st.v[v.i()].p, pp);
@@ -1864,7 +1864,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let u0 = uses[li][0];
             let p0 = self.ends(&u0)[0];
             let vpole = self.pole_v(s, p0[1], up).ok_or(Error::new(Code::Unsupported, NONE, 21.0))?;
-            let pp = eval::surf(&self.st.g, s, p0[0], vpole).p;
+            let pp = eval::point(&self.st.g, s, p0[0], vpole);
             let pv = match poles.iter().find(|v| dist(self.st.v[v.i()].p, pp) < 1e-6 * (1.0 + len(pp))) {
                 Some(v) => {
                     let d = dist(self.st.v[v.i()].p, pp);
@@ -1933,9 +1933,9 @@ impl<'a, 'b> Reader<'a, 'b> {
         cand.into_iter()
             .filter(|&pv| if up { pv > v } else { pv < v })
             .find(|&pv| {
-                let a = eval::surf(g, s, 0.0, pv).p;
-                let b = eval::surf(g, s, 2.0, pv).p;
-                let c = eval::surf(g, s, 4.0, pv).p;
+                let a = eval::point(g, s, 0.0, pv);
+                let b = eval::point(g, s, 2.0, pv);
+                let c = eval::point(g, s, 4.0, pv);
                 dist(a, b) + dist(a, c) < 1e-7 * (1.0 + len(a))
             })
     }
@@ -1950,8 +1950,8 @@ impl<'a, 'b> Reader<'a, 'b> {
         let g = &self.st.g;
         match g.surfs[s as usize] {
             Surf::Sphere { .. } => {
-                let pn = eval::surf(g, s, 0.0, HALF_PI).p;
-                let ps = eval::surf(g, s, 0.0, -HALF_PI).p;
+                let pn = eval::point(g, s, 0.0, HALF_PI);
+                let ps = eval::point(g, s, 0.0, -HALF_PI);
                 let find = |rd: &mut Self, q: V3| -> R<S> {
                     match poles.iter().find(|v| dist(rd.st.v[v.i()].p, q) < 1e-6 * (1.0 + len(q))) {
                         Some(v) => Ok(*v),
@@ -2614,7 +2614,7 @@ pub fn surf_box(g: &crate::geom::Geo, s: u32) -> [f64; 4] {
 /// where it touches the axis (an arc revolved into a sphere-like cap).
 fn on_axis(g: &crate::geom::Geo, c: u32, o: V3, a: V3) -> Vec<f64> {
     let mut out = curve_ends(g, c);
-    let d = |t: f64| { let w = sub(eval::curve(g, c, t).p, o); len(sub(w, scale(a, dot(w, a)))) };
+    let d = |t: f64| { let w = sub(eval::curve_pt(g, c, t), o); len(sub(w, scale(a, dot(w, a)))) };
     let r = match &g.curves[c as usize] {
         Curve::Line { .. } => [-1e3, 1e3],
         _ => [out[0], out[1]],
@@ -2659,7 +2659,7 @@ pub(crate) fn rough_box(st: &Store, s: S) -> [f64; 6] {
             continue;
         }
         for i in 0..=8 {
-            add(eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0).p);
+            add(eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0));
         }
     }
     b
@@ -2675,7 +2675,7 @@ pub(crate) fn probes(st: &Store, pc: S) -> R<Vec<V3>> {
         let loops = crate::mass::uv_loops(st, f, 1)?;
         if loops.iter().all(|l| l.is_empty()) {
             // (a closed surface without boundary, a whole sphere)
-            qs.push(eval::surf(&st.g, sf, 0.3, 0.3).p);
+            qs.push(eval::point(&st.g, sf, 0.3, 0.3));
             continue;
         }
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [-f64::INFINITY; 2]);
@@ -2689,7 +2689,7 @@ pub(crate) fn probes(st: &Store, pc: S) -> R<Vec<V3>> {
             for j in 0..7 {
                 let p = [lo[0] + (hi[0] - lo[0]) * (i as f64 + 0.5) / 7.0, lo[1] + (hi[1] - lo[1]) * (j as f64 + 0.5) / 7.0];
                 if crate::mass::winding_uv(&loops, p) != 0 {
-                    qs.push(eval::surf(&st.g, sf, p[0], p[1]).p);
+                    qs.push(eval::point(&st.g, sf, p[0], p[1]));
                     break 'grid;
                 }
             }

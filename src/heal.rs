@@ -151,7 +151,7 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                         st.add_pcurve(x, pc.s, pc.c)?;
                         i = pc.next;
                     }
-                    let m = eval::curve(&st.g, ed.c, 0.5 * (ta + tb)).p;
+                    let m = eval::curve_pt(&st.g, ed.c, 0.5 * (ta + tb));
                     let key = ((va.min(vb) as u64) << 32) | va.max(vb) as u64;
                     let hit = reg.iter().find(|r| r.0 == key && dist(r.2, m) <= tol + ed.tol + st.e[r.1.i()].tol).map(|r| r.1);
                     let ne = match hit {
@@ -170,14 +170,14 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                 pieces.push((e.idx(), ps));
                 continue;
             }
-            let m = eval::curve(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
+            let m = eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
             let key = ((a.min(b) as u64) << 32) | a.max(b) as u64;
             let hit = reg.iter().find(|r| r.0 == key && dist(r.2, m) <= tol + ed.tol + st.e[r.1.i()].tol).map(|r| r.1);
             let ne = match hit {
                 Some(c) => {
                     // same direction if the canonical runs a -> b
                     let ce = st.e[c.i()];
-                    let d = dist(eval::curve(&st.g, ce.c, 0.5 * (ce.t[0] + ce.t[1])).p, m);
+                    let d = dist(eval::curve_pt(&st.g, ce.c, 0.5 * (ce.t[0] + ce.t[1])), m);
                     if d > st.e[c.i()].tol {
                         st.e[c.i()].tol = d * 1.01;
                     }
@@ -248,8 +248,8 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                             if base == NONE {
                                 base = crate::pcurve::compute(st, ne.fwd(), s)?;
                             }
-                            let at = eval::curve2(&st.g, l, at_t)[0];
-                            let q = eval::curve2(&st.g, base, ce.t[0])[0];
+                            let at = eval::curve2_pt(&st.g, l, at_t);
+                            let q = eval::curve2_pt(&st.g, base, ce.t[0]);
                             let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
                             pair[k] = crate::pcurve::shifted(&mut st.g, base, sh)?;
                         }
@@ -265,7 +265,7 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                             let same = ne.rev() == e.rev();
                             if let Some(dl) = carry(st, ne.fwd(), s, ol, e, same, tol)? {
                                 let ce = st.e[ne.i()];
-                                let (a, b) = (eval::curve2(&st.g, dl, ce.t[0])[0], eval::curve2(&st.g, pc[0], ce.t[0])[0]);
+                                let (a, b) = (eval::curve2_pt(&st.g, dl, ce.t[0]), eval::curve2_pt(&st.g, pc[0], ce.t[0]));
                                 let _ = oe;
                                 // (another branch of a periodic surface, or the other side of
                                 // a surface closed only to tolerance)
@@ -303,10 +303,10 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                     }
                     for k in 0..=16 {
                         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 16.0;
-                        let q = eval::curve2(&st.g, c, t)[0];
+                        let q = eval::curve2_pt(&st.g, c, t);
                         // a degenerate edge stays at its vertex
-                        let p3 = if ed.c == NONE { st.v[ed.v[0] as usize].p } else { eval::curve(&st.g, ed.c, t).p };
-                        dev = dev.max(dist(eval::surf(&st.g, fs, q[0], q[1]).p, p3));
+                        let p3 = if ed.c == NONE { st.v[ed.v[0] as usize].p } else { eval::curve_pt(&st.g, ed.c, t) };
+                        dev = dev.max(dist(eval::point(&st.g, fs, q[0], q[1]), p3));
                     }
                 }
                 if dev > st.tol.eff(ed.tol) {
@@ -410,7 +410,7 @@ fn carry(st: &mut Store, ne: S, s: u32, l: u32, o: S, same: bool, tol: f64) -> R
         let mut prev = if same { od.t[0] } else { od.t[1] };
         for i in 0..=m {
             let t = nd.t[0] + (nd.t[1] - nd.t[0]) * i as f64 / m as f64;
-            let q = eval::curve(g, nd.c, t).p;
+            let q = eval::curve_pt(g, nd.c, t);
             // (o's parameter: Newton from the last sample's, a search of o's whole range
             // only where that lands farther off than the edges' tolerances)
             let tau = if i == 0 || i == m {
@@ -420,8 +420,8 @@ fn carry(st: &mut Store, ne: S, s: u32, l: u32, o: S, same: bool, tol: f64) -> R
                 if d <= 2.0 * etol { x } else { eval::project_curve(g, od.c, od.t[0], od.t[1], q).0 }
             };
             prev = tau;
-            let w = eval::curve2(g, l, tau)[0];
-            gap = gap.max(dist(eval::surf(g, s, w[0], w[1]).p, q));
+            let w = eval::curve2_pt(g, l, tau);
+            gap = gap.max(dist(eval::point(g, s, w[0], w[1]), q));
             ts.push(t);
             uv.extend_from_slice(&w);
         }
@@ -436,8 +436,8 @@ fn carry(st: &mut Store, ne: S, s: u32, l: u32, o: S, same: bool, tol: f64) -> R
         let mut err = gap;
         for i in 0..m {
             let t = 0.5 * (ts[i] + ts[i + 1]);
-            let w = eval::curve2(g, c, t)[0];
-            err = err.max(dist(eval::surf(g, s, w[0], w[1]).p, eval::curve(g, nd.c, t).p));
+            let w = eval::curve2_pt(g, c, t);
+            err = err.max(dist(eval::point(g, s, w[0], w[1]), eval::curve_pt(g, nd.c, t)));
         }
         if best.map_or(true, |b| err < b.1) {
             best = Some((c, err));
@@ -585,7 +585,7 @@ fn on_seam(st: &Store, e: u32, s: u32) -> bool {
     // within the edge's tolerance of the period boundary, in space (the parameter
     // distance times the surface's speed across it)
     (0..2).any(|k| per[k] > 0.0 && (0..=4).all(|i| {
-        let q = eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 4.0).p;
+        let q = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 4.0);
         let (u, v, _) = eval::invert(&st.g, s, q, None, [-1e9, 1e9, -1e9, 1e9]);
         let x = if k == 0 { u } else { v };
         let r = x - per[k] * floor(x / per[k]);
@@ -740,7 +740,7 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
                 for k in 0..8 {
                     let x = k as f64 / 8.0;
                     let t = if e.rev() { ed.t[1] + (ed.t[0] - ed.t[1]) * x } else { ed.t[0] + (ed.t[1] - ed.t[0]) * x };
-                    let q = eval::curve2(&st.g, c2, t)[0];
+                    let q = eval::curve2_pt(&st.g, c2, t);
                     if let Some(p) = prev {
                         a += p[0] * q[1] - q[0] * p[1];
                     } else {
@@ -797,7 +797,7 @@ fn join_uv(st: &Store, loops: Vec<Vec<S>>, s: u32, per: [f64; 2]) -> Vec<Vec<S>>
         let c2 = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
         let ed = st.e[e.i()];
         let t = if end != e.rev() { ed.t[1] } else { ed.t[0] };
-        Some(eval::curve2(&st.g, c2, t)[0])
+        Some(eval::curve2_pt(&st.g, c2, t))
     };
     let eps = 1e-6 * per[0].max(per[1]).max(1.0);
     let same = |p: Option<V2>, q: Option<V2>| matches!((p, q), (Some(p), Some(q)) if abs(p[0] - q[0]) < eps && abs(p[1] - q[1]) < eps);
@@ -846,7 +846,7 @@ fn lift_missing(st: &mut Store, lp: &[S], s: u32, per: [f64; 2]) -> R<()> {
         let c2 = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
         let ed = st.e[e.i()];
         let t = if end != e.rev() { ed.t[1] } else { ed.t[0] };
-        Some(eval::curve2(&st.g, c2, t)[0])
+        Some(eval::curve2_pt(&st.g, c2, t))
     };
     let start = (0..n).find(|&k| !fresh[k]).unwrap_or(n - 1);
     for j in 1..=n {
@@ -858,7 +858,7 @@ fn lift_missing(st: &mut Store, lp: &[S], s: u32, per: [f64; 2]) -> R<()> {
         let prev_end = at(st, lp[(k + n - 1) % n], true);
         let c = crate::pcurve::compute(st, e.fwd(), s)?;
         let ed = st.e[e.i()];
-        let q = eval::curve2(&st.g, c, if e.rev() { ed.t[1] } else { ed.t[0] })[0];
+        let q = eval::curve2_pt(&st.g, c, if e.rev() { ed.t[1] } else { ed.t[0] });
         let sh = match prev_end {
             Some(p) => [if per[0] > 0.0 { per[0] * round((p[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((p[1] - q[1]) / per[1]) } else { 0.0 }],
             None => [0.0, 0.0],

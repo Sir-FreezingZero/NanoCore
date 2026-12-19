@@ -590,7 +590,7 @@ pub fn corners2d(st: &mut Store, s: S, verts: &[S], how: Corner) -> R<S> {
                         let ctr = crossings(&st.g, &oa, &ob, tol).into_iter().map(|(u, _)| oa.at(&st.g, u).0).fold(None, |m: Option<V3>, x| if m.map_or(true, |m| dist(x, v) < dist(m, v)) { Some(x) } else { m }).ok_or(Error::new(Code::InvalidArg, i as u32, r))?;
                         let (pa, pb) = (eval::project_curve(&st.g, a.c, a.t[0], a.t[1], ctr).0, eval::project_curve(&st.g, b.c, b.t[0], b.t[1], ctr).0);
                         let (ua, ub) = (a.frac(pa), b.frac(pb));
-                        let (qa, qb) = (eval::curve(&st.g, a.c, pa).p, eval::curve(&st.g, b.c, pb).p);
+                        let (qa, qb) = (eval::curve_pt(&st.g, a.c, pa), eval::curve_pt(&st.g, b.c, pb));
                         let arc_ = arc(&mut st.g, ctr, qa, qb, if turn > 0.0 { n } else { scale(n, -1.0) })?.ok_or(Error::new(Code::Degenerate, i as u32, r))?;
                         (ua, ub, arc_)
                     }

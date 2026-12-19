@@ -336,12 +336,12 @@ pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option
     }
     let n = nsamples(g, c, t0, t1);
     let mut hint = None;
-    let on = (0..=8).all(|i| abs(fval(g, s, eval::curve(g, c, t0 + (t1 - t0) * i as f64 / 8.0).p, &mut hint).0) <= tol);
+    let on = (0..=8).all(|i| abs(fval(g, s, eval::curve_pt(g, c, t0 + (t1 - t0) * i as f64 / 8.0), &mut hint).0) <= tol);
     if on {
         return None;
     }
     let mut hint = None;
-    let mut h = |t: f64| fval(g, s, eval::curve(g, c, t).p, &mut hint).0;
+    let mut h = |t: f64| fval(g, s, eval::curve_pt(g, c, t), &mut hint).0;
     let rs = roots(&mut h, t0, t1, n, tol);
     let mut out: Vec<Hit> = Vec::new();
     for (t, tangent) in rs {
@@ -380,7 +380,7 @@ pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option
                     }
                 }
                 let m = if abs(x1 - 0.5 * (a + b)) < 1e-4 * (1.0 + abs(a)) { x1 } else { 0.5 * (a + b) };
-                *l = hit_at(g, s, eval::curve(g, c, m).p, m, true);
+                *l = hit_at(g, s, eval::curve_pt(g, c, m), m, true);
                 continue;
             }
         }
@@ -488,7 +488,7 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
                         return None;
                     }
                     let tl = tm.clamp(rl[0], rl[1]);
-                    let dd = dist(madd(o, d, tl), eval::curve(g, cc, tc).p);
+                    let dd = dist(madd(o, d, tl), eval::curve_pt(g, cc, tc));
                     return Some(alloc::vec![if line_first { (tl, tc, dd) } else { (tc, tl, dd) }]);
                 }
                 if disc <= 0.0 {
@@ -503,7 +503,7 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
                 let tl = tl.clamp(rl[0], rl[1]);
                 let q = sub(madd(o, d, tl), f.o);
                 let Some(tc) = conic_t(rc, atan2(dot(q, y) / b, dot(q, f.x) / a), a.max(b)) else { continue };
-                let dd = dist(madd(o, d, tl), eval::curve(g, if line_first { cb } else { ca }, tc).p);
+                let dd = dist(madd(o, d, tl), eval::curve_pt(g, if line_first { cb } else { ca }, tc));
                 out.push(if line_first { (tl, tc, dd) } else { (tc, tl, dd) });
             }
             Some(out)
@@ -549,7 +549,7 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
                     let t1 = conic_t(ra, atan2(dot(q1, f1.y()), dot(q1, f1.x)), a1);
                     let t2 = conic_t(rb, atan2(dot(q2, f2.y()), dot(q2, f2.x)), a2);
                     return match (t1, t2) {
-                        (Some(t1), Some(t2)) => Some(alloc::vec![(t1, t2, dist(eval::curve(g, ca, t1).p, eval::curve(g, cb, t2).p))]),
+                        (Some(t1), Some(t2)) => Some(alloc::vec![(t1, t2, dist(eval::curve_pt(g, ca, t1), eval::curve_pt(g, cb, t2)))]),
                         // the touching point lies past an end: the general search
                         _ => None,
                     };
@@ -569,7 +569,7 @@ pub fn coplanar(g: &Geo, ca: u32, ra: [f64; 2], cb: u32, rb: [f64; 2], tol: f64)
                 let t1 = conic_t(ra, atan2(dot(q1, f1.y()), dot(q1, f1.x)), a1);
                 let t2 = conic_t(rb, atan2(dot(q2, f2.y()), dot(q2, f2.x)), a2);
                 if let (Some(t1), Some(t2)) = (t1, t2) {
-                    out.push((t1, t2, dist(eval::curve(g, ca, t1).p, eval::curve(g, cb, t2).p)));
+                    out.push((t1, t2, dist(eval::curve_pt(g, ca, t1), eval::curve_pt(g, cb, t2))));
                 }
             }
             Some(out)
@@ -618,7 +618,7 @@ fn same_circle(g: &Geo, ca: u32, ra: [f64; 2], f1: Frame, a1: f64, cb: u32, rb: 
     // a) or its last (turning the other way), as long as b's
     let same = dot(f1.z, f2.z) > 0.0;
     let lb = rb[1] - rb[0];
-    let s0 = ang(&f1, eval::curve(g, cb, if same { rb[0] } else { rb[1] }).p);
+    let s0 = ang(&f1, eval::curve_pt(g, cb, if same { rb[0] } else { rb[1] }));
     let s0 = ra[0] + eval::rem(s0 - ra[0], TAU);
     let mut ts: Vec<f64> = Vec::new();
     for k in [-1.0, 0.0, 1.0] {
@@ -638,11 +638,11 @@ fn same_circle(g: &Geo, ca: u32, ra: [f64; 2], f1: Frame, a1: f64, cb: u32, rb: 
     let mut out = Vec::new();
     for ta in ts {
         let ta = ta.clamp(ra[0], ra[1]);
-        let p = eval::curve(g, ca, ta).p;
+        let p = eval::curve_pt(g, ca, ta);
         let th = ang(&f2, p);
         let tb = rb[0] + eval::rem(th - rb[0], TAU);
         let tb = if tb > rb[1] { if tb - rb[1] < TAU - tb + rb[0] { rb[1] } else { rb[0] } } else { tb };
-        out.push((ta, tb, dist(p, eval::curve(g, cb, tb).p)));
+        out.push((ta, tb, dist(p, eval::curve_pt(g, cb, tb))));
     }
     let _ = a2;
     out
@@ -1475,8 +1475,8 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
                 // and its gradient both zero there: arms of the curve cross): the leg ends
                 // exactly on it, as the arms through it are branches of their own
                 if let Some(c) = crit(y, &mut hint) {
-                    let pc = eval::surf(gr, p, c[0], c[1]).p;
-                    if dot(sub(pc, e.p), t3) > 0.0 && dist(pc, eval::surf(gr, p, y[0], y[1]).p) <= 2.0 * h3 && inbox(c) {
+                    let pc = eval::point(gr, p, c[0], c[1]);
+                    if dot(sub(pc, e.p), t3) > 0.0 && dist(pc, eval::point(gr, p, y[0], y[1])) <= 2.0 * h3 && inbox(c) {
                         pts.push(c);
                         break;
                     }
@@ -1520,8 +1520,8 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
                 // the seed with neither end near it (the trace then went round again and
                 // again, a branch over the curve many times)
                 let back = step > 3 && {
-                    let ps = eval::surf(gr, p, seeds[si][0], seeds[si][1]).p;
-                    let (px, py) = (e.p, eval::surf(gr, p, y[0], y[1]).p);
+                    let ps = eval::point(gr, p, seeds[si][0], seeds[si][1]);
+                    let (px, py) = (e.p, eval::point(gr, p, y[0], y[1]));
                     let d = sub(py, px);
                     let l2 = dot(d, d);
                     let tt = if l2 > 0.0 { (dot(sub(ps, px), d) / l2).clamp(0.0, 1.0) } else { 1.0 };
@@ -1596,7 +1596,7 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
     // fit each branch through its 3D points (chord-length parameters)
     let mut out = Vec::new();
     for (pts, closed) in branches.into_iter().zip(closed_flags) {
-        let p3: Vec<V3> = pts.iter().map(|x| eval::surf(g, p, x[0], x[1]).p).collect();
+        let p3: Vec<V3> = pts.iter().map(|x| eval::point(g, p, x[0], x[1])).collect();
         let mut ts = alloc::vec![0.0];
         let mut keep = alloc::vec![p3[0]];
         for k in 1..p3.len() {
@@ -1629,7 +1629,7 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
         // far from to claim): a branch lying on one already kept is dropped, and one
         // that the new branch covers is replaced by it
         let on = |g: &Geo, a: (u32, [f64; 2]), b: &Branch| (1..8).all(|k| {
-            let x = eval::curve(g, a.0, a.1[0] + (a.1[1] - a.1[0]) * k as f64 / 8.0).p;
+            let x = eval::curve_pt(g, a.0, a.1[0] + (a.1[1] - a.1[0]) * k as f64 / 8.0);
             eval::project_curve(g, b.c, b.t[0], b.t[1], x).1 <= 10.0 * tol
         });
         if out.iter().any(|o| on(g, (c, t), o)) {
@@ -1657,7 +1657,7 @@ pub fn restart_closed(g: &mut Geo, br: &Branch, t: f64, s1: u32, s2: u32, tol: f
         if u > br.t[1] {
             u -= per;
         }
-        let x = onto_both(g, s1, s2, eval::curve(g, br.c, u.clamp(br.t[0], br.t[1])).p, &mut h1, &mut h2);
+        let x = onto_both(g, s1, s2, eval::curve_pt(g, br.c, u.clamp(br.t[0], br.t[1])), &mut h1, &mut h2);
         if pts.last().map_or(true, |q| dist(*q, x) > 1e-9 * (1.0 + len(x))) || k == n {
             pts.push(x);
         }
@@ -1719,7 +1719,7 @@ fn fit_refined(g: &mut Geo, s1: u32, s2: u32, pts: Vec<V3>, tol: f64) -> R<(u32,
         let mut add_: Vec<(usize, V3)> = Vec::new();
         let (mut h1, mut h2) = (None, None);
         for k in 0..pts.len() - 1 {
-            let m = eval::curve(gr, c, 0.5 * (ts[k] + ts[k + 1])).p;
+            let m = eval::curve_pt(gr, c, 0.5 * (ts[k] + ts[k + 1]));
             let e = abs(fval(gr, s1, m, &mut h1).0).max(abs(fval(gr, s2, m, &mut h2).0));
             if e > target {
                 // (the solve can fail where a surface is singular, e.g. at a cone's apex:
@@ -1762,7 +1762,7 @@ fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, targ
         let gr = &*g;
         let (mut h1, mut h2) = (None, None);
         for i in 0..=nd {
-            let p = eval::curve(gr, c, dom[0] + (dom[1] - dom[0]) * i as f64 / nd as f64).p;
+            let p = eval::curve_pt(gr, c, dom[0] + (dom[1] - dom[0]) * i as f64 / nd as f64);
             let (n1, n2) = (fval(gr, s1, p, &mut h1).1, fval(gr, s2, p, &mut h2).1);
             let (l1, l2) = (len(n1), len(n2));
             if !(l1 > 0.0 && l2 > 0.0) || len(cross(n1, n2)) < 0.2 * l1 * l2 {
@@ -1776,7 +1776,7 @@ fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, targ
         let (mut h1, mut h2) = (None, None);
         let mut pts: Vec<V3> = Vec::with_capacity(m + 1);
         for i in 0..=m {
-            let p = eval::curve(gr, c, dom[0] + (dom[1] - dom[0]) * i as f64 / m as f64).p;
+            let p = eval::curve_pt(gr, c, dom[0] + (dom[1] - dom[0]) * i as f64 / m as f64);
             let e = if i == 0 || i == m { p } else { onto_both(gr, s1, s2, p, &mut h1, &mut h2) };
             if !e.iter().all(|v| v.is_finite()) || dist(e, p) > 1e-6 * (1.0 + len(p)) {
                 return None;
@@ -1795,7 +1795,7 @@ fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, targ
         let mut worst: f64 = 0.0;
         'chk: for i in 0..m {
             for j in 1..8 {
-                let p = eval::curve(gr, q, t[i] + (t[i + 1] - t[i]) * j as f64 / 8.0).p;
+                let p = eval::curve_pt(gr, q, t[i] + (t[i + 1] - t[i]) * j as f64 / 8.0);
                 worst = worst.max(abs(fval(gr, s1, p, &mut h1).0).max(abs(fval(gr, s2, p, &mut h2).0)));
                 if worst > target {
                     break 'chk;
@@ -1816,7 +1816,7 @@ pub fn deviation(g: &Geo, c: u32, t: [f64; 2], s1: u32, s2: u32) -> f64 {
     let mut m: f64 = 0.0;
     let (mut h1, mut h2) = (None, None);
     for i in 0..=64 {
-        let p = eval::curve(g, c, t[0] + (t[1] - t[0]) * (i as f64 + 0.5) / 65.0).p;
+        let p = eval::curve_pt(g, c, t[0] + (t[1] - t[0]) * (i as f64 + 0.5) / 65.0);
         m = m.max(abs(fval(g, s1, p, &mut h1).0)).max(abs(fval(g, s2, p, &mut h2).0));
     }
     m
@@ -1875,7 +1875,7 @@ pub fn param_box(g: &Geo, s: u32, b: &[f64; 6]) -> [f64; 4] {
                 Curve::Line { o, d: ld } => span(&|p| dot(sub(p, *o), *ld)),
                 _ => eval::curve_domain(g, *c),
             };
-            let o = eval::curve(g, *c, u[0]).p;
+            let o = eval::curve_pt(g, *c, u[0]);
             [u[0], u[1], v[0] - dot(o, *d) - 1.0, v[1] - dot(o, *d) + 1.0]
         }
         Surf::Revolution { c, .. } => {

@@ -338,7 +338,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         for k in 0..2 {
             let pc = st.pcurve(e, sides[k].s)?;
             let c2 = if faces[k].rev && pc[1] != NONE { pc[1] } else { pc[0] };
-            let q = eval::curve2(&st.g, c2, t)[0];
+            let q = eval::curve2_pt(&st.g, c2, t);
             x[2 * k] = q[0];
             x[2 * k + 1] = q[1];
         }
@@ -512,7 +512,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                         ang = ang.max(len(cross(nf.1, np)));
                     }
                 }
-                err = err.max(abs(dist(eval::surf(&st.g, sf, um, 0.5).p, sec.c) - r));
+                err = err.max(abs(dist(eval::point(&st.g, sf, um, 0.5), sec.c) - r));
             }
             st.g.surfs.truncate(mark);
             if (err <= 10.0 * tol && ang <= ANG) || m >= 512 {
@@ -584,8 +584,8 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
             let mut et: f64 = 0.0;
             for j in 0..4 * m {
                 let u = (j as f64 + 0.5) / (4 * m) as f64;
-                let q = eval::curve2(&st.g, c2, u)[0];
-                et = et.max(dist(eval::surf(&st.g, sides[k].s, q[0], q[1]).p, eval::curve(&st.g, c3, u).p));
+                let q = eval::curve2_pt(&st.g, c2, u);
+                et = et.max(dist(eval::point(&st.g, sides[k].s, q[0], q[1]), eval::curve_pt(&st.g, c3, u)));
             }
             let (v0, v1) = if k == 0 { (va[ia], va[ib]) } else { (vb[ia], vb[ib]) };
             let ce = st.edge(c3, 0.0, 1.0, v0, v1, (1.5 * et).max(tol))?;
