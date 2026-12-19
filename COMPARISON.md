@@ -26,6 +26,12 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   properties (8×), STEP write (15×), STEP read (13×) and native saves (17×). Building
   all the parts both kernels built takes 0.98 s against 2.18 s. That is with Nano running
   as WebAssembly and OCCT as native machine code.
+- **Large messy STEP imports:** on a 4,121-face robot arm and a 10,504-face suspension,
+  every remaining per-solid difference from OCCT was traced to OCCT. On the suspension,
+  202 of 211 solids agree within 0.1%, and the other 9 are solids OCCT itself reports
+  invalid. On the robot arm, all solids agree with OCCT's exact mode within 1.4e-5, except
+  where OCCT splits a valid shell, leaves windows untrimmed or trims 8 tilted cylinder
+  faces short. Nano's results agree with its own fine meshes.
 - **Exact mass properties:** Nano's volumes are accurate to about 1e-9. OCCT's default
   integration, the one most apps call, was off by up to 1e-6 on these parts; its exact
   mode is 8× slower than Nano.
@@ -54,12 +60,6 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   ShapeFix set.
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
   WebAssembly build uses one.
-- **Large messy STEP imports differ:** on a 4,121-face robot arm and a 10,504-face
-  suspension, the per-solid differences from OCCT were traced. Most are OCCT's: it splits a
-  valid 351-face shell and adds its pocket as a separate solid, leaves four windows of a
-  B-spline face untrimmed, misses up to 0.75% in its default volume mode, and gives a bearing
-  with balls in its cavity 241.8 against the 353.3 its faces enclose. Nano still gets one
-  face wrong: a swept B-spline spring face (4 solids of the suspension, 398 against 792).
 - **Maturity:** OCCT has decades of use in production. Nano's testing is broad, with 127
   realistic parts, 2,340 random parts and real STEP files, but it is new.
 

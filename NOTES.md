@@ -1307,6 +1307,17 @@ were integrated and meshed span by span.
 - **Robot solid 7 verdict, revised:** the file's 351-face shell is connected, every edge is
   used once each way, and Nano's exact volume (347,719,914) now matches its mesh (347,716,400).
   OCCT splits off a 10-face pocket, counts it as material, and leaves the four windows untrimmed.
-- **Open:** the suspension's swept spring face (solids 89/90/96/97). Its loop has an
-  out-and-back edge pair, and a pcurve crosses the face diagonally (a projection lands on
-  the next turn of the coil). Area −38.9, where OCCT has 176.7.
+- **Spring faces (pcurves on long swept B-splines):** a seeded projection more than half a
+  coil turn from the last sample landed on the wrong turn, and the check for that only fired
+  when the error was also a quarter of the sample spacing. Now any tenfold jump past the
+  tolerance is followed along the curve in short steps (16, then 128), then checked against
+  a dense search. Pole detection now compares derivative × parameter span with the
+  tolerance (a length with a length). Before, a tolerance raised by one failed fit made
+  every later sample a "pole", which gave a constant pcurve on the next face.
+- **Edges just past the side of a B-spline surface:** a projection pinned at the domain
+  boundary tries the surface's end spans continued, up to 5% of the span, and keeps the
+  result if it halves the distance (suspension 171: a face 0.87 short along an 87 mm edge).
+- **Verdicts:** suspension solid 0's drill-point cone is the cone minus a breakthrough
+  opening (8.65). OCCT keeps only the opening and reports its own solid invalid. On robot
+  solid 58, OCCT trims 8 tilted-cylinder faces 0.70 short, while Nano's area equals
+  r × the uv area of the exact edges.

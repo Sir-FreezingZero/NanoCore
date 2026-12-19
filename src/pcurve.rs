@@ -124,7 +124,16 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
         // a point within the edge's tolerance of a pole is at the pole: its parameter
         // along the collapsed direction says nothing
         let ptol = st.tol.eff(ed.tol);
-        let at_pole = move |d: V3, p: V3| len(d) < max(1e-9 * (1.0 + len(p)), ptol);
+        // (a derivative times the parameter range it acts over is a length: moving
+        // across the whole range in that direction moves less than the tolerance)
+        let span = {
+            let g = &st.g;
+            match &g.surfs[s as usize] {
+                Surf::Nurbs(h) => [g.domain(h, 0), g.domain(h, 1)].map(|d| d[1] - d[0]),
+                _ => [TAU; 2],
+            }
+        };
+        let at_pole = move |d: V3, p: V3, k: usize| len(d) * span[k] < max(1e-9 * (1.0 + len(p)), ptol);
         // samples with continuous (unwrapped) parameters
         let sample = |g: &crate::geom::Geo, n: usize, seed: Option<V2>| -> Vec<(f64, V2, V3)> {
             let mut out: Vec<(f64, V2, V3)> = Vec::with_capacity(n + 1);
@@ -163,9 +172,34 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                 // helical B-spline, say): search the whole domain densely instead
                 if let Surf::Nurbs(h) = &g.surfs[s as usize] {
                     // (a curve lying off the surface within its tolerance is no reason:
-                    // only a jump of the distance from the previous sample is)
+                    // only a jump of the distance from the previous sample past the
+                    // tolerance is, however far apart the samples are)
                     let mut d = dist(eval::surf(g, s, u, v).p, q);
-                    let jump = match out.last() { Some(x) => d > 10.0 * prev_d && d > 0.25 * dist(q, x.2), None => true };
+                    let jump = out.is_empty() || (d > 10.0 * prev_d && d > ptol);
+                    if d > 1e-6 * (1.0 + len(q)) && jump {
+                        // the curve is a path on the surface: follow it from the previous
+                        // sample in steps short enough for each seed to hold
+                        if let Some(&(tp, uvp, _)) = out.last() {
+                            for m in [16usize, 128] {
+                                let mut w = uvp;
+                                for j in 1..=m {
+                                    let tj = tp + (t - tp) * j as f64 / m as f64;
+                                    let (a, b, _) = eval::invert(g, s, eval::curve(g, ed.c, tj).p, Some(w), [-1e5, 1e5, -1e5, 1e5]);
+                                    w = [a, b];
+                                }
+                                let dm = dist(eval::surf(g, s, w[0], w[1]).p, q);
+                                if dm < d {
+                                    u = w[0];
+                                    v = w[1];
+                                    d = dm;
+                                }
+                                if d <= 10.0 * prev_d || d <= ptol {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let jump = out.is_empty() || (d > 10.0 * prev_d && d > ptol);
                     if d > 1e-6 * (1.0 + len(q)) && jump {
                         let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
                         let r = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 1024);
@@ -173,6 +207,20 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                             u = r.0;
                             v = r.1;
                             d = r.2;
+                        }
+                    }
+                    // a curve running just past the side of the surface (a B-spline made
+                    // a little short of the face it carries): the face reaches the curve, on
+                    // the surface's end spans continued
+                    let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+                    let edge = |x: f64, r: [f64; 2]| abs(x - r[0]) <= 1e-12 * (1.0 + abs(r[0])) || abs(x - r[1]) <= 1e-12 * (1.0 + abs(r[1]));
+                    if d > 1e-9 * (1.0 + len(q)) && ((per[0] == 0.0 && edge(u, du)) || (per[1] == 0.0 && edge(v, dv))) {
+                        let (wu, wv) = eval::newton_uv_ext(g, s, [u, v], q, 0.05); let w = [wu, wv];
+                        let dx = dist(eval::surf(g, s, w[0], w[1]).p, q);
+                        if dx < 0.5 * d {
+                            u = w[0];
+                            v = w[1];
+                            d = dx;
                         }
                     }
                     prev_d = d;
@@ -186,7 +234,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                 }
                 if poles {
                     let e = eval::surf(g, s, u, v);
-                    lost = [at_pole(e.su, e.p), at_pole(e.sv, e.p)];
+                    lost = [at_pole(e.su, e.p, 0), at_pole(e.sv, e.p, 1)];
                     // (a pole sample with an earlier one keeps that one's parameter)
                     if let Some(pp) = prev {
                         if lost[0] {
@@ -209,7 +257,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
             for i in 0..m {
                 let e = eval::surf(g, s, out[i].1[0], out[i].1[1]);
                 for k in 0..2 {
-                    if at_pole(if k == 0 { e.su } else { e.sv }, e.p) && m > 1 {
+                    if at_pole(if k == 0 { e.su } else { e.sv }, e.p, k) && m > 1 {
                         let x = |j: usize| out[j].1[k];
                         out[i].1[k] = if i + 3 < m {
                             3.0 * (x(i + 1) - x(i + 2)) + x(i + 3)

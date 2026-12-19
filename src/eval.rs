@@ -550,8 +550,17 @@ pub fn param_nurbs(g: &Geo, s: u32) -> Option<&Nurbs> {
 /// (NURBS, closed-form surfaces' natural limits excepted) are clamped to it; periodic
 /// directions are not.
 pub fn newton_uv(g: &Geo, s: u32, uv: V2, q: V3) -> (f64, f64) {
+    newton_uv_ext(g, s, uv, q, 0.0)
+}
+
+/// As `newton_uv`, on a B-spline extended past its domain by `ext` times its span
+/// (the end spans' own polynomials continued).
+pub fn newton_uv_ext(g: &Geo, s: u32, uv: V2, q: V3, ext: f64) -> (f64, f64) {
     let per = periods(g, s);
-    let lim: Option<[[f64; 2]; 2]> = param_nurbs(g, s).map(|h| [g.domain(h, 0), g.domain(h, 1)]);
+    let lim: Option<[[f64; 2]; 2]> = param_nurbs(g, s).map(|h| [g.domain(h, 0), g.domain(h, 1)].map(|d| {
+        let x = ext * (d[1] - d[0]);
+        [d[0] - x, d[1] + x]
+    }));
     let (mut u, mut v) = (uv[0], uv[1]);
     for _ in 0..16 {
         let e = surf(g, s, u, v);
