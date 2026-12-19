@@ -1334,3 +1334,48 @@ The fixes made along the way stay, since STEP import uses them too:
   a seam; control-hull boxes;
 - mass: knot-crossing breakpoints for curved pcurves; the 4-point rule on lines only;
 - nesting by vote with `classify_all`.
+
+## 2026-12-19: more comparison measures, and what they found
+
+New measures in `tools/bench/` (both kernels, the same parts and settings): mesh
+fidelity (enclosed volume against the exact one, open edges after welding), face and
+edge counts, largest edge tolerance, STEP round-trip volume and validity, native load
+time, whether a shape saves to the same bytes (Nano: a fresh rebuild; OCCT: after
+meshing and STEP export), tail latency (p90, max) per operation, cold start
+(`extra_*.py/mjs cold`), each kernel reading the other's STEP files (`cross`), and the
+two large STEP files timed for import, checks and mass with process memory (`big`).
+`report.py` prints the tables. Measuring fairly needed two fixes to the OCCT side:
+OCCT's native files were written with its meshes in them (7.37 MB; geometry only is
+2.36 MB, so Nano's files are 75% of OCCT's, not 27%), and its rebuilt copy was compared
+unmeshed with a meshed original.
+
+What the measures found, fixed:
+- **OCCT's STEP files with fillets on round edges read inside out** (21 of 118 parts):
+  OCCT keeps left-handed surface frames; a STEP placement is right-handed, so its writer
+  flips the torus axis, which mirrors the (u, v) domain but not the loops. The torus band
+  then encloses negative area, and every edge it shares with its neighbours runs the
+  same way in both. The reader now reverses such a face's loops (seam pcurves trade
+  uses), but only when both hold: inside out and contradicted by every neighbour that is
+  not, since on a torus the complementary band is a face too. 118 of 118 now read valid,
+  volumes within 2e-13 of OCCT's at the median.
+- **Nano's STEP files lost faces in OCCT** (a shelled tee, 3% volume): pcurves on offset
+  surfaces were not written (an offset has its basis's (u, v), so they are valid), a face
+  on a closed B-spline could sit a period past the knot domain (now shifted back by whole
+  periods: a B-spline in a file is defined on its knots only), and the file declared an
+  uncertainty of 1e-7 for a model whose fitted edges hold to 9e-6, so OCCT rebuilt their
+  pcurves and folded the seam. The uncertainty is now the model's largest edge or vertex
+  tolerance. OCCT reads 118 of 118 valid; the 3.6e-4 left on the tee is OCCT's exact
+  integration of an offset surface, its own mesh agrees with Nano.
+- **Large STEP imports had slowed 4×** since dacefa9 (the robot arm 2.0 s to 9.0 s
+  native): a projection whose distance grew tenfold past the edge tolerance set off path
+  following and a 1,024-seed search, which in loose files (curves 1e-5 off their surface)
+  is every other sample. Now, when following the curve lands on the same point, the
+  projection stands (the curve lies off the surface; no search can do better), and the
+  extended-domain Newton step runs only where the gap points outwards along the surface,
+  past its side. 3.0 s and 4.5 s native, identical results.
+- Size 886,329 bytes (+7.6 KB for the three reader/writer fixes).
+
+Still behind OCCT: large imports in the WebAssembly build (12.1 s and 16.5 s against 5.4 s
+and 11.0 s; the build is compiled for size and B-spline evaluation dominates), exact mass
+of the robot arm's solids (81 s against 16 s), mass against OCCT's default mode (equal at
+the median, slower on 62 parts), 1.36× the triangles at the same mesh accuracy.

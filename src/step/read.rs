@@ -2135,10 +2135,98 @@ impl<'a, 'b> Reader<'a, 'b> {
                     break;
                 }
             }
+            for (i, f) in self.inside_out(&fs)? {
+                self.cache.insert(fids[i], f.0);
+                fs[i] = f;
+            }
             self.st.shell(&fs)?
         };
         self.cache.insert(id, r.0);
         Ok(r)
+    }
+
+    /// Faces of a shell whose loops run against their surface, with the loops reversed.
+    /// A face is inside out when its loops enclose negative (u, v) area; that alone does
+    /// not say which way is wrong (on a torus the complementary band is a face too), so
+    /// the neighbours decide: every edge it shares with a face that is not inside out
+    /// runs the same way in both, where a closed shell needs opposite uses. Such data
+    /// comes from writers that keep left-handed surface frames (OCCT's tori): the STEP
+    /// placement is right-handed, which mirrors the (u, v) domain but not the loops.
+    fn inside_out(&mut self, fs: &[S]) -> R<Vec<(usize, S)>> {
+        let mut neg = Vec::with_capacity(fs.len());
+        for &f in fs {
+            let s = self.st.f[f.i()].s;
+            let a: f64 = self.st.kids(f.fwd()).iter().map(|&w| self.wire_area(s, w)).sum();
+            neg.push(a < 0.0);
+        }
+        if !neg.iter().any(|n| *n) {
+            return Ok(Vec::new());
+        }
+        // edge index -> (face, direction of use in the shell) for faces not inside out
+        let mut by_edge: Vec<(u32, usize, bool)> = Vec::new();
+        let uses = |st: &Store, f: S| -> Vec<(u32, bool)> {
+            let mut out = Vec::new();
+            for &w in st.kids(f.fwd()) {
+                for &e in st.kids(w) {
+                    out.push((e.idx(), e.rev() ^ w.rev() ^ f.rev()));
+                }
+            }
+            out
+        };
+        for (j, &f) in fs.iter().enumerate() {
+            if !neg[j] {
+                for (e, d) in uses(self.st, f) {
+                    by_edge.push((e, j, d));
+                }
+            }
+        }
+        by_edge.sort_unstable_by_key(|x| x.0);
+        let mut out = Vec::new();
+        for (i, &f) in fs.iter().enumerate() {
+            if !neg[i] {
+                continue;
+            }
+            let us = uses(self.st, f);
+            let (mut same, mut opp) = (0, 0);
+            for &(e, d) in &us {
+                if us.iter().filter(|x| x.0 == e).count() > 1 {
+                    continue; // a seam of this face
+                }
+                let k = by_edge.partition_point(|x| x.0 < e);
+                for x in by_edge[k..].iter().take_while(|x| x.0 == e) {
+                    if x.2 == d { same += 1 } else { opp += 1 }
+                }
+            }
+            if same == 0 || opp > 0 {
+                continue;
+            }
+            // reverse every loop; a seam's two pcurves trade uses
+            let s = self.st.f[f.i()].s;
+            let mut ws = Vec::new();
+            for &w in self.st.kids(f.fwd()).to_vec().iter() {
+                let es: Vec<S> = self.st.kids(w).iter().rev().map(|e| e.flip()).collect();
+                ws.push(self.st.wire(&es)?);
+            }
+            let mut done = Vec::new();
+            for &(e, _) in &us {
+                if done.contains(&e) || us.iter().filter(|x| x.0 == e).count() < 2 {
+                    continue;
+                }
+                done.push(e);
+                let mut k = self.st.e[e as usize].pc;
+                while k != NONE {
+                    let pc = &mut self.st.pc[k as usize];
+                    if pc.s == s && pc.c[1] != NONE {
+                        pc.c.swap(0, 1);
+                    }
+                    k = pc.next;
+                }
+            }
+            let g = self.st.face(s, &ws, self.st.f[f.i()].tol)?;
+            self.st.f[g.i()].tag = self.st.f[f.i()].tag;
+            out.push((i, g.xor(f.rev())));
+        }
+        Ok(out)
     }
 
     /// A representation item -> shape (solid, shell compound), or None if not geometric.

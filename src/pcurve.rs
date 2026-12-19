@@ -179,6 +179,9 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     // tolerance is, however far apart the samples are)
                     let mut d = dist(eval::surf(g, s, u, v).p, q);
                     let jump = out.is_empty() || (d > 10.0 * prev_d && d > ptol);
+                    // the projection agrees with following the curve: the curve lies off the
+                    // surface there, no turn was skipped, and no search can do better
+                    let mut held = false;
                     if d > 1e-6 * (1.0 + len(q)) && jump {
                         // the curve is a path on the surface: follow it from the previous
                         // sample in steps short enough for each seed to hold
@@ -191,6 +194,10 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                                     w = [a, b];
                                 }
                                 let dm = dist(eval::surf(g, s, w[0], w[1]).p, q);
+                                if dist(eval::surf(g, s, w[0], w[1]).p, eval::surf(g, s, u, v).p) <= 1e-3 * d {
+                                    held = true;
+                                    break;
+                                }
                                 if dm < d {
                                     u = w[0];
                                     v = w[1];
@@ -202,7 +209,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                             }
                         }
                     }
-                    let jump = out.is_empty() || (d > 10.0 * prev_d && d > ptol);
+                    let jump = !held && (out.is_empty() || (d > 10.0 * prev_d && d > ptol));
                     if let Some(h) = nb.filter(|_| d > 1e-6 * (1.0 + len(q)) && jump) {
                         let (du, dv) = (g.domain(&h, 0), g.domain(&h, 1));
                         let r = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 1024);
@@ -217,8 +224,15 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     // the surface's end spans continued
                     if let Some(h) = nb {
                     let (du, dv) = (g.domain(&h, 0), g.domain(&h, 1));
-                    let edge = |x: f64, r: [f64; 2]| abs(x - r[0]) <= 1e-12 * (1.0 + abs(r[0])) || abs(x - r[1]) <= 1e-12 * (1.0 + abs(r[1]));
-                    if d > 1e-9 * (1.0 + len(q)) && ((per[0] == 0.0 && edge(u, du)) || (per[1] == 0.0 && edge(v, dv))) {
+                    // (only where the curve leaves through that side: the gap from the side
+                    // point has a part along the surface, outwards; a gap along the normal is
+                    // a curve lying off the surface, and the side point is already nearest)
+                    let side = |x: f64, r: [f64; 2]| if abs(x - r[0]) <= 1e-12 * (1.0 + abs(r[0])) { -1.0 } else if abs(x - r[1]) <= 1e-12 * (1.0 + abs(r[1])) { 1.0 } else { 0.0 };
+                    let es = eval::surf(g, s, u, v);
+                    let gap = sub(q, es.p);
+                    let out_u = if per[0] == 0.0 { side(u, du) * dot(gap, es.su) / len(es.su).max(1e-300) } else { 0.0 };
+                    let out_v = if per[1] == 0.0 { side(v, dv) * dot(gap, es.sv) / len(es.sv).max(1e-300) } else { 0.0 };
+                    if d > 1e-9 * (1.0 + len(q)) && out_u.max(out_v) > 0.1 * d {
                         let (wu, wv) = eval::newton_uv_ext(g, s, [u, v], q, 0.05); let w = [wu, wv];
                         let dx = dist(eval::surf(g, s, w[0], w[1]).p, q);
                         if dx < 0.5 * d {

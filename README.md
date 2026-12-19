@@ -2,7 +2,7 @@
 
 A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
 WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
-declarations, is **772 KB** (332 KB gzipped). It runs in any browser or in Node, with no
+declarations, is **887 KB** (384 KB gzipped). It runs in any browser or in Node, with no
 dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
 chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
 mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
@@ -227,6 +227,8 @@ Requirements:
 | `node tests/js/m10.test.mjs` | One JS test file against `dist/` |
 | `node tools/bench/bench_nano.mjs out.json tools/*_defs.json` | Speed benchmark (Nano side) |
 | `python3 tools/bench/bench_occt.py out.json tools/*_defs.json` | Speed benchmark (OCCT side) |
+| `node tools/bench/extra_nano.mjs cold\|cross DIR ref.json\|big FILE` | Cold start, reading OCCT's STEP files, one large STEP file (Nano side; `extra_occt.py` is the OCCT side) |
+| `python3 tools/bench/report.py DIR` | Comparison tables from one benchmark run's JSON |
 | `python3 tools/compare_view.py tools/blends_defs.json b16_rib_fillets out.png` | Side-by-side B-rep picture of one part in both kernels |
 
 ## 6. Repository layout
@@ -247,11 +249,13 @@ Requirements:
 
 ## 7. Limits and known issues
 
-- **Speed outliers:** fillets and chamfers are faster than OCCT on every test part, and
-  shells at the median, but two shells still go through Booleans and run 1.4 to 10 times
-  slower: a plain pipe tee and a shell opened where its top meets rounded edges. Mass
-  properties on parts with long fitted curves or offset fillets are exact but slower
-  than OCCT's default integration (a pipe tee 14 ms against 1.2 ms; see COMPARISON.md).
+- **Speed outliers:** every modelling operation is faster than OCCT at the median, but
+  a few parts are not: two shells still go through Booleans (a plain pipe tee, a shell
+  opened where its top meets rounded edges). Mass properties on parts with long fitted
+  curves or offset fillets are exact but slower than OCCT's default integration (a
+  shelled filleted tee 378 ms against 13 ms). Large imported STEP files are slower in
+  WebAssembly (a 4,121-face robot arm 12.1 s against OCCT's 5.4 s; 3.0 s native), as are
+  exact mass properties of their solids. See COMPARISON.md.
 - **Missing features:** hidden-line views for 2D drawings, IGES files, text,
   projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
   imported files is narrower than OCCT's full ShapeFix set.

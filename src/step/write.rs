@@ -35,6 +35,8 @@ struct W<'a> {
     ctx2: u32,
     /// (representation, its origin placement) of written assembly nodes
     origins: Vec<(u32, u32)>,
+    /// surface -> whole periods added to its pcurves (closed B-splines: see `shift`)
+    shifts: Vec<(u32, V2)>,
 }
 
 /// A small builder for one entity's text.
@@ -377,11 +379,13 @@ impl<'a> W<'a> {
         let b = E::new("CARTESIAN_POINT").s("").nums(&p).done();
         self.emit(b)
     }
-    fn curve2(&mut self, c: u32) -> u32 {
+    /// A 2D curve, moved by `sh` (whole periods of its surface).
+    fn curve2(&mut self, c: u32, sh: V2) -> u32 {
         let g = &self.st.g;
+        let mv = |p: V2| [p[0] + sh[0], p[1] + sh[1]];
         match g.curves2[c as usize] {
             crate::geom::Curve2::Line { o, d } => {
-                let p = self.pt2(o);
+                let p = self.pt2(mv(o));
                 let dd = self.emit(E::new("DIRECTION").s("").nums(&d).done());
                 let v = self.emit(E::new("VECTOR").s("").r(dd).f(1.0).done());
                 self.emit(E::new("LINE").s("").r(p).r(v).done())
@@ -391,7 +395,7 @@ impl<'a> W<'a> {
                 // placements are right-handed, so mirror x and use the reversed sense via
                 // a B-spline would be needed; analytic surfaces are not given pcurves, and
                 // on planes our conics are counter-clockwise or exported as B-splines
-                let p = self.pt2(o);
+                let p = self.pt2(mv(o));
                 let dx = self.emit(E::new("DIRECTION").s("").nums(&x).done());
                 let ax = self.emit(E::new("AXIS2_PLACEMENT_2D").s("").r(p).r(dx).done());
                 let _ = ccw;
@@ -400,7 +404,7 @@ impl<'a> W<'a> {
             crate::geom::Curve2::Nurbs(h) => {
                 let n = h.n[0] as usize;
                 let cp = h.cps();
-                let pts: Vec<V2> = (0..n).map(|k| [g.reals[cp + 2 * k], g.reals[cp + 2 * k + 1]]).collect();
+                let pts: Vec<V2> = (0..n).map(|k| mv([g.reals[cp + 2 * k], g.reals[cp + 2 * k + 1]])).collect();
                 let (ko, nk) = h.knots_u();
                 let (m, kv) = knots(&g.reals[ko..ko + nk]);
                 let w: Option<Vec<f64>> = if h.rational { Some(g.reals[h.weights()..h.weights() + n].to_vec()) } else { None };
@@ -423,9 +427,10 @@ impl<'a> W<'a> {
         }
     }
 
-    /// Edges on planes, B-spline surfaces, cylinders, spheres and tori carry their
-    /// pcurves (STEP's parameterisation equals ours there; cones differ: STEP's v runs
-    /// along the axis), so readers need not recompute them.
+    /// Edges on planes, B-spline surfaces, cylinders, spheres, tori and offsets of these
+    /// carry their pcurves (STEP's parameterisation equals ours there; cones differ:
+    /// STEP's v runs along the axis), so readers need not recompute them. A seam needs
+    /// them most: without its two pcurves a reader cannot tell the sides apart.
     fn edge(&mut self, e: S) -> R<u32> {
         if let Some(id) = self.edges.get(e.idx()) {
             return Ok(id);
@@ -439,7 +444,7 @@ impl<'a> W<'a> {
         while i != NONE && pcs.len() < 2 {
             let pc = self.st.pc[i as usize];
             i = pc.next;
-            let ok_surf = matches!(self.st.g.surfs[pc.s as usize], Surf::Plane { .. } | Surf::Nurbs(_) | Surf::Cyl { .. } | Surf::Sphere { .. } | Surf::Torus { .. });
+            let ok_surf = same_uv(&self.st.g.surfs, pc.s);
             let ccw_ok = pc.c.iter().filter(|c| **c != NONE).all(|c| !matches!(self.st.g.curves2[*c as usize], crate::geom::Curve2::Conic { ccw: false, .. }));
             if !ok_surf || !ccw_ok || !self.surfs.get(pc.s).is_some() {
                 continue;
@@ -453,7 +458,8 @@ impl<'a> W<'a> {
                     continue;
                 }
                 seam |= k == 1;
-                let c2 = self.curve2(pc.c[k]);
+                let sh = self.shifts.iter().find(|x| x.0 == pc.s).map_or([0.0; 2], |x| x.1);
+                let c2 = self.curve2(pc.c[k], sh);
                 let ctx2 = self.ctx2;
                 let dr = self.emit(E::new("DEFINITIONAL_REPRESENTATION").s("").refs(&[c2]).r(ctx2).done());
                 pcs.push(self.emit(E::new("PCURVE").s("").r(sid).r(dr).done()));
@@ -470,6 +476,36 @@ impl<'a> W<'a> {
         Ok(id)
     }
 
+    /// Whole periods to add to the pcurves of face `f` so they lie in its surface's knot
+    /// domain: a closed B-spline (or an offset of one) is periodic here, so a face may sit
+    /// a period over, but in the file it is defined on its knots only.
+    fn shift(&self, f: S) -> R<V2> {
+        let g = &self.st.g;
+        let s = self.st.f[f.i()].s;
+        let (h, per) = match crate::eval::param_nurbs(g, s) {
+            Some(h) => (h, crate::eval::periods(g, s)),
+            None => return Ok([0.0; 2]),
+        };
+        if per == [0.0; 2] {
+            return Ok([0.0; 2]);
+        }
+        let mut lo = [f64::MAX; 2];
+        for u in crate::mass::uses(self.st, f)? {
+            for t in [u.t0, 0.5 * (u.t0 + u.t1), u.t1] {
+                let p = crate::eval::curve2(g, u.c2, t)[0];
+                lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+            }
+        }
+        let mut sh = [0.0; 2];
+        for d in 0..2 {
+            if per[d] > 0.0 && lo[d] < f64::MAX {
+                let d0 = g.domain(h, d)[0];
+                sh[d] = -floor((lo[d] - d0) / per[d] + 1e-6) * per[d];
+            }
+        }
+        Ok(sh)
+    }
+
     /// A face as used with orientation `f.rev()`.
     fn face(&mut self, f: S) -> R<u32> {
         let key = f.0;
@@ -478,6 +514,10 @@ impl<'a> W<'a> {
         }
         let fe = self.st.f[f.i()];
         let s = self.surf(fe.s)?;
+        if !self.shifts.iter().any(|x| x.0 == fe.s) {
+            let sh = self.shift(f)?;
+            self.shifts.push((fe.s, sh));
+        }
         let mut bounds = Vec::new();
         for (wi, w) in self.st.kids(f.fwd()).to_vec().iter().enumerate() {
             let mut oes = Vec::new();
@@ -641,7 +681,7 @@ fn part_items(w: &mut W, root: S, solids: &mut Vec<(u32, u32)>) -> R<Vec<u32>> {
 /// Serialise `root` (solid, shell, face or compound of those) as a STEP file.
 pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
     st.chk(root, None)?;
-    let mut w = W { st, out: Vec::new(), n: 0, curves: IdMap::new(64), surfs: IdMap::new(64), verts: IdMap::new(64), edges: IdMap::new(64), faces: IdMap::new(64), ctx2: 0, origins: Vec::new() };
+    let mut w = W { st, out: Vec::new(), n: 0, curves: IdMap::new(64), surfs: IdMap::new(64), verts: IdMap::new(64), edges: IdMap::new(64), faces: IdMap::new(64), ctx2: 0, origins: Vec::new(), shifts: Vec::new() };
     // surfaces first, so every edge's pcurves can refer to them
     for f in st.explore(root, Kind::Face) {
         w.surf(st.f[f.i()].s)?;
@@ -663,8 +703,17 @@ pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
     let mm = w.emit(b"(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".to_vec());
     let rad = w.emit(b"(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".to_vec());
     let sr = w.emit(b"(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".to_vec());
+    // the uncertainty covers the model's own tolerances: a reader holding the data to a
+    // tighter one finds fitted edges off their pcurves and rebuilds them
+    let mut unc_v = st.tol.lin;
+    for e in st.explore(root, Kind::Edge) {
+        unc_v = unc_v.max(st.e[e.i()].tol);
+    }
+    for v in st.explore(root, Kind::Vertex) {
+        unc_v = unc_v.max(st.v[v.i()].tol);
+    }
     let mut u = E::new("UNCERTAINTY_MEASURE_WITH_UNIT").raw("LENGTH_MEASURE(").0;
-    fmt_num(st.tol.lin, &mut u);
+    fmt_num(unc_v, &mut u);
     u.push(b')');
     let unc = w.emit(E(u).r(mm).s("distance_accuracy_value").s("confusion accuracy").done());
     let mut ctx = Vec::new();
@@ -729,4 +778,14 @@ pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
     out.extend_from_slice(&w.out);
     out.extend_from_slice(b"ENDSEC;\nEND-ISO-10303-21;\n");
     Ok(out)
+}
+
+/// Whether STEP parameterises surface `s` as we do, so our pcurves are valid in the file:
+/// an offset surface has its basis surface's (u, v).
+fn same_uv(surfs: &[Surf], s: u32) -> bool {
+    match surfs[s as usize] {
+        Surf::Plane { .. } | Surf::Nurbs(_) | Surf::Cyl { .. } | Surf::Sphere { .. } | Surf::Torus { .. } => true,
+        Surf::Offset { s: b, .. } => same_uv(surfs, b),
+        _ => false,
+    }
 }
