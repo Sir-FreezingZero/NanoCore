@@ -1403,3 +1403,32 @@ against OCCT's 3.8 s (was 2.2x OCCT's time, now 1.7x), suspension 9.3 s against 
 (was 1.5x, now 1.07x). Every other operation gained too (all 118 parts build in 0.59 s
 against OCCT's 1.75 s). Results unchanged: batteries, 20-set regression, STEP corpus.
 Package 884,181 bytes (-2.8 KB: less derivative code inlined).
+
+## 2026-12-19: exact mass properties of large imported solids
+
+Exact mass properties of the robot arm's 60 solids took 52 s in WebAssembly (OCCT's
+exact mode 11 s); two solids took 43 s of it, nearly all in two B-spline faces. A
+trimmed face is integrated by Green's theorem: for each boundary Gauss point, an inner
+integral from a reference line, cut at the knots of its direction. It always ran along
+u, and these faces have 73 and 103 knot spans along u but one along v.
+- **Inner direction:** along v where v has fewer knot spans (Green's theorem either
+  way: -∮(∫ F dv) du), so each boundary point costs the short direction's spans. Along
+  v the outer rule is 8 points a pcurve span: the 4-point rule a fine pcurve gets along u
+  assumes an outer integrand the long inner integral does not give (on a face closed in
+  u it was 2e-6 off). A cost estimate (knots crossed, weighted by outer points) chose
+  worse than the plain span count on both large files and was dropped.
+- **Loop gaps closed:** in loose files trims meet within their tolerance, not exactly in
+  (u, v) (up to 0.037 mm here), and Green's theorem over an open loop depends on the
+  reference line and the direction: per face the two directions differed by up to 3e-5.
+  Each gap between consecutive uses of a loop is now integrated along the straight (u, v)
+  segment (a whole-period jump is a seam, not a gap). The directions then agree on every
+  face to the boundary data's own noise (about 1e-7 of a face with 1,500-span fitted
+  pcurves). Volumes of loose imports move by a few 1e-6 (within dV/(A tol) of the file).
+- **First derivatives only** (`eval::surf1`): the integrand needs S, Su, Sv; where the
+  normal degenerates (a pole) it is `surf` itself, so the same bits as before.
+
+Robot arm 52 s to 17 s (OCCT exact 11 s, default 0.9 s), suspension 31 s to 21 s (OCCT
+exact 30 s); native 3.6 s and 6.9 s. Test parts: exact mass median 0.92 to 0.82 ms,
+worst 235 to 191 ms; slower than OCCT's default mode on 60 parts (was 66). Clean parts
+unchanged (20-set regression to 1e-9, batteries, STEP corpus). Package 886,013 bytes
+(+1.8 KB).

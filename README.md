@@ -253,7 +253,7 @@ Requirements:
   a few parts are not: two shells still go through Booleans (a plain pipe tee, a shell
   opened where its top meets rounded edges). Mass properties on parts with long fitted
   curves or offset fillets are exact but slower than OCCT's default integration (a
-  shelled filleted tee 235 ms against 9 ms). Large imported STEP files are slower in
+  shelled filleted tee 191 ms against 15 ms). Large imported STEP files are slower in
   WebAssembly (a 4,121-face robot arm 6.5 s against OCCT's 3.8 s; 1.7 s native), as are
   exact mass properties of their solids. See COMPARISON.md.
 - **Missing features:** hidden-line views for 2D drawings, IGES files, text,

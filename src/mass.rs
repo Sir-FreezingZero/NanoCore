@@ -312,7 +312,7 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
             let cell = |a: [f64; 2], b: [f64; 2], lu: bool, lv: bool, acc: &mut Acc| {
                 gauss_n(a[0], a[1], lu, &mut |uu, wu| {
                     gauss_n(b[0], b[1], lv, &mut |vv, wv| {
-                        let e = eval::surf(g, s, uu, vv);
+                        let e = eval::surf1(g, s, uu, vv);
                         integrand(&e, sgn, c0, w * wu * wv, acc);
                     })
                 });
@@ -407,7 +407,98 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
         }
     }
     let mut ra: Option<[(f64, f64); 4]> = None;
-    for u in &us {
+    // the inner integral runs along `ia`: u, or on a B-spline v where v has fewer knot
+    // spans (by Green's theorem either way; each boundary point then costs the short
+    // direction's spans, not the long one's)
+    let fine_pc = |u: &Use| match &g.curves2[u.c2 as usize] {
+        Curve2::Nurbs(h) => {
+            let tot = u.t1 - u.t0;
+            let d = g.domain(h, 0);
+            let spans = abs(tot) / (d[1] - d[0]) * (h.n[0] - h.deg[0] as u32) as f64;
+            spans >= 4.0 * (abs(tot) / SEG).max(1.0)
+        }
+        _ => false,
+    };
+    let spans = |k: &[f64]| k.windows(2).filter(|x| x[1] > x[0]).count();
+    let ia = if matches!(g.surfs[s as usize], Surf::Nurbs(_)) && !fast && spans(&kv) < spans(&ku) { 1 } else { 0 };
+    let kin = if ia == 0 { &ku } else { &kv };
+    let stp_per = eval::periods(g, s);
+    // one boundary point (u, v) with tangent d and weight w: the inner integral to it
+    let mut at = |p: V2, d: V2, w: f64| {
+                    if uref.is_nan() {
+                        uref = p[ia];
+                    }
+                    let wv = if ia == 0 { w * d[1] } else { -w * d[0] };
+                    if wv == 0.0 {
+                        return;
+                    }
+                    // on a surface of revolution about its frame (u the angle) every
+                    // integrand is a trigonometric polynomial of degree <= 4 in u (points
+                    // and normals linear in cos u, sin u; |n| free of u): nine samples at
+                    // this v give it exactly, and its integral from uref to p[0] in closed form
+                    if trig {
+                        let mut c = [[0.0f64; 14]; 9];
+                        for (k, ck) in c.iter_mut().enumerate() {
+                            let e = eval::surf(g, s, tab.0[k], p[1]);
+                            integrand(&e, sgn, c0, 1.0, ck);
+                        }
+                        // sin m x, cos m x for m = 1..4 by the double-angle recurrence
+                        let mult = |x: f64| {
+                            let (s1, c1) = sincos(x);
+                            let mut r = [(s1, c1); 4];
+                            for m in 1..4 {
+                                let (sp, cp) = r[m - 1];
+                                r[m] = (sp * c1 + cp * s1, cp * c1 - sp * s1);
+                            }
+                            r
+                        };
+                        let ma = *ra.get_or_insert_with(|| mult(uref));
+                        let mb = mult(p[0]);
+                        for j in 0..14 {
+                            let mut mean = 0.0;
+                            for ck in &c {
+                                mean += ck[j];
+                            }
+                            let mut tot = mean / 9.0 * (p[0] - uref);
+                            for m in 0..4 {
+                                let (mut ac, mut bc) = (0.0, 0.0);
+                                for (k, ck) in c.iter().enumerate() {
+                                    ac += ck[j] * tab.2[m][k];
+                                    bc += ck[j] * tab.1[m][k];
+                                }
+                                let mf = (m + 1) as f64;
+                                tot += (2.0 / 9.0) * (ac * (mb[m].0 - ma[m].0) - bc * (mb[m].1 - ma[m].1)) / mf;
+                            }
+                            acc[j] += wv * tot;
+                        }
+                        return;
+                    }
+                    // inner integral along `ia` from uref to p[ia] at fixed p[ib], cut at
+                    // that direction's knots
+                    let mut ub = alloc::vec![uref, p[ia]];
+                    let (ul, uh) = (uref.min(p[ia]), uref.max(p[ia]));
+                    if !fast {
+                        ub.extend(kin.iter().filter(|k| **k > ul && **k < uh));
+                    }
+                    sort_f(&mut ub);
+                    let sg = if p[ia] < uref { -1.0 } else { 1.0 };
+                    for c in ub.windows(2) {
+                        let span = c[1] - c[0];
+                        if span <= 0.0 {
+                            continue;
+                        }
+                        let m = if fast { (ceil(span / stp[ia]) as usize).clamp(1, 2) } else { (ceil(span / stp[ia]) as usize).clamp(1, 1024) };
+                        let h = span / m as f64;
+                        for j in 0..m {
+                            let ua = c[0] + h * j as f64;
+                            gauss_n(ua, ua + h, low, &mut |uu, wu| {
+                                let e = if ia == 0 { eval::surf1(g, s, uu, p[1]) } else { eval::surf1(g, s, p[0], uu) };
+                                integrand(&e, sgn, c0, sg * wu * wv, acc);
+                            });
+                        }
+                    }
+    };
+    for (ui, u) in us.iter().enumerate() {
         let n = if fast { nseg(g, u, stp).min(2) } else { nseg(g, u, stp) };
         // breakpoints: pcurve knots and the points where the pcurve crosses surface knots,
         // so no Gauss segment straddles a joint of lower continuity
@@ -473,14 +564,9 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
         // a fitted pcurve's spans resolve its curve to the fit's accuracy: where they are
         // many (four or more per the step the surface needs), the integrand over one is a
         // smooth function that 4 Gauss points take to rounding, as 8 would
-        let fine = match &g.curves2[u.c2 as usize] {
-            Curve2::Nurbs(h) => {
-                let d = g.domain(h, 0);
-                let spans = abs(tot) / (d[1] - d[0]) * (h.n[0] - h.deg[0] as u32) as f64;
-                spans >= 4.0 * (abs(tot) / SEG).max(1.0)
-            }
-            _ => false,
-        };
+        // (along v the inner integral spans the face across: the outer integrand is not
+        // the smooth function of a fine pcurve's span that this assumes, so 8 points)
+        let fine = ia == 0 && fine_pc(u);
         for b in bk.windows(2) {
             let piece = b[1] - b[0];
             if abs(piece) <= 1e-15 * (1.0 + abs(tot)) {
@@ -492,78 +578,22 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
                 let a = b[0] + dt * k as f64;
                 gauss_n(a, a + dt, fine || (low && matches!(g.curves2[u.c2 as usize], Curve2::Line { .. })), &mut |t, w| {
                     let [p, d, _] = eval::curve2(g, u.c2, t);
-                    if uref.is_nan() {
-                        uref = p[0];
-                    }
-                    let wv = w * d[1];
-                    if wv == 0.0 {
-                        return;
-                    }
-                    // on a surface of revolution about its frame (u the angle) every
-                    // integrand is a trigonometric polynomial of degree <= 4 in u (points
-                    // and normals linear in cos u, sin u; |n| free of u): nine samples at
-                    // this v give it exactly, and its integral from uref to p[0] in closed form
-                    if trig {
-                        let mut c = [[0.0f64; 14]; 9];
-                        for (k, ck) in c.iter_mut().enumerate() {
-                            let e = eval::surf(g, s, tab.0[k], p[1]);
-                            integrand(&e, sgn, c0, 1.0, ck);
-                        }
-                        // sin m x, cos m x for m = 1..4 by the double-angle recurrence
-                        let mult = |x: f64| {
-                            let (s1, c1) = sincos(x);
-                            let mut r = [(s1, c1); 4];
-                            for m in 1..4 {
-                                let (sp, cp) = r[m - 1];
-                                r[m] = (sp * c1 + cp * s1, cp * c1 - sp * s1);
-                            }
-                            r
-                        };
-                        let ma = *ra.get_or_insert_with(|| mult(uref));
-                        let mb = mult(p[0]);
-                        for j in 0..14 {
-                            let mut mean = 0.0;
-                            for ck in &c {
-                                mean += ck[j];
-                            }
-                            let mut tot = mean / 9.0 * (p[0] - uref);
-                            for m in 0..4 {
-                                let (mut ac, mut bc) = (0.0, 0.0);
-                                for (k, ck) in c.iter().enumerate() {
-                                    ac += ck[j] * tab.2[m][k];
-                                    bc += ck[j] * tab.1[m][k];
-                                }
-                                let mf = (m + 1) as f64;
-                                tot += (2.0 / 9.0) * (ac * (mb[m].0 - ma[m].0) - bc * (mb[m].1 - ma[m].1)) / mf;
-                            }
-                            acc[j] += wv * tot;
-                        }
-                        return;
-                    }
-                    // inner integral along u from uref to p[0] at fixed v, cut at u knots
-                    let mut ub = alloc::vec![uref, p[0]];
-                    let (ul, uh) = (uref.min(p[0]), uref.max(p[0]));
-                    if !fast {
-                        ub.extend(ku.iter().filter(|k| **k > ul && **k < uh));
-                    }
-                    sort_f(&mut ub);
-                    let sg = if p[0] < uref { -1.0 } else { 1.0 };
-                    for c in ub.windows(2) {
-                        let span = c[1] - c[0];
-                        if span <= 0.0 {
-                            continue;
-                        }
-                        let m = if fast { (ceil(span / stp[0]) as usize).clamp(1, 2) } else { (ceil(span / stp[0]) as usize).clamp(1, 1024) };
-                        let h = span / m as f64;
-                        for j in 0..m {
-                            let ua = c[0] + h * j as f64;
-                            gauss_n(ua, ua + h, low, &mut |uu, wu| {
-                                let e = eval::surf(g, s, uu, p[1]);
-                                integrand(&e, sgn, c0, sg * wu * wv, acc);
-                            });
-                        }
-                    }
+                    at(p, d, w);
                 });
+            }
+        }
+        // a gap to the next use of the loop (loose data: trims meeting within their
+        // tolerance, not exactly in (u, v)) is closed by the straight (u, v) segment, so
+        // the loop bounds a region and the result does not depend on the direction or
+        // the reference line of the inner integrals; a whole period is a seam, not a gap
+        if !fast {
+            let nx = us.iter().skip(ui + 1).find(|x| x.wire == u.wire).or_else(|| us.iter().find(|x| x.wire == u.wire)).unwrap_or(u);
+            let a = eval::curve2_pt(g, u.c2, u.t1);
+            let b = eval::curve2_pt(g, nx.c2, nx.t0);
+            let dd = [b[0] - a[0], b[1] - a[1]];
+            let wrap = (0..2).any(|k| stp_per[k] > 0.0 && abs(dd[k]) > 0.5 * stp_per[k]);
+            if (dd[0] != 0.0 || dd[1] != 0.0) && !wrap {
+                gauss_n(0.0, 1.0, false, &mut |t, w| at([a[0] + dd[0] * t, a[1] + dd[1] * t], dd, w));
             }
         }
     }

@@ -30,7 +30,7 @@ number here can be measured again.
   that OCCT built.
 - **Speed:** faster than native OCCT at the median on every modelling operation: shells
   (9.6×), cuts (5×), fillets (5.4×), chamfers (4×), fuses (3.3×), offsets (2×), and on
-  meshing (3.7×), validity checks (2.2×), exact mass properties (7×), STEP write (11×),
+  meshing (3.7×), validity checks (2.2×), exact mass properties (7.6×), STEP write (11×),
   STEP read (8×), native save (7×) and load (4×). Its slowest cases are faster too: at the
   90th percentile and the maximum, Nano is ahead on every modelling operation. Building
   all the parts both kernels built takes 0.59 s against 1.75 s. That is with Nano running
@@ -48,7 +48,7 @@ number here can be measured again.
   Remaining per-solid differences from OCCT were traced to OCCT (see NOTES.md).
 - **Exact mass properties:** Nano's volumes are accurate to about 1e-9. OCCT's default
   integration, the one most apps call, was off by up to 1e-6 on these parts; its exact
-  mode is 7× slower than Nano at the median.
+  mode is 7.6× slower than Nano at the median.
 - **Runs anywhere:** one wasm file in any browser or Node, no install, no native builds.
   Results are bit-identical on every machine, because Nano does its own math instead of
   using each platform's library.
@@ -63,11 +63,11 @@ number here can be measured again.
   arm imports in 6.5 s against OCCT's 3.8 s, a 10,504-face suspension in 9.3 s against
   8.7 s. Native Nano takes 1.7 s and 2.4 s; the shipped build is compiled for size
   first, and B-spline evaluation dominates these files. Exact mass properties of all the
-  robot arm's solids take 57 s against OCCT's 11 s (its default mode: 0.9 s).
-- **Mass properties against OCCT's default mode:** close at the median (0.92 against
-  0.75 ms) and slower on 66 of 118 parts. Where a part carries long fitted curves or the
+  robot arm's solids take 17 s against OCCT's 11 s (its default mode: 0.9 s).
+- **Mass properties against OCCT's default mode:** close at the median (0.82 against
+  0.75 ms) and slower on 60 of 118 parts. Where a part carries long fitted curves or the
   offset of a rolling-ball fillet, Nano integrates them exactly, span by span: a shelled
-  filleted tee takes 235 ms against OCCT's default 9 ms.
+  filleted tee takes 191 ms against OCCT's default 15 ms (exact mode 94 ms).
 - **More triangles:** meshes at the same settings and accuracy have 1.36× OCCT's
   triangles in total (1.22× at the median).
 - **A few cases are slower:** validity checks on 16 parts, native load on 7, STEP read on
@@ -100,8 +100,8 @@ Xeon cores at 2.3 GHz.
 | STEP read | 118 | 1.40 / 7.15 / 619 | 10.93 / 19.72 / 73.5 | 7.8× faster | 2 |
 | Validity check | 118 | 0.67 / 2.68 / 9.5 | 1.52 / 3.31 / 14.8 | 2.2× faster | 16 |
 | Mesh (0.1 mm, 0.5 rad) | 118 | 1.07 / 3.60 / 17.6 | 3.80 / 8.56 / 32.9 | 3.7× faster | 3 |
-| Mass properties (exact) | 118 | 0.92 / 16.7 / 235 | 5.30 / 47.9 / 193 | 7.2× faster | 5 |
-| Mass properties (OCCT default) | 118 | 0.92 / 16.7 / 235 | 0.75 / 8.28 / 31.9 | 0.9× | 66 |
+| Mass properties (exact) | 118 | 0.82 / 13.2 / 191 | 5.30 / 47.9 / 193 | 7.6× faster | 5 |
+| Mass properties (OCCT default) | 118 | 0.82 / 13.2 / 191 | 0.75 / 8.28 / 31.9 | 1.0× | 60 |
 | Cut | 91 | 0.56 / 6.39 / 38.7 | 3.25 / 13.96 / 143 | 5.0× faster | 3 |
 | Fillet | 88 | 0.54 / 6.20 / 13.7 | 3.52 / 13.05 / 63.9 | 5.4× faster | 2 |
 | Fuse | 48 | 0.67 / 7.97 / 13.2 | 2.68 / 12.92 / 18.0 | 3.3× faster | 0 |
@@ -121,7 +121,7 @@ meshing it and 3.4× faster on an 8-groove cut (43 ms against 146 ms).
 | Import | 6.5 s | 3.8 s | 9.3 s | 8.7 s |
 | Valid solids | 60 of 60 | 61 of 61 | 211 of 211 | 202 of 211 |
 | Check all solids | 0.8 s | 1.4 s | 2.3 s | 5.1 s |
-| Exact mass, all solids | 57 s | 11 s | 31 s | 30 s |
+| Exact mass, all solids | 17 s | 11 s | 21 s | 30 s |
 | Process memory, peak | 163 MB | 366 MB | 210 MB | 397 MB |
 | Kernel memory, peak | 59 MB | not separable | 125 MB | not separable |
 
@@ -246,7 +246,7 @@ cases.
 
 1. Faster large STEP imports in WebAssembly (B-spline basis evaluation is still a third
    of the time; samples are taken again in each refinement round), and faster exact mass
-   properties on long fitted curves and large imported solids.
+   properties on faces bounded by long fitted pcurves (the robot arm's remaining 17 s).
 2. Meshes with fewer triangles at the same accuracy.
 3. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
 4. Hidden-line views for drawings (OCCT's HLRBRep).

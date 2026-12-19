@@ -227,6 +227,11 @@ pub fn curve2(g: &Geo, c: u32, t: f64) -> [V2; 3] {
 }
 
 pub(crate) fn nurbs_surf(g: &Geo, h: &Nurbs, u: f64, v: f64) -> SD {
+    nurbs_surf_n(g, h, u, v, 2)
+}
+
+/// Point and derivatives up to order `nd` (1 or 2; second derivatives zero for 1).
+fn nurbs_surf_n(g: &Geo, h: &Nurbs, u: f64, v: f64, nd: usize) -> SD {
     let (pu, pv) = (h.deg[0] as usize, h.deg[1] as usize);
     let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
     let (ko, nk) = h.knots_u();
@@ -236,12 +241,13 @@ pub(crate) fn nurbs_surf(g: &Geo, h: &Nurbs, u: f64, v: f64) -> SD {
     let (iu, iv) = (span(ku, nu, pu, u), span(kv, nv, pv, v));
     let mut bu = [[0.0; MAXP]; 3];
     let mut bv = [[0.0; MAXP]; 3];
-    basis(ku, iu, pu, u, 2, &mut bu);
-    basis(kv, iv, pv, v, 2, &mut bv);
+    basis(ku, iu, pu, u, nd, &mut bu);
+    basis(kv, iv, pv, v, nd, &mut bv);
     let cp = h.cps();
     let wo = h.weights();
     // a[order index] homogeneous: 0 S, 1 Su, 2 Sv, 3 Suu, 4 Suv, 5 Svv
     const ORD: [(usize, usize); 6] = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)];
+    let no = if nd < 2 { 3 } else { 6 };
     let mut a = [[0.0f64; 4]; 6];
     for r in 0..=pu {
         let i = iu - pu + r;
@@ -250,7 +256,7 @@ pub(crate) fn nurbs_surf(g: &Geo, h: &Nurbs, u: f64, v: f64) -> SD {
             let k = i * nv + j;
             let w = if h.rational { g.reals[wo + k] } else { 1.0 };
             let q = [g.reals[cp + 3 * k], g.reals[cp + 3 * k + 1], g.reals[cp + 3 * k + 2]];
-            for (o, &(du, dv)) in ORD.iter().enumerate() {
+            for (o, &(du, dv)) in ORD[..no].iter().enumerate() {
                 let b = bu[du][r] * bv[dv][s] * w;
                 a[o][0] += b * q[0];
                 a[o][1] += b * q[1];
@@ -264,6 +270,9 @@ pub(crate) fn nurbs_surf(g: &Geo, h: &Nurbs, u: f64, v: f64) -> SD {
     let p = scale(c(0), 1.0 / w);
     let su = scale(madd(c(1), p, -a[1][3]), 1.0 / w);
     let sv = scale(madd(c(2), p, -a[2][3]), 1.0 / w);
+    if nd < 2 {
+        return SD { p, su, sv, suu: [0.0; 3], suv: [0.0; 3], svv: [0.0; 3] };
+    }
     let suu = scale(madd(madd(c(3), su, -2.0 * a[1][3]), p, -a[3][3]), 1.0 / w);
     let suv = scale(madd(madd(madd(c(4), su, -a[2][3]), sv, -a[1][3]), p, -a[4][3]), 1.0 / w);
     let svv = scale(madd(madd(c(5), sv, -2.0 * a[2][3]), p, -a[5][3]), 1.0 / w);
@@ -317,6 +326,22 @@ pub fn point(g: &Geo, s: u32, u: f64, v: f64) -> V3 {
             scale([a[0], a[1], a[2]], 1.0 / a[3])
         }
         _ => surf(g, s, u, v).p,
+    }
+}
+
+/// Point and first derivatives (second ones zero): `surf` for integrands that need no
+/// more, with the same bits. Where the normal degenerates (a pole) `normal` takes a
+/// second derivative, so there it is `surf` itself.
+pub fn surf1(g: &Geo, s: u32, u: f64, v: f64) -> SD {
+    match &g.surfs[s as usize] {
+        Surf::Nurbs(h) => {
+            let wrap = |x: f64, d: [f64; 2], on: bool| if on && (x < d[0] || x > d[1]) { d[0] + rem(x - d[0], d[1] - d[0]) } else { x };
+            let (uw, vw) = if h.closed == 0 { (u, v) } else { (wrap(u, g.domain(h, 0), h.closed & 1 != 0), wrap(v, g.domain(h, 1), h.closed & 2 != 0)) };
+            let e = nurbs_surf_n(g, h, uw, vw, 1);
+            let scl = len(e.su) + len(e.sv) + len(e.p) * 1e-3 + 1e-300;
+            if len(cross(e.su, e.sv)) > 1e-12 * scl * scl { e } else { surf(g, s, u, v) }
+        }
+        _ => surf(g, s, u, v),
     }
 }
 
