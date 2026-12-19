@@ -1383,8 +1383,8 @@ the median, slower on 62 parts), 1.36× the triangles at the same mesh accuracy.
 ## 2026-12-19: faster B-spline evaluation (large STEP imports)
 
 The thing most likely to hold a user up was importing large STEP files: in the shipped
-WebAssembly build a 4,121-face robot arm took 10 s and a 10,504-face suspension 15 s
-(import plus meshing for display; meshing is 1.5-2 s of it). Two thirds of the import is
+WebAssembly build a 4,121-face robot arm took 10 s to import and a 10,504-face
+suspension 15 s, before 1.5-2 s of meshing for display. Two thirds of the import is
 pcurve computation, and that is B-spline evaluation:
 - **Point-only evaluation** (`eval::point`, `curve_pt`, `curve2_pt`): `surf`, `curve` and
   `curve2` always computed first and second derivatives, and 334 call sites read only the
