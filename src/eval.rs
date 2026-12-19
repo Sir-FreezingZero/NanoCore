@@ -710,7 +710,7 @@ pub fn curve_hull(g: &Geo, c: u32, t0: f64, t1: f64) -> Option<[f64; 6]> {
     Some(b)
 }
 
-fn newton_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3, mut t: f64, full: bool) -> (f64, f64) {
+pub(crate) fn newton_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3, mut t: f64, full: bool) -> (f64, f64) {
     for _ in 0..30 {
         let k = curve(g, c, t);
         let r = sub(k.p, q);

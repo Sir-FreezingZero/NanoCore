@@ -244,8 +244,8 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
     let stp = steps(g, s);
     let us = uses(st, f)?;
     let mut uref = f64::NAN;
-    // integrands on a plane are polynomials of degree <= 4 per direction (plus the
-    // pcurve's degree for lines): the 4-point rule is exact there
+    // integrands on a plane are polynomials of degree <= 4 per direction: along a line
+    // pcurve the 4-point rule is exact (a conic's are trigonometric: not)
     let low = fast || matches!(g.surfs[s as usize], Surf::Plane { .. });
     // an untrimmed B-spline face (boundary = the four iso lines of its domain, as made by
     // lofts and sweeps): tensor Gauss over the knot cells, no nested line integrals
@@ -429,6 +429,41 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
             }
         }
         let (lo, hi) = (u.t0.min(u.t1), u.t0.max(u.t1));
+        // a curved pcurve on a B-spline: where it crosses the surface's knots too (each
+        // component against the interior knots of its direction, found between samples
+        // and bisected)
+        if !fast && !matches!(g.curves2[u.c2 as usize], Curve2::Line { .. }) && (ku.len() > 2 || kv.len() > 2) {
+            let ns = match &g.curves2[u.c2 as usize] {
+                Curve2::Nurbs(h) => 4 * h.n[0] as usize,
+                _ => 32,
+            }
+            .max(16);
+            for (dir, ks) in [(0usize, &ku), (1, &kv)] {
+                if ks.len() < 3 {
+                    continue;
+                }
+                let inner = &ks[1..ks.len() - 1];
+                let at = |t: f64| eval::curve2(g, u.c2, t)[0][dir];
+                let mut ta = lo;
+                let mut xa = at(lo);
+                for i in 1..=ns {
+                    let tb = lo + (hi - lo) * i as f64 / ns as f64;
+                    let xb = at(tb);
+                    let (mn, mx) = (xa.min(xb), xa.max(xb));
+                    for &k in inner.iter().filter(|k| **k > mn && **k < mx) {
+                        let (mut a, mut b) = (ta, tb);
+                        let up = xb > xa;
+                        for _ in 0..50 {
+                            let m = 0.5 * (a + b);
+                            if (at(m) < k) == up { a = m } else { b = m }
+                        }
+                        bk.push(0.5 * (a + b));
+                    }
+                    ta = tb;
+                    xa = xb;
+                }
+            }
+        }
         bk.retain(|t| *t >= lo && *t <= hi);
         sort_f(&mut bk);
         if u.t1 < u.t0 {
@@ -455,7 +490,7 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
             let dt = piece / np as f64;
             for k in 0..np {
                 let a = b[0] + dt * k as f64;
-                gauss_n(a, a + dt, fine || (low && !matches!(g.curves2[u.c2 as usize], Curve2::Nurbs(_))), &mut |t, w| {
+                gauss_n(a, a + dt, fine || (low && matches!(g.curves2[u.c2 as usize], Curve2::Line { .. })), &mut |t, w| {
                     let [p, d, _] = eval::curve2(g, u.c2, t);
                     if uref.is_nan() {
                         uref = p[0];

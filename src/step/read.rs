@@ -18,7 +18,7 @@
 use super::p21::{P21, V};
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
-use crate::geom::{Curve, Curve2, Surf};
+use crate::geom::{Curve, Surf};
 use crate::math::*;
 use crate::topo::{IdMap, Kind, Store, S};
 use crate::xform::{self, Tr};
@@ -48,6 +48,9 @@ pub struct Reader<'a, 'b> {
     pieces: Vec<Vec<S>>,
     /// the file's distance uncertainty (mm), 0 if none
     uncert: f64,
+    /// pcurves supplied with the face being assembled (edge index, 2D curve), on the
+    /// face's own surface (another format's parameter-space curves)
+    pub(crate) given: Vec<(u32, u32)>,
     /// edge splits a face's assembly asked for (edge, parameter), applied before it is
     /// assembled again
     want_split: Vec<(S, f64)>,
@@ -82,7 +85,7 @@ fn perr(id: u32) -> Error {
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, given: Vec::new(), want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -494,6 +497,9 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// iso-parametric or planar, otherwise interpolated and refined. Raises the edge
     /// tolerance to the achieved accuracy.
     fn pcurve(&mut self, e: S, s: u32) -> R<u32> {
+        if let Some(&(_, c)) = self.given.iter().find(|x| x.0 == e.idx()) {
+            return Ok(c);
+        }
         if let Some(c) = self.file_pcurve(e, s)? {
             return Ok(c);
         }
@@ -571,139 +577,14 @@ impl<'a, 'b> Reader<'a, 'b> {
             Ok(c) => c,
             Err(_) => return Ok(None),
         };
-        let ed = self.st.e[e.i()];
-        let g = &self.st.g;
-        // parameter range of the 2D curve: project the edge's end points
-        let dom = match &g.curves2[c2 as usize] {
-            Curve2::Nurbs(h) => g.domain(h, 0),
-            Curve2::Conic { .. } => [-TAU, 2.0 * TAU],
-            Curve2::Line { .. } => [-1e9, 1e9],
-        };
-        let on = |g: &crate::geom::Geo, t: f64| { let q = eval::curve2(g, c2, t)[0]; eval::surf(g, s, q[0], q[1]) };
-        // closest 2D-curve parameter to a 3D point, from a seed
-        let proj = |g: &crate::geom::Geo, q: V3, seed: f64, lo: f64, hi: f64| -> f64 {
-            // Gauss-Newton with the analytic derivative d/ds S(c(s)) = Su u' + Sv v'
-            let mut x = seed;
-            for _ in 0..20 {
-                let [w, dw, _] = eval::curve2(g, c2, x);
-                let e = eval::surf(g, s, w[0], w[1]);
-                let d = add(scale(e.su, dw[0]), scale(e.sv, dw[1]));
-                let dd = dot(d, d);
-                if dd < 1e-300 {
-                    break;
-                }
-                let step = dot(sub(e.p, q), d) / dd;
-                x = clamp(x - step, lo, hi);
-                if abs(step) < 1e-12 * (1.0 + abs(x)) {
-                    break;
-                }
-            }
-            x
-        };
-        // (four samples a span of the curve at least: a long fitted curve deviates
-        // between coarse samples)
-        let n = match &g.curves[ed.c as usize] {
-            crate::geom::Curve::Nurbs(h) => (4 * h.n[0] as usize).max(32),
-            _ => 32,
-        };
-        let mut sgap: f64 = 0.0;
-        for i in 0..=n {
-            let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
-            sgap = sgap.max(dist(on(g, t).p, eval::curve(g, ed.c, t).p));
-        }
-        // same parameterisation as the 3D curve (checked at the edge's own parameters)
-        let same = sgap <= self.st.tol.eff(ed.tol).max(1e-7) * 10.0;
-        
-        if same {
-            if sgap > self.st.tol.eff(ed.tol) {
-                self.st.e[e.i()].tol = sgap * 1.05;
-                for k in 0..2 {
-                    self.raise_vtol(S::new(Kind::Vertex, ed.v[k]), sgap * 1.06);
-                }
-            }
-            return Ok(Some(c2));
-        }
-        let p0 = eval::curve(g, ed.c, ed.t[0]).p;
-        let p1 = eval::curve(g, ed.c, ed.t[1]).p;
-        let per = eval::periods(g, s);
-        let sbox = surf_box(g, s);
-        let seed_scan = |g: &crate::geom::Geo, q: V3| -> f64 {
-            if let Curve2::Line { o, d } = g.curves2[c2 as usize] {
-                // closest point in uv to the point's parameters (any periodic branch)
-                let (u, v, _) = eval::invert(g, s, q, None, sbox);
-                let mut best = (0.0, f64::MAX);
-                for ku in -1..=1 {
-                    for kv in -1..=1 {
-                        let w = [u + ku as f64 * per[0] - o[0], v + kv as f64 * per[1] - o[1]];
-                        if (ku != 0 && per[0] == 0.0) || (kv != 0 && per[1] == 0.0) {
-                            continue;
-                        }
-                        let t = w[0] * d[0] + w[1] * d[1];
-                        let off = abs(w[0] * d[1] - w[1] * d[0]);
-                        if off < best.1 {
-                            best = (t, off);
-                        }
-                    }
-                }
-                return proj(g, q, best.0, best.0 - 1e3, best.0 + 1e3);
-            }
-            let (lo, hi) = (dom[0], dom[1]);
-            let mut best = (lo, f64::MAX);
-            for i in 0..=64 {
-                let x = lo + (hi - lo) * i as f64 / 64.0;
-                let d = dist(on(g, x).p, q);
-                if d < best.1 {
-                    best = (x, d);
-                }
-            }
-            proj(g, q, best.0, dom[0], dom[1])
-        };
-        let (s0, mut s1) = (seed_scan(g, p0), seed_scan(g, p1));
-        if ed.v[0] == ed.v[1] {
-            // closed edge: the 2D curve spans a full period (or its whole domain)
-            let mid = eval::curve(g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
-            let span = match g.curves2[c2 as usize] {
-                Curve2::Line { d, .. } => (0..2).filter(|&k| per[k] > 0.0 && abs(d[k]) > 1e-9).map(|k| per[k] / abs(d[k])).next().unwrap_or(0.0),
-                _ => dom[1] - dom[0],
-            };
-            if span > 0.0 {
-                let fwd = proj(g, mid, s0 + 0.5 * span, s0 - 2.0 * span, s0 + 2.0 * span);
-                let bwd = proj(g, mid, s0 - 0.5 * span, s0 - 2.0 * span, s0 + 2.0 * span);
-                let (df, db) = (dist(on(g, fwd).p, mid), dist(on(g, bwd).p, mid));
-                s1 = if df <= db { s0 + span } else { s0 - span };
-            }
-        }
-        // same-parameter already? use the file curve as is
-        // re-parameterise: points of the 2D curve matched to the 3D curve samples
-        let m = 24usize;
-        let mut ts = Vec::with_capacity(m + 1);
-        let mut uv = Vec::with_capacity(2 * (m + 1));
-        let mut gap: f64 = 0.0;
-        let mut sp = s0;
-        for i in 0..=m {
-            let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / m as f64;
-            let q = eval::curve(g, ed.c, t).p;
-            let x = if i == 0 { s0 } else if i == m { s1 } else { proj(g, q, sp + (s1 - s0) / m as f64, dom[0].min(s0.min(s1)), dom[1].max(s0.max(s1))) };
-            sp = x;
-            let w = eval::curve2(g, c2, x)[0];
-            gap = gap.max(dist(eval::surf(g, s, w[0], w[1]).p, q));
-            ts.push(t);
-            uv.extend_from_slice(&w);
-        }
-        // reject a curve that does not follow this edge
-        if !gap.is_finite() || uv.iter().any(|x| !x.is_finite()) || gap > 1e-2 * (1.0 + dist(p0, p1)) {
-            return Ok(None);
-        }
-        let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 3)?;
-        let cps: Vec<V2> = cp.chunks(2).map(|q| [q[0], q[1]]).collect();
-        let r = self.st.g.nurbs_curve2(3, &cps, None, &kn)?;
-        if gap > self.st.tol.eff(self.st.e[e.i()].tol) {
-            self.st.e[e.i()].tol = gap * 1.05;
-            for k in 0..2 {
-                self.raise_vtol(S::new(Kind::Vertex, ed.v[k]), gap * 1.06);
-            }
-        }
-        Ok(Some(r))
+        self.fit_c2(e, s, c2)
+    }
+
+    /// A given 2D curve as the pcurve of edge e on surface s: as it is when it has the
+    /// edge's own parameter, else re-parameterised (points of the 2D curve matched to the
+    /// 3D curve's samples). None when it does not follow the edge.
+    pub(crate) fn fit_c2(&mut self, e: S, s: u32, c2: u32) -> R<Option<u32>> {
+        crate::pcurve::follow(self.st, e, s, c2)
     }
 
     fn shifted(&mut self, c: u32, sh: V2) -> R<u32> {
@@ -828,6 +709,35 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         Ok(f.xor(!same))
+    }
+
+    /// A face of another format (IGES) on surface `base` from loops of edges, outer
+    /// first: assembled like a STEP face (its own surface record, pcurves, seams, poles,
+    /// edges split where the seam needs a vertex).
+    pub(crate) fn face_of(&mut self, base: u32, loops: &[Vec<S>], poles: &[S]) -> R<S> {
+        let sf = self.st.g.surfs[base as usize];
+        self.st.g.surfs.push(sf);
+        let s = self.st.g.surfs.len() as u32 - 1;
+        let mut depth = 0;
+        loop {
+            let mut ls: Vec<Vec<S>> = loops.iter().map(|l| { let mut o = Vec::new(); for e in l { self.expand(*e, &mut o) } o }).collect();
+            let mark = self.st.mark();
+            self.want_split.clear();
+            self.split_ok = depth < 2;
+            match self.assemble(s, &mut ls, poles, if loops.is_empty() { None } else { Some(0) }) {
+                Ok(w) => return self.st.face(s, &w, 0.0),
+                Err(x) => {
+                    self.st.rollback(mark)?;
+                    if self.want_split.is_empty() || depth == 3 {
+                        return Err(x);
+                    }
+                    for (e, t) in core::mem::take(&mut self.want_split) {
+                        self.split_edge(e, t)?;
+                    }
+                }
+            }
+            depth += 1;
+        }
     }
 
     /// Whether face `fid` uses an edge split at or after split number `n0`.
@@ -1454,7 +1364,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// 3D iso-parametric curve of surface s at parameter `at` in direction k (k = 0:
     /// u fixed, curve in v; k = 1: v fixed, curve in u). Its parameter equals the free
     /// surface parameter.
-    fn iso(&mut self, s: u32, k: usize, at: f64) -> R<u32> {
+    pub(crate) fn iso(&mut self, s: u32, k: usize, at: f64) -> R<u32> {
         let g = &mut self.st.g;
         let sf = g.surfs[s as usize];
         match (sf, k) {
@@ -2052,7 +1962,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             Surf::Sphere { .. } => alloc::vec![-HALF_PI, HALF_PI],
             Surf::Cone { r, a, .. } => alloc::vec![-r / sin(*a)],
             Surf::Nurbs(h) => g.domain(h, 1).to_vec(),
-            Surf::Revolution { c, .. } => curve_ends(g, *c),
+            Surf::Revolution { c, o, a } => on_axis(g, *c, *o, *a),
             _ => Vec::new(),
         };
         cand.into_iter()
@@ -2110,7 +2020,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// cavity and still mark its use reversed, and put balls lying in a cavity into the
     /// cavity's own shell (the suspension's ball-joint housings). A single piece is left
     /// as it is.
-    fn nested(&mut self, shells: &[S]) -> R<Vec<S>> {
+    pub(crate) fn nested(&mut self, shells: &[S]) -> R<Vec<S>> {
         // connected pieces: faces sharing an edge (union-find over face indices)
         let faces: Vec<S> = shells.iter().flat_map(|sh| self.st.kids(*sh).to_vec()).collect();
         let n = faces.len();
@@ -2150,53 +2060,38 @@ impl<'a, 'b> Reader<'a, 'b> {
         let pieces: Vec<S> = groups.iter().map(|g| self.st.shell(&g.1)).collect::<R<_>>()?;
         // depth: how many other pieces hold this one (ray parity, whatever their
         // orientation). A piece may touch another (a cavity's wall on the body's face, its
-        // vertices on the body's edges): its points are taken inside its faces, and the
-        // first one off the other piece decides.
+        // vertices on the body's edges, a cap flush with a face round an opening): its
+        // points are taken inside its faces, and those off the other piece vote.
         let tol = self.st.tol.lin.max(1e-9);
         let mut out = Vec::with_capacity(pieces.len());
+        let boxes: Vec<[f64; 6]> = pieces.iter().map(|p| rough_box(self.st, *p)).collect();
+        // (only a piece whose box lies in another's can be inside it: probes are made for
+        // those, and each container's faces prepared once for all tried against it)
+        let mut depth = alloc::vec![0usize; pieces.len()];
+        let mut qs: Vec<Option<Vec<V3>>> = alloc::vec![None; pieces.len()];
+        for j in 0..pieces.len() {
+            let cand: Vec<usize> = (0..pieces.len()).filter(|&k| k != j && boxed(&boxes[k], &boxes[j], tol)).collect();
+            if cand.is_empty() {
+                continue;
+            }
+            let mut pts = Vec::new();
+            for &k in &cand {
+                if qs[k].is_none() {
+                    qs[k] = Some(probes(self.st, pieces[k])?);
+                }
+                pts.extend_from_slice(qs[k].as_deref().unwrap());
+            }
+            let cl = crate::boolean::classify_all(self.st, pieces[j], &pts, tol)?;
+            let mut at = 0;
+            for &k in &cand {
+                let n = qs[k].as_ref().unwrap().len();
+                let (a, b) = cl[at..at + n].iter().fold((0, 0), |(a, b), c| (a + (*c == 1) as usize, b + (*c == 0) as usize));
+                at += n;
+                depth[k] += (a > b) as usize;
+            }
+        }
         for (k, &pc) in pieces.iter().enumerate() {
-            let mut qs: Vec<V3> = Vec::new();
-            for f in self.st.kids(pc).to_vec() {
-                let sf = self.st.f[f.i()].s;
-                let loops = crate::mass::uv_loops(self.st, f, 1)?;
-                if loops.iter().all(|l| l.is_empty()) {
-                    // (a closed surface without boundary, a whole sphere)
-                    qs.push(eval::surf(&self.st.g, sf, 0.3, 0.3).p);
-                    continue;
-                }
-                let (mut lo, mut hi) = ([f64::INFINITY; 2], [-f64::INFINITY; 2]);
-                for q in loops.iter().flatten() {
-                    for d in 0..2 {
-                        lo[d] = lo[d].min(q[d]);
-                        hi[d] = hi[d].max(q[d]);
-                    }
-                }
-                'grid: for i in 0..7 {
-                    for j in 0..7 {
-                        let p = [lo[0] + (hi[0] - lo[0]) * (i as f64 + 0.5) / 7.0, lo[1] + (hi[1] - lo[1]) * (j as f64 + 0.5) / 7.0];
-                        if crate::mass::winding_uv(&loops, p) != 0 {
-                            qs.push(eval::surf(&self.st.g, sf, p[0], p[1]).p);
-                            break 'grid;
-                        }
-                    }
-                }
-            }
-            qs.extend(self.st.explore(pc, Kind::Vertex).iter().map(|v| self.st.v[v.i()].p));
-            let mut depth = 0;
-            for (j, &other) in pieces.iter().enumerate() {
-                if j == k {
-                    continue;
-                }
-                for q in &qs {
-                    match crate::boolean::classify(self.st, other, *q, tol)? {
-                        2 => continue,
-                        c => {
-                            depth += (c == 1) as usize;
-                            break;
-                        }
-                    }
-                }
-            }
+            let depth = depth[k];
             let vol = crate::mass::volume_sign(self.st, pc).unwrap_or(0.0);
             let want = if depth % 2 == 0 { 1.0 } else { -1.0 };
             out.push(if vol * want < 0.0 {
@@ -2660,6 +2555,95 @@ pub fn surf_box(g: &crate::geom::Geo, s: u32) -> [f64; 4] {
         Surf::Offset { s: b, .. } => surf_box(g, *b),
         _ => [0.0, TAU, -1e3, 1e3],
     }
+}
+
+/// Parameters where curve c meets the axis (o, a): its ends, and any point between
+/// where it touches the axis (an arc revolved into a sphere-like cap).
+fn on_axis(g: &crate::geom::Geo, c: u32, o: V3, a: V3) -> Vec<f64> {
+    let mut out = curve_ends(g, c);
+    let d = |t: f64| { let w = sub(eval::curve(g, c, t).p, o); len(sub(w, scale(a, dot(w, a)))) };
+    let r = match &g.curves[c as usize] {
+        Curve::Line { .. } => [-1e3, 1e3],
+        _ => [out[0], out[1]],
+    };
+    let n = 64;
+    let h = (r[1] - r[0]) / n as f64;
+    for i in 1..n {
+        let t = r[0] + h * i as f64;
+        if d(t) <= d(t - h) && d(t) <= d(t + h) {
+            // golden-section on the bracket
+            let (mut lo, mut hi) = (t - h, t + h);
+            for _ in 0..80 {
+                let (m1, m2) = (lo + 0.382 * (hi - lo), lo + 0.618 * (hi - lo));
+                if d(m1) < d(m2) { hi = m2 } else { lo = m1 }
+            }
+            out.push(0.5 * (lo + hi));
+        }
+    }
+    out
+}
+
+/// Box a within box b (to tol).
+pub(crate) fn boxed(a: &[f64; 6], b: &[f64; 6], tol: f64) -> bool {
+    // (rough boxes: a margin of a hundredth of the container's size)
+    let m = tol + 0.01 * (0..3).map(|k| b[k + 3] - b[k]).fold(0.0, f64::max);
+    (0..3).all(|k| a[k] >= b[k] - m && a[k + 3] <= b[k + 3] + m)
+}
+
+/// A shape's box from its vertices and points along its edges (faces may bulge past
+/// it: enough to tell that one piece cannot lie in another).
+pub(crate) fn rough_box(st: &Store, s: S) -> [f64; 6] {
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+    let mut add = |p: V3| {
+        for k in 0..3 {
+            b[k] = b[k].min(p[k]);
+            b[k + 3] = b[k + 3].max(p[k]);
+        }
+    };
+    for e in st.explore(s, Kind::Edge) {
+        let ed = st.e[e.i()];
+        if ed.c == NONE {
+            continue;
+        }
+        for i in 0..=8 {
+            add(eval::curve(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0).p);
+        }
+    }
+    b
+}
+
+/// Points of a shell to test it against another one: inside its faces first (they are
+/// off the other shell even where the two touch along edges or vertices), then its
+/// vertices.
+pub(crate) fn probes(st: &Store, pc: S) -> R<Vec<V3>> {
+    let mut qs: Vec<V3> = Vec::new();
+    for f in st.explore(pc, Kind::Face) {
+        let sf = st.f[f.i()].s;
+        let loops = crate::mass::uv_loops(st, f, 1)?;
+        if loops.iter().all(|l| l.is_empty()) {
+            // (a closed surface without boundary, a whole sphere)
+            qs.push(eval::surf(&st.g, sf, 0.3, 0.3).p);
+            continue;
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [-f64::INFINITY; 2]);
+        for q in loops.iter().flatten() {
+            for d in 0..2 {
+                lo[d] = lo[d].min(q[d]);
+                hi[d] = hi[d].max(q[d]);
+            }
+        }
+        'grid: for i in 0..7 {
+            for j in 0..7 {
+                let p = [lo[0] + (hi[0] - lo[0]) * (i as f64 + 0.5) / 7.0, lo[1] + (hi[1] - lo[1]) * (j as f64 + 0.5) / 7.0];
+                if crate::mass::winding_uv(&loops, p) != 0 {
+                    qs.push(eval::surf(&st.g, sf, p[0], p[1]).p);
+                    break 'grid;
+                }
+            }
+        }
+    }
+    qs.extend(st.explore(pc, Kind::Vertex).iter().map(|v| st.v[v.i()].p));
+    Ok(qs)
 }
 
 fn curve_ends(g: &crate::geom::Geo, c: u32) -> Vec<f64> {

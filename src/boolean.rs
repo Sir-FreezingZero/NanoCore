@@ -371,6 +371,16 @@ pub fn classify(st: &Store, shape: S, p: V3, tol: f64) -> R<u8> {
     Ok(classify_in(st, &infos, p, tol).0)
 }
 
+/// As `classify`, for several points of one shape (its faces prepared once).
+pub fn classify_all(st: &Store, shape: S, ps: &[V3], tol: f64) -> R<Vec<u8>> {
+    let faces = mass::face_uses(st, shape);
+    let mut infos = Vec::with_capacity(faces.len());
+    for &f in &faces {
+        infos.push(finfo(st, f, 0, tol)?);
+    }
+    Ok(ps.iter().map(|p| classify_in(st, &infos, *p, tol).0).collect())
+}
+
 /// As `classify`, over prepared faces; also returns the face index for ON.
 fn classify_in(st: &Store, faces: &[FInfo], p: V3, tol: f64) -> (u8, usize) {
     let mut bb = [INF, INF, INF, -INF, -INF, -INF];

@@ -92,7 +92,11 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                     continue;
                 }
                 let (a, b) = (cv(ed.v[0]), cv(ed.v[1]));
-                let bx = mass::bbox(st, e)?;
+                // (a B-spline's control hull bounds it, cheaply)
+                let bx = match eval::curve_hull(&st.g, ed.c, ed.t[0], ed.t[1]) {
+                    Some(b) => b,
+                    None => mass::bbox(st, e)?,
+                };
                 let mut sp: Vec<(f64, u32)> = Vec::new();
                 for &(p, w) in &pool {
                     if w == a || w == b {
@@ -228,11 +232,21 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                         let same = ne.rev() == e.rev();
                         let at_t = if same { oe.t[0] } else { oe.t[1] };
                         let (lf, lr) = if same { (opc[0], opc[1]) } else { (if opc[1] != NONE { opc[1] } else { opc[0] }, if opc[1] != NONE { opc[0] } else { NONE }) };
-                        let base = crate::pcurve::compute(st, ne.fwd(), s)?;
+                        // the original pcurves followed at the merged edge's parameter:
+                        // the face keeps its own boundary, on its own periodic branch;
+                        // else the merged edge projected, shifted onto the original's
                         let mut pair = [NONE, NONE];
+                        let mut base = NONE;
                         for (k, l) in [lf, lr].into_iter().enumerate() {
                             if l == NONE {
                                 continue;
+                            }
+                            if let Some(c) = carry(st, ne.fwd(), s, l, e, same, tol)? {
+                                pair[k] = c;
+                                continue;
+                            }
+                            if base == NONE {
+                                base = crate::pcurve::compute(st, ne.fwd(), s)?;
                             }
                             let at = eval::curve2(&st.g, l, at_t)[0];
                             let q = eval::curve2(&st.g, base, ce.t[0])[0];
@@ -240,6 +254,34 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                             pair[k] = crate::pcurve::shifted(&mut st.g, base, sh)?;
                         }
                         st.add_pcurve(ne.fwd(), s, pair)?;
+                    } else if let Some(pc) = st.pcurve(ne, s).filter(|pc| pc[1] == NONE) {
+                        // the merged edge has a pcurve on this face already, from another
+                        // use: when this use lies on another periodic branch (the two sides
+                        // of a closed surface's seam, given as two edges), it is a seam,
+                        // each direction of use with its own pcurve
+                        let oe = st.e[e.i()];
+                        if let Some(opc) = st.pcurve(e, s) {
+                            let ol = if e.rev() && opc[1] != NONE { opc[1] } else { opc[0] };
+                            let same = ne.rev() == e.rev();
+                            if let Some(dl) = carry(st, ne.fwd(), s, ol, e, same, tol)? {
+                                let ce = st.e[ne.i()];
+                                let (a, b) = (eval::curve2(&st.g, dl, ce.t[0])[0], eval::curve2(&st.g, pc[0], ce.t[0])[0]);
+                                let _ = oe;
+                                // (another branch of a periodic surface, or the other side of
+                                // a surface closed only to tolerance)
+                                if (0..2).any(|k| abs(a[k] - b[k]) > if per[k] > 0.0 { 0.5 * per[k] } else { 1e-6 * (1.0 + abs(a[k]) + abs(b[k])) }) {
+                                    let slots = if ne.rev() { [pc[0], dl] } else { [dl, pc[0]] };
+                                    let mut i = st.e[ne.i()].pc;
+                                    while i != NONE {
+                                        if st.pc[i as usize].s == s {
+                                            st.pc[i as usize].c = slots;
+                                            break;
+                                        }
+                                        i = st.pc[i as usize].next;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 es.push(ne.xor(u_w.rev()));
@@ -340,6 +382,72 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
         }
     }
     if res.len() == 1 { Ok(res[0]) } else { st.compound(&res) }
+}
+
+/// The pcurve `l` of original edge `o` (on surface s) carried over to the merged edge
+/// `ne` that replaces it: each point of ne mapped to o's own parameter (by projection
+/// onto o's curve, within its range), l taken there, the result interpolated and refined
+/// to tolerance. The face keeps its own boundary in (u, v), on its own periodic branch.
+/// `same`: ne runs the way o does; `tol`: the sewing tolerance. None when ne does not
+/// follow o.
+fn carry(st: &mut Store, ne: S, s: u32, l: u32, o: S, same: bool, tol: f64) -> R<Option<u32>> {
+    let (nd, od) = (st.e[ne.i()], st.e[o.i()]);
+    if nd.c == NONE || od.c == NONE {
+        return Ok(None);
+    }
+    // the same curve over the same range: the pcurve itself
+    if nd.c == od.c && nd.t == od.t && same {
+        return Ok(Some(l));
+    }
+    let etol = st.tol.eff(nd.tol).max(st.tol.eff(od.tol)).max(1e-7);
+    let mut m = 16usize;
+    let mut best: Option<(u32, f64)> = None;
+    loop {
+        let g = &st.g;
+        let mut ts = Vec::with_capacity(m + 1);
+        let mut uv = Vec::with_capacity(2 * m + 2);
+        let mut gap: f64 = 0.0;
+        let mut prev = if same { od.t[0] } else { od.t[1] };
+        for i in 0..=m {
+            let t = nd.t[0] + (nd.t[1] - nd.t[0]) * i as f64 / m as f64;
+            let q = eval::curve(g, nd.c, t).p;
+            // (o's parameter: Newton from the last sample's, a search of o's whole range
+            // only where that lands farther off than the edges' tolerances)
+            let tau = if i == 0 || i == m {
+                if (i == 0) == same { od.t[0] } else { od.t[1] }
+            } else {
+                let (x, d) = eval::newton_curve(g, od.c, od.t[0], od.t[1], q, prev, false);
+                if d <= 2.0 * etol { x } else { eval::project_curve(g, od.c, od.t[0], od.t[1], q).0 }
+            };
+            prev = tau;
+            let w = eval::curve2(g, l, tau)[0];
+            gap = gap.max(dist(eval::surf(g, s, w[0], w[1]).p, q));
+            ts.push(t);
+            uv.extend_from_slice(&w);
+        }
+        // (the two curves were merged within the sewing tolerance)
+        if !(gap <= 10.0 * etol.max(tol) + 1e-9) {
+            return Ok(best.map(|b| b.0));
+        }
+        let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 3)?;
+        let cps: Vec<V2> = cp.chunks(2).map(|q| [q[0], q[1]]).collect();
+        let c = st.g.nurbs_curve2(3, &cps, None, &kn)?;
+        let g = &st.g;
+        let mut err = gap;
+        for i in 0..m {
+            let t = 0.5 * (ts[i] + ts[i + 1]);
+            let w = eval::curve2(g, c, t)[0];
+            err = err.max(dist(eval::surf(g, s, w[0], w[1]).p, eval::curve(g, nd.c, t).p));
+        }
+        if best.map_or(true, |b| err < b.1) {
+            best = Some((c, err));
+        }
+        if err <= etol.max(1.5 * gap) || m >= 512 {
+            break;
+        }
+        m *= 2;
+    }
+    Ok(best.map(|b| b.0))
 }
 
 /// Copy of edge e (same curve and range, pcurves) on vertices a, b.

@@ -169,8 +169,11 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     }
                 }
                 // a seeded projection that landed off the curve (the next turn of a
-                // helical B-spline, say): search the whole domain densely instead
-                if let Surf::Nurbs(h) = &g.surfs[s as usize] {
+                // helical B-spline, a Newton step a turn or two round a surface of
+                // revolution): follow the curve from the last sample, and on a B-spline
+                // search the whole domain densely
+                {
+                    let nb = if let Surf::Nurbs(h) = &g.surfs[s as usize] { Some(*h) } else { None };
                     // (a curve lying off the surface within its tolerance is no reason:
                     // only a jump of the distance from the previous sample past the
                     // tolerance is, however far apart the samples are)
@@ -200,8 +203,8 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                         }
                     }
                     let jump = out.is_empty() || (d > 10.0 * prev_d && d > ptol);
-                    if d > 1e-6 * (1.0 + len(q)) && jump {
-                        let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+                    if let Some(h) = nb.filter(|_| d > 1e-6 * (1.0 + len(q)) && jump) {
+                        let (du, dv) = (g.domain(&h, 0), g.domain(&h, 1));
                         let r = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 1024);
                         if r.2 < d {
                             u = r.0;
@@ -212,7 +215,8 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     // a curve running just past the side of the surface (a B-spline made
                     // a little short of the face it carries): the face reaches the curve, on
                     // the surface's end spans continued
-                    let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
+                    if let Some(h) = nb {
+                    let (du, dv) = (g.domain(&h, 0), g.domain(&h, 1));
                     let edge = |x: f64, r: [f64; 2]| abs(x - r[0]) <= 1e-12 * (1.0 + abs(r[0])) || abs(x - r[1]) <= 1e-12 * (1.0 + abs(r[1]));
                     if d > 1e-9 * (1.0 + len(q)) && ((per[0] == 0.0 && edge(u, du)) || (per[1] == 0.0 && edge(v, dv))) {
                         let (wu, wv) = eval::newton_uv_ext(g, s, [u, v], q, 0.05); let w = [wu, wv];
@@ -222,6 +226,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                             v = w[1];
                             d = dx;
                         }
+                    }
                     }
                     prev_d = d;
                 }
@@ -353,3 +358,163 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
         Ok(c2)
     }
 
+/// A given 2D curve c2 as the pcurve of edge e on surface s: as it is when it has the
+/// edge's own parameter, else re-parameterised (points of the 2D curve matched to the 3D
+/// curve's samples, refined to tolerance). The image of c2 is kept, so is the branch of a
+/// periodic surface it lies on. None when it does not follow the edge.
+pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
+    let ed = st.e[e.i()];
+    let g = &st.g;
+    // parameter range of the 2D curve: project the edge's end points
+    let dom = match &g.curves2[c2 as usize] {
+        Curve2::Nurbs(h) => g.domain(h, 0),
+        Curve2::Conic { .. } => [-TAU, 2.0 * TAU],
+        Curve2::Line { .. } => [-1e9, 1e9],
+    };
+    let on = |g: &crate::geom::Geo, t: f64| { let q = eval::curve2(g, c2, t)[0]; eval::surf(g, s, q[0], q[1]) };
+    // closest 2D-curve parameter to a 3D point, from a seed
+    let proj = |g: &crate::geom::Geo, q: V3, seed: f64, lo: f64, hi: f64| -> f64 {
+        // Gauss-Newton with the analytic derivative d/ds S(c(s)) = Su u' + Sv v'
+        let mut x = seed;
+        for _ in 0..20 {
+            let [w, dw, _] = eval::curve2(g, c2, x);
+            let e = eval::surf(g, s, w[0], w[1]);
+            let d = add(scale(e.su, dw[0]), scale(e.sv, dw[1]));
+            let dd = dot(d, d);
+            if dd < 1e-300 {
+                break;
+            }
+            let step = dot(sub(e.p, q), d) / dd;
+            x = clamp(x - step, lo, hi);
+            if abs(step) < 1e-12 * (1.0 + abs(x)) {
+                break;
+            }
+        }
+        x
+    };
+    // (four samples a span of the curve at least: a long fitted curve deviates
+    // between coarse samples)
+    let n = match &g.curves[ed.c as usize] {
+        crate::geom::Curve::Nurbs(h) => (4 * h.n[0] as usize).max(32),
+        _ => 32,
+    };
+    let mut sgap: f64 = 0.0;
+    for i in 0..=n {
+        let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
+        sgap = sgap.max(dist(on(g, t).p, eval::curve(g, ed.c, t).p));
+    }
+    // same parameterisation as the 3D curve (checked at the edge's own parameters)
+    let same = sgap <= st.tol.eff(ed.tol).max(1e-7) * 10.0;
+    
+    if same {
+        if sgap > st.tol.eff(ed.tol) {
+            st.e[e.i()].tol = sgap * 1.05;
+            for k in 0..2 {
+                raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), sgap * 1.06);
+            }
+        }
+        return Ok(Some(c2));
+    }
+    let p0 = eval::curve(g, ed.c, ed.t[0]).p;
+    let p1 = eval::curve(g, ed.c, ed.t[1]).p;
+    let per = eval::periods(g, s);
+    let sbox = crate::step::read::surf_box(g, s);
+    let seed_scan = |g: &crate::geom::Geo, q: V3| -> f64 {
+        if let Curve2::Line { o, d } = g.curves2[c2 as usize] {
+            // closest point in uv to the point's parameters (any periodic branch)
+            let (u, v, _) = eval::invert(g, s, q, None, sbox);
+            let mut best = (0.0, f64::MAX);
+            for ku in -1..=1 {
+                for kv in -1..=1 {
+                    let w = [u + ku as f64 * per[0] - o[0], v + kv as f64 * per[1] - o[1]];
+                    if (ku != 0 && per[0] == 0.0) || (kv != 0 && per[1] == 0.0) {
+                        continue;
+                    }
+                    let t = w[0] * d[0] + w[1] * d[1];
+                    let off = abs(w[0] * d[1] - w[1] * d[0]);
+                    if off < best.1 {
+                        best = (t, off);
+                    }
+                }
+            }
+            return proj(g, q, best.0, best.0 - 1e3, best.0 + 1e3);
+        }
+        let (lo, hi) = (dom[0], dom[1]);
+        let mut best = (lo, f64::MAX);
+        for i in 0..=64 {
+            let x = lo + (hi - lo) * i as f64 / 64.0;
+            let d = dist(on(g, x).p, q);
+            if d < best.1 {
+                best = (x, d);
+            }
+        }
+        proj(g, q, best.0, dom[0], dom[1])
+    };
+    let (s0, mut s1) = (seed_scan(g, p0), seed_scan(g, p1));
+    if ed.v[0] == ed.v[1] {
+        // closed edge: the 2D curve spans a full period (or its whole domain)
+        let mid = eval::curve(g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).p;
+        let span = match g.curves2[c2 as usize] {
+            Curve2::Line { d, .. } => (0..2).filter(|&k| per[k] > 0.0 && abs(d[k]) > 1e-9).map(|k| per[k] / abs(d[k])).next().unwrap_or(0.0),
+            _ => dom[1] - dom[0],
+        };
+        if span > 0.0 {
+            let fwd = proj(g, mid, s0 + 0.5 * span, s0 - 2.0 * span, s0 + 2.0 * span);
+            let bwd = proj(g, mid, s0 - 0.5 * span, s0 - 2.0 * span, s0 + 2.0 * span);
+            let (df, db) = (dist(on(g, fwd).p, mid), dist(on(g, bwd).p, mid));
+            s1 = if df <= db { s0 + span } else { s0 - span };
+        }
+    }
+    // same-parameter already? use the file curve as is
+    // re-parameterise: points of the 2D curve matched to the 3D curve samples,
+    // interpolated, and refined until the midpoints are within tolerance
+    let etol = st.tol.eff(ed.tol).max(1e-7);
+    let mut m = 24usize;
+    let mut best: Option<(u32, f64)> = None;
+    loop {
+        let g = &st.g;
+        let mut ts = Vec::with_capacity(m + 1);
+        let mut uv = Vec::with_capacity(2 * (m + 1));
+        let mut gap: f64 = 0.0;
+        let mut sp = s0;
+        for i in 0..=m {
+            let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / m as f64;
+            let q = eval::curve(g, ed.c, t).p;
+            let x = if i == 0 { s0 } else if i == m { s1 } else { proj(g, q, sp + (s1 - s0) / m as f64, dom[0].min(s0.min(s1)), dom[1].max(s0.max(s1))) };
+            sp = x;
+            let w = eval::curve2(g, c2, x)[0];
+            gap = gap.max(dist(eval::surf(g, s, w[0], w[1]).p, q));
+            ts.push(t);
+            uv.extend_from_slice(&w);
+        }
+        // reject a curve that does not follow this edge
+        if !gap.is_finite() || uv.iter().any(|x| !x.is_finite()) || gap > 1e-2 * (1.0 + dist(p0, p1)) {
+            return Ok(best.map(|b| b.0));
+        }
+        let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 3)?;
+        let cps: Vec<V2> = cp.chunks(2).map(|q| [q[0], q[1]]).collect();
+        let r = st.g.nurbs_curve2(3, &cps, None, &kn)?;
+        let g = &st.g;
+        let mut err = gap;
+        for i in 0..m {
+            let t = 0.5 * (ts[i] + ts[i + 1]);
+            let w = eval::curve2(g, r, t)[0];
+            err = err.max(dist(eval::surf(g, s, w[0], w[1]).p, eval::curve(g, ed.c, t).p));
+        }
+        if best.map_or(true, |b| err < b.1) {
+            best = Some((r, err));
+        }
+        if err <= etol.max(1.5 * gap) || m >= 768 {
+            break;
+        }
+        m *= 2;
+    }
+    let (r, gap) = best.unwrap();
+    if gap > st.tol.eff(st.e[e.i()].tol) {
+        st.e[e.i()].tol = gap * 1.05;
+        for k in 0..2 {
+            raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), gap * 1.06);
+        }
+    }
+    Ok(Some(r))
+}

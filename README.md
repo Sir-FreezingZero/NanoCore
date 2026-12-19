@@ -45,6 +45,7 @@ let part = k.cut(plate, [pocket, hole]);
 const props = k.massProperties(part);            // exact volume, area, centre, inertia
 const mesh  = k.tessellate(part, { deflection: 0.05, angle: 0.3 });  // for three.js etc.
 const step  = k.exportStep(part);                // STEP AP214 text
+const fromIges = k.importIges(igesBytes);        // IGES 5.3 (144 or 186)
 ```
 
 - Every shape is a number (a handle). Operations never change their inputs: they return new
@@ -73,7 +74,7 @@ Walk-through: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Every call:
 | Healing | sewing faces into shells and solids; fixing wires (reordering, closing gaps); tolerance repair on import |
 | Queries | mass properties, bounding box, distance between shapes, closest point, ray hits (for picking), validity check, topology exploration, ancestors |
 | History | every vertex, edge and face carries a permanent tag; each operation records what was modified, generated or deleted |
-| Files | STEP AP214/AP203 import and export (with names, colours and assemblies); STL import (a solid, coplanar triangles merged into faces); STL, glTF and OBJ export; native save/load (exact and byte-for-byte repeatable) |
+| Files | STEP AP214/AP203 import and export (with names, colours and assemblies); IGES import (B-rep solids; trimmed surfaces sewn into solids, cavities found; units, transforms, groups); STL import (a solid, coplanar triangles merged into faces); STL, glTF and OBJ export; native save/load (exact and byte-for-byte repeatable) |
 | Display | tessellation with per-face triangle ranges, normals and edge polylines |
 
 ## 3. How it works

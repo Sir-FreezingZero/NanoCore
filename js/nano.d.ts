@@ -318,6 +318,9 @@ export class Kernel {
   save(s: Shape): Uint8Array;
   load(data: BufferSource): Shape;
   importStep(data: string | ArrayBuffer | Uint8Array): Shape;
+  /** Import an IGES file: B-rep solids (186) as they are, trimmed surfaces (144, 143)
+   * sewn into shells and solids. */
+  importIges(data: string | ArrayBuffer | Uint8Array): Shape;
   exportStep(s: Shape, options?: { schema?: 'AP214' | 'AP203' }): string;
   /** STL file (binary or ASCII) to a solid (closed mesh) or shell; coplanar triangles merged into faces unless merge is false. */
   importStl(data: string | ArrayBuffer | Uint8Array, options?: { merge?: boolean; tolerance?: number }): Shape;
