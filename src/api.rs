@@ -748,19 +748,6 @@ pub extern "C" fn nk_step_read() -> u32 {
         }
     }
 }
-/// Import the IGES file held in the blob; returns the root shape.
-#[no_mangle]
-#[allow(static_mut_refs)]
-pub extern "C" fn nk_iges_read() -> u32 {
-    let data = unsafe { core::mem::take(&mut BLOB) };
-    match guard().and_then(|_| crate::iges::import(k(), &data)) {
-        Ok(s) => s.0,
-        Err(e) => {
-            set_err(e);
-            NONE
-        }
-    }
-}
 /// Export a shape as STEP (schema 0 = AP214, 1 = AP203) into the blob; returns its length.
 #[no_mangle]
 #[allow(static_mut_refs)]

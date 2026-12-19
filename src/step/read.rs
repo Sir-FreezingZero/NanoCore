@@ -48,9 +48,6 @@ pub struct Reader<'a, 'b> {
     pieces: Vec<Vec<S>>,
     /// the file's distance uncertainty (mm), 0 if none
     uncert: f64,
-    /// pcurves supplied with the face being assembled (edge index, 2D curve), on the
-    /// face's own surface (another format's parameter-space curves)
-    pub(crate) given: Vec<(u32, u32)>,
     /// edge splits a face's assembly asked for (edge, parameter), applied before it is
     /// assembled again
     want_split: Vec<(S, f64)>,
@@ -85,7 +82,7 @@ fn perr(id: u32) -> Error {
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, given: Vec::new(), want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -497,9 +494,6 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// iso-parametric or planar, otherwise interpolated and refined. Raises the edge
     /// tolerance to the achieved accuracy.
     fn pcurve(&mut self, e: S, s: u32) -> R<u32> {
-        if let Some(&(_, c)) = self.given.iter().find(|x| x.0 == e.idx()) {
-            return Ok(c);
-        }
         if let Some(c) = self.file_pcurve(e, s)? {
             return Ok(c);
         }
@@ -583,7 +577,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// A given 2D curve as the pcurve of edge e on surface s: as it is when it has the
     /// edge's own parameter, else re-parameterised (points of the 2D curve matched to the
     /// 3D curve's samples). None when it does not follow the edge.
-    pub(crate) fn fit_c2(&mut self, e: S, s: u32, c2: u32) -> R<Option<u32>> {
+    fn fit_c2(&mut self, e: S, s: u32, c2: u32) -> R<Option<u32>> {
         crate::pcurve::follow(self.st, e, s, c2)
     }
 
@@ -709,35 +703,6 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         Ok(f.xor(!same))
-    }
-
-    /// A face of another format (IGES) on surface `base` from loops of edges, outer
-    /// first: assembled like a STEP face (its own surface record, pcurves, seams, poles,
-    /// edges split where the seam needs a vertex).
-    pub(crate) fn face_of(&mut self, base: u32, loops: &[Vec<S>], poles: &[S]) -> R<S> {
-        let sf = self.st.g.surfs[base as usize];
-        self.st.g.surfs.push(sf);
-        let s = self.st.g.surfs.len() as u32 - 1;
-        let mut depth = 0;
-        loop {
-            let mut ls: Vec<Vec<S>> = loops.iter().map(|l| { let mut o = Vec::new(); for e in l { self.expand(*e, &mut o) } o }).collect();
-            let mark = self.st.mark();
-            self.want_split.clear();
-            self.split_ok = depth < 2;
-            match self.assemble(s, &mut ls, poles, if loops.is_empty() { None } else { Some(0) }) {
-                Ok(w) => return self.st.face(s, &w, 0.0),
-                Err(x) => {
-                    self.st.rollback(mark)?;
-                    if self.want_split.is_empty() || depth == 3 {
-                        return Err(x);
-                    }
-                    for (e, t) in core::mem::take(&mut self.want_split) {
-                        self.split_edge(e, t)?;
-                    }
-                }
-            }
-            depth += 1;
-        }
     }
 
     /// Whether face `fid` uses an edge split at or after split number `n0`.
@@ -1364,7 +1329,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// 3D iso-parametric curve of surface s at parameter `at` in direction k (k = 0:
     /// u fixed, curve in v; k = 1: v fixed, curve in u). Its parameter equals the free
     /// surface parameter.
-    pub(crate) fn iso(&mut self, s: u32, k: usize, at: f64) -> R<u32> {
+    fn iso(&mut self, s: u32, k: usize, at: f64) -> R<u32> {
         let g = &mut self.st.g;
         let sf = g.surfs[s as usize];
         match (sf, k) {

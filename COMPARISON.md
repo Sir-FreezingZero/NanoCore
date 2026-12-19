@@ -32,11 +32,6 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   invalid. On the robot arm, all solids agree with OCCT's exact mode within 1.4e-5, except
   where OCCT splits a valid shell, leaves windows untrimmed or trims 8 tilted cylinder
   faces short. Nano's results agree with its own fine meshes.
-- **IGES import:** trimmed-surface files are sewn into solids, with cavities found. B-rep
-  files are imported as they are. On 14 OCCT-written models, each matches its STEP import,
-  typically to 1e-11. B-rep IGES is often faster than OCCT's reader (11752: 306 ms against
-  752 ms; Schenkel 41 ms against 242 ms). OCCT is still faster on some trimmed-surface files
-  (Ventilator: 1975 ms against 804 ms for OCCT's read and sew).
 - **Exact mass properties:** Nano's volumes are accurate to about 1e-9. OCCT's default
   integration, the one most apps call, was off by up to 1e-6 on these parts; its exact
   mode is 8× slower than Nano.
@@ -60,7 +55,8 @@ Measured on 11 December 2026; operation timings and total build time again on 12
   a shelled filleted tee 260 ms against 14 ms. Over the 118 parts Nano is faster at the
   median (0.78 against 1.04 ms) and slower on 39.
 - **Fewer features in regular and occasional use:** no hidden-line views for 2D
-  drawings, no IGES export, no text, no projecting wires onto shapes, no n-sided
+  drawings, no IGES (out of scope: STEP and STL
+  only), no text, no projecting wires onto shapes, no n-sided
   filling surfaces, no defeaturing. Repair of messy imports is narrower than OCCT's full
   ShapeFix set.
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
@@ -178,7 +174,7 @@ cases.
 
 1. The shells still built by Booleans (the two shells above).
 3. Hidden-line views for drawings (OCCT's HLRBRep).
-4. IGES write (read is done).
+4. IGES: out of scope (STEP and STL only; the reader is kept in archive/iges).
 5. STEP curves written to the model's tolerance, for smaller files.
 6. Broader repair of messy imported files.
 7. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.

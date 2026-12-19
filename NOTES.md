@@ -1322,42 +1322,15 @@ were integrated and meshed span by span.
   solid 58, OCCT trims 8 tilted-cylinder faces 0.70 short, while Nano's area equals
   r × the uv area of the exact edges.
 
-## 2026-12-19: IGES import
+## 2026-12-19: IGES built, then removed
 
-`src/iges.rs` (about 45 KB of wasm) reads IGES 5.3. It covers:
-- curves: 100, 102, 104, 106, 110, 112, 126;
-- surfaces: 108, 114, 118, 120, 122, 128, 140, 190 to 198;
-- faces and solids: 141, 142, 143, 144, 186, 502, 504, 508, 510, 514;
-- transforms (124), groups (402), units and the file's resolution.
-
-Faces go through the STEP reader's face assembly (`Reader::face_of`). Loose faces are sewn
-at the file's resolution, one 402 group at a time.
-
-- **Parameter-space curves used as pcurves:** a 142's or a 508's 2D curve on a B-spline
-  surface serves as the pcurve. It is reparameterised linearly when that fits, else matched
-  point by point (`pcurve::follow`, refined to tolerance). B-rep imports got 5 to 12
-  times faster.
-- **Surfaces of revolution (120):** a revolved circle or line becomes the exact sphere,
-  torus, cylinder, cone or plane. The full generatrix circle had covered the sphere twice.
-- **Loop orientation:** a loop is reversed where Nano's parameters turn the surface over (a
-  120's are swapped). Chosen by the sign of the coarse area; B-rep faces are turned back.
-- **Voids:** sewn closed shells inside another become its cavities, by a vote of probe
-  points taken inside faces (`classify_all` prepares the container once). A cavity cap
-  flush with a face of the body had made the first-probe rule wrong. STEP's `nested` uses
-  the same vote now.
-
-Fixes elsewhere, found through IGES:
-- **pcurve::compute:** path following on every surface type. A Newton step went two
-  turns round a revolution.
-- **pole_v:** finds generatrix points on the axis inside the curve.
-- **Sewing:**
-  - merged edges carry the face's own pcurve (`heal::carry`), so the face keeps its
-    boundary and branch;
-  - two coincident edges of one face become a seam;
-  - T-junction boxes come from control hulls.
-- **Mass:**
-  - breakpoints where curved pcurves cross surface knots;
-  - the 4-point rule only on line pcurves.
-
-Each OCCT-written IGES model matches the STEP import of the same model, typically to 1e-11
-(`tests/m11_iges.rs`, `tests/js/m12.test.mjs`).
+IGES import was built and then taken out: the kernel supports STEP and STL only. The
+reader, its tests and how it worked are in `archive/iges/`, which is not compiled.
+The fixes made along the way stay, since STEP import uses them too:
+- path-following pcurve projection on every surface type;
+- `pcurve::follow`;
+- revolution poles inside a generatrix;
+- sewing: merged edges carry the face's own pcurve; coincident edges of one face become
+  a seam; control-hull boxes;
+- mass: knot-crossing breakpoints for curved pcurves; the 4-point rule on lines only;
+- nesting by vote with `classify_all`.

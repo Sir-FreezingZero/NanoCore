@@ -370,12 +370,6 @@ export class Kernel {
     this._in(typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data));
     return this._h(this.x.nk_step_read());
   }
-  /** Import an IGES file (string, ArrayBuffer or Uint8Array): B-rep solids (186) as they
-   * are, trimmed surfaces (144, 143) sewn into shells and solids; returns the root shape. */
-  importIges(data) {
-    this._in(typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data));
-    return this._h(this.x.nk_iges_read());
-  }
   /** Export a shape as STEP text; schema 'AP214' (default) or 'AP203'. */
   exportStep(s, { schema = 'AP214' } = {}) {
     const n = this._h(this.x.nk_step_write(s, schema === 'AP203' ? 1 : 0));
