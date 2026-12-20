@@ -1632,5 +1632,8 @@ BRepAlgoAPI_Defeaturing:
   on 258; Nano 2.6x faster at the median, but some failures took minutes (tee parts:
   whole tori and cylinders intersected in a large box). Work remains: B-spline and
   corner-patch neighbours, the slow failures, and the volume differences.
+- After the orientation rule (same 918 cases): Nano 448 valid, OCCT 855; both 427,
+  volumes agreeing to 1e-6 on 259 and to 1e-3 on 377; Nano 3.1x faster at the median;
+  all cases 685 s, the slowest 51 s (was 275 s).
 - Size +10 KB (core 907,709 bytes): over the 900 KB aim again.
 
