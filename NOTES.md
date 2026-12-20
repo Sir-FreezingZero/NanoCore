@@ -1544,3 +1544,11 @@ each sample a full point inversion onto the surface: a pipe tee seen from above 
   for the face list avoided (+3 KB); `-Zbuild-std-features=optimize_for_size` -1.2 KB
   (speed unchanged). 5 KB over the 900 KB aim.
 
+## 2026-12-20: decisions on two gaps (future options, not planned)
+
+- Multithreading: stay single-core. Faster than OCCT on one core already; wasm threads
+  need COOP/COEP headers a single-file app often lacks; size and determinism costs.
+  The app can use Web Workers for large imports or several views. Revisit on need.
+- Fewer mesh triangles (1.2-1.4x OCCT's): matters only for GPU load, STL size and
+  app-side memory on very large assemblies. Revisit on need.
+

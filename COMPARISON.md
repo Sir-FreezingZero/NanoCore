@@ -250,13 +250,22 @@ cases.
 1. Faster large STEP imports in WebAssembly (B-spline basis evaluation is still a third
    of the time; samples are taken again in each refinement round), and faster exact mass
    properties on faces bounded by long fitted pcurves (the robot arm's remaining 17 s).
-2. Meshes with fewer triangles at the same accuracy.
-3. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
-4. Faster hidden-line views on curved parts seen along an axis (silhouette tracing),
+2. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
+3. Faster hidden-line views on curved parts seen along an axis (silhouette tracing),
    and the package back under 900 KB.
-5. STEP curves written to the model's tolerance, for smaller files.
-6. Broader repair of messy imported files.
-7. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.
+4. STEP curves written to the model's tolerance, for smaller files.
+5. Broader repair of messy imported files.
+6. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.
+
+Kept as future options, not planned (decided 20 December 2026):
+- **Multithreading.** Nano stays single-threaded: it is already faster than OCCT on every
+  modelling operation on one core, browser threads need cross-origin isolation that a
+  single-file app often cannot get, and threads would cost size and the bit-identical
+  results. Where more cores would help (large imports, several drawing views), the app
+  can run the kernel in Web Workers. Revisit if users need it.
+- **Meshes with fewer triangles** at the same accuracy (now 1.2-1.4x OCCT's). Meshing is
+  already 3.7x faster and kernel memory small; the cost is GPU load, STL size and app-side
+  memory on very large assemblies. Revisit if those become a problem.
 
 ## Hidden-line views
 
