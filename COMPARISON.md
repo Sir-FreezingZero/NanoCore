@@ -29,11 +29,12 @@ number here can be measured again.
   failed on 8 parts that Nano built (invalid on 4, crashed on 2). Nano built every part
   that OCCT built.
 - **Speed:** faster than native OCCT at the median on every modelling operation: shells
-  (9.6×), cuts (5×), fillets (5.4×), chamfers (4×), fuses (3.3×), offsets (2×), and on
-  meshing (3.7×), validity checks (2.2×), exact mass properties (7.6×), STEP write (11×),
-  STEP read (8×), native save (7×) and load (4×). Its slowest cases are faster too: at the
-  90th percentile and the maximum, Nano is ahead on every modelling operation. Building
-  all the parts both kernels built takes 0.59 s against 1.75 s. That is with Nano running
+  (11×), cuts (6.1×), fillets (6×), chamfers (5×), fuses (4.3×), offsets (2.3×), and on
+  meshing (4.4×), validity checks (2.8×), exact mass properties (8.4×), STEP write
+  (12.5×), STEP read (10.6×), native save (8.4×) and load (4.7×). Its slowest cases are
+  faster too: at the 90th percentile and the maximum, Nano is ahead on every modelling
+  operation. Building all the parts both kernels built takes 0.45 s against 1.75 s
+  (re-run 20 December 2026; OCCT's figures from 19 December). That is with Nano running
   as WebAssembly and OCCT as native machine code.
 - **Watertight meshes:** 117 of 118 meshes are closed (6 open edges in all), against
   OCCT's 101 (77 open edges), at the same accuracy (median volume error 5.6e-4 and 5.7e-4).
@@ -60,8 +61,8 @@ number here can be measured again.
 ## Where Nano is worse
 
 - **One large imported STEP file is a little slower** in the WebAssembly build: a
-  4,121-face robot arm imports in 4.1 s against OCCT's 3.8 s (a 10,504-face suspension:
-  5.2 s against 8.7 s, faster). Native Nano takes 1.5 s and 2.1 s; B-spline evaluation
+  4,121-face robot arm imports in 4.1-5.6 s (runs vary on this machine) against OCCT's
+  3.8 s (a 10,504-face suspension: 5.2-5.5 s against 8.7 s, faster). Native Nano takes 1.5 s and 2.1 s; B-spline evaluation
   dominates these files. Exact mass properties of all the robot arm's solids take 12 s
   against OCCT's 11 s (its default mode: 0.9 s).
 - **Mass properties against OCCT's default mode:** close at the median (0.82 against
@@ -96,20 +97,20 @@ Xeon cores at 2.3 GHz.
 
 | Operation | Parts | Nano p50 / p90 / max | OCCT p50 / p90 / max | Nano is | Nano slower on |
 |---|---|---|---|---|---|
-| Native save | 118 | 0.09 / 0.24 / 0.9 | 0.70 / 1.62 / 3.9 | 7.1× faster | 0 |
-| Native load | 118 | 0.08 / 0.23 / 0.9 | 0.28 / 0.52 / 1.1 | 4.0× faster | 7 |
-| STEP write | 118 | 0.43 / 1.91 / 5.8 | 4.57 / 7.95 / 26.9 | 10.8× faster | 1 |
-| STEP read | 118 | 1.40 / 7.15 / 619 | 10.93 / 19.72 / 73.5 | 7.8× faster | 2 |
-| Validity check | 118 | 0.67 / 2.68 / 9.5 | 1.52 / 3.31 / 14.8 | 2.2× faster | 16 |
-| Mesh (0.1 mm, 0.5 rad) | 118 | 1.07 / 3.60 / 17.6 | 3.80 / 8.56 / 32.9 | 3.7× faster | 3 |
-| Mass properties (exact) | 118 | 0.82 / 13.2 / 191 | 5.30 / 47.9 / 193 | 7.6× faster | 5 |
-| Mass properties (OCCT default) | 118 | 0.82 / 13.2 / 191 | 0.75 / 8.28 / 31.9 | 1.0× | 60 |
-| Cut | 91 | 0.56 / 6.39 / 38.7 | 3.25 / 13.96 / 143 | 5.0× faster | 3 |
-| Fillet | 88 | 0.54 / 6.20 / 13.7 | 3.52 / 13.05 / 63.9 | 5.4× faster | 2 |
-| Fuse | 48 | 0.67 / 7.97 / 13.2 | 2.68 / 12.92 / 18.0 | 3.3× faster | 0 |
-| Chamfer | 20 | 0.35 / 1.84 / 8.4 | 1.82 / 23.03 / 28.5 | 4.0× faster | 0 |
-| Shell | 16 | 0.97 / 14.22 / 19.8 | 8.99 / 35.70 / 36.5 | 9.6× faster | 2 |
-| Offset | 3 | 0.96 / 1.71 / 1.7 | 3.23 / 3.47 / 3.5 | 2.0× faster | 0 |
+| Native save | 118 | 0.08 / 0.21 / 12.3 | 0.70 / 1.62 / 3.9 | 8.4× faster | 1 |
+| Native load | 118 | 0.06 / 0.20 / 0.7 | 0.28 / 0.52 / 1.1 | 4.7× faster | 4 |
+| STEP write | 118 | 0.38 / 1.33 / 4.4 | 4.57 / 7.95 / 26.9 | 12.5× faster | 0 |
+| STEP read | 118 | 1.12 / 5.01 / 278 | 10.93 / 19.72 / 73.5 | 10.6× faster | 1 |
+| Validity check | 118 | 0.52 / 1.76 / 5.6 | 1.52 / 3.31 / 14.8 | 2.8× faster | 9 |
+| Mesh (0.1 mm, 0.5 rad) | 118 | 0.88 / 3.09 / 12.8 | 3.80 / 8.56 / 32.9 | 4.4× faster | 2 |
+| Mass properties (exact) | 118 | 0.84 / 9.36 / 147 | 5.30 / 47.9 / 193 | 8.4× faster | 5 |
+| Mass properties (OCCT default) | 118 | 0.84 / 9.36 / 147 | 0.75 / 8.28 / 31.9 | 1.1× faster | 49 |
+| Cut | 91 | 0.47 / 3.15 / 23.1 | 3.25 / 13.96 / 143 | 6.1× faster | 1 |
+| Fillet | 88 | 0.48 / 5.11 / 11.1 | 3.52 / 13.05 / 63.9 | 6.0× faster | 1 |
+| Fuse | 48 | 0.58 / 6.67 / 16.8 | 2.68 / 12.92 / 18.0 | 4.3× faster | 2 |
+| Chamfer | 20 | 0.28 / 1.76 / 9.2 | 1.82 / 23.03 / 28.5 | 5.0× faster | 0 |
+| Shell | 16 | 0.85 / 10.65 / 10.9 | 8.99 / 35.70 / 36.5 | 11.0× faster | 2 |
+| Offset | 3 | 0.92 / 1.52 / 1.5 | 3.23 / 3.47 / 3.5 | 2.3× faster | 0 |
 
 Single-part timings (a knob, best of 5) show OCCT's native speed on simple operations:
 3.4× faster than Nano on a bore cut and 3.6× on mass properties; Nano is 1.8× faster at
@@ -120,10 +121,10 @@ meshing it and 3.4× faster on an 8-groove cut (43 ms against 146 ms).
 | | Robot arm (4,121 faces) | | Suspension (10,504 faces) | |
 |---|---|---|---|---|
 | | Nano | OCCT | Nano | OCCT |
-| Import | 4.1 s | 3.8 s | 5.2 s | 8.7 s |
+| Import | 4.1-5.6 s | 3.8 s | 5.2-5.5 s | 8.7 s |
 | Valid solids | 60 of 60 | 61 of 61 | 211 of 211 | 202 of 211 |
 | Check all solids | 0.8 s | 1.4 s | 1.4 s | 5.1 s |
-| Exact mass, all solids | 12 s | 11 s | 14 s | 30 s |
+| Exact mass, all solids | 10-12 s | 11 s | 14-19 s | 30 s |
 | Process memory, peak | 163 MB | 366 MB | 210 MB | 397 MB |
 | Kernel memory, peak | 59 MB | not separable | 125 MB | not separable |
 
