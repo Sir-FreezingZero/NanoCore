@@ -572,14 +572,14 @@
  {
   "label": "latest",
   "files": {
-   "dist/nano.wasm": 890819,
+   "dist/nano.wasm": 890865,
    "dist/nano.js": 14085
   },
-  "total": 904904,
-  "gzip": 392761,
+  "total": 904950,
+  "gzip": 392789,
   "modules": {
    "js_glue": 14085,
-   "runtime": 73294,
+   "runtime": 73339,
    "math": 7138,
    "core_types": 508,
    "topo": 34225,

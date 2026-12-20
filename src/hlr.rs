@@ -180,8 +180,8 @@ impl<'a> View<'a> {
         let g = &self.st.g;
         // the mesh's triangles within the margin of q and not behind p, each a seed for
         // where its face crosses the ray: (face, u, v, t at q, and the depths its corners
-        // leave the surface)
-        let mut seeds: Vec<(usize, [f64; 5])> = Vec::new();
+        // leave the surface, and which way the triangle faces in the view)
+        let mut seeds: Vec<(usize, [f64; 6])> = Vec::new();
         let (o, cell, n, cells) = &self.grid;
         let (ci, cj) = (((q[0] - o[0]) / cell) as isize, ((q[1] - o[1]) / cell) as isize);
         if ci >= 0 && cj >= 0 && (ci as usize) < *n && (cj as usize) < *n {
@@ -207,7 +207,7 @@ impl<'a> View<'a> {
                 let uv = &self.tuv[ti as usize];
                 let at = |o: usize| (w[0] * uv[o] + w[1] * uv[o + 2] + w[2] * uv[o + 4]) / sw;
                 let dep = (w[0] * t[2] + w[1] * t[5] + w[2] * t[8]) / sw;
-                seeds.push((self.tface[ti as usize], [at(0), at(1), z - dep, z - hi, z - lo]));
+                seeds.push((self.tface[ti as usize], [at(0), at(1), z - dep, z - hi, z - lo, area.signum()]));
             }
         }
         let mut faces: Vec<usize> = self.bare.clone();
@@ -238,16 +238,17 @@ impl<'a> View<'a> {
             if self.bare.contains(&k) {
                 hits = search(-INF, INF, 48);
             } else {
-                // seeds at depths within the margin of one already settled lead to the same
-                // crossing or closest approach
-                let (mut done, mut lost): (Vec<f64>, [f64; 2]) = (Vec::new(), [INF, -INF]);
+                // a seed facing the same way as one already settled, at a depth within the
+                // margin of it, leads to the same crossing or closest approach (two
+                // crossings that near each other, at a fold, face opposite ways)
+                let (mut done, mut lost): (Vec<[f64; 2]>, [f64; 2]) = (Vec::new(), [INF, -INF]);
                 for (_, sd) in seeds.iter().filter(|s| s.0 == k) {
-                    if done.iter().any(|&t| abs(t - sd[2]) < m) {
+                    if done.iter().any(|x| x[1] == sd[5] && abs(x[0] - sd[2]) < m) {
                         continue;
                     }
                     match ray_meet(g, fi.s, p, back, [sd[0], sd[1]], sd[2], self.tol) {
                         Ok(h) => {
-                            done.push(sd[2]);
+                            done.push([sd[2], sd[5]]);
                             if let Some(h) = h {
                                 hits.push(h);
                             }

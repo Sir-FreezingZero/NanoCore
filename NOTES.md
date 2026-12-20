@@ -1521,7 +1521,11 @@ each sample a full point inversion onto the surface: a pipe tee seen from above 
   a zero derivative there); a B-spline's parameters are wrapped where it is closed and
   held at its sides elsewhere, with the descent past a side removed (projected
   gradient), so a closest approach on a side ends cleanly.
-- Seeds within the margin in depth of one already settled are skipped. Every face,
+- A seed is skipped when one facing the same way in the view (its triangle's
+  orientation), within the margin in depth, has settled. (Depth alone lost the second
+  crossing near a silhouette, where the ray enters and leaves a face within the margin:
+  the cylinder test's visible length came out 100.0014 for 100. Two crossings that near
+  each other lie on the two sheets of a fold, which face opposite ways.) Every face,
   analytic too, goes this way; the sampled search remains for faces the mesh lacks and
   for a seed that settles nowhere (none on the 118 parts).
 - `in_face`: each face info keeps its edges' boxes; the boundary distance is measured
@@ -1536,7 +1540,7 @@ each sample a full point inversion onto the surface: a pipe tee seen from above 
   against OCCT 295 / 251 views to 99% (visible / hidden).
 - Remaining time on the slowest views: silhouette tracing on B-spline faces (`Sil::onto`
   and marching squares), point-in-face tests.
-- Size: 899,303 -> 904,904 bytes. The new solver and seeds +6.8 KB; a generic sort
+- Size: 899,303 -> 904,950 bytes. The new solver and seeds +6.8 KB; a generic sort
   for the face list avoided (+3 KB); `-Zbuild-std-features=optimize_for_size` -1.2 KB
-  (speed unchanged). 4.9 KB over the 900 KB aim.
+  (speed unchanged). 5 KB over the 900 KB aim.
 

@@ -1,19 +1,19 @@
-Nano Kernel size report: latest  (2026-12-20T11:27:09)
+Nano Kernel size report: latest  (2026-12-20T11:42:05)
 Command: tools/size.py latest   (runs tools/build.sh: cargo --profile wasm -Oz LTO panic=immediate-abort, wasm-opt -Oz, terser)
 
 Shipped files (uncompressed bytes):
-  dist/nano.wasm     890,819   gzip -9:  388,129
+  dist/nano.wasm     890,865   gzip -9:  388,157
   dist/nano.js        14,085   gzip -9:    4,632
-  TOTAL              904,904   gzip -9:  392,761
-  Hard limit 1,000,000: headroom 95,096 bytes (9.5%)
-  Target     900,000: headroom -4,904 bytes
+  TOTAL              904,950   gzip -9:  392,789
+  Hard limit 1,000,000: headroom 95,050 bytes (9.5%)
+  Target     900,000: headroom -4,950 bytes
 
-wasm sections: code 879,128, data 8,130, function 1,442, type 938, export 910, elem 237, global 11, table 7, memory 5, datacount 3
+wasm sections: code 879,174, data 8,130, function 1,442, type 938, export 910, elem 237, global 11, table 7, memory 5, datacount 3
 
 Per-module budget (estimated shipped bytes; see tools/size.py docstring):
   module            used    budget   use%
   js_glue         14,085    25,000  56.3%
-  runtime         73,294    30,000 244.3%  OVER
+  runtime         73,339    30,000 244.5%  OVER
   math             7,138     8,000  89.2%
   core_types         508     3,000  16.9%
   topo            34,225    30,000 114.1%  OVER
@@ -31,7 +31,7 @@ Per-module budget (estimated shipped bytes; see tools/size.py docstring):
   step           124,840   125,000  99.9%
   io              30,600    25,000 122.4%  OVER
   reserve              0     4,000   0.0%
-  sum            904,905   900,000
+  sum            904,950   900,000
 
 twiggy top (shipped code with names, after inlining):
  Shallow Bytes │ Shallow % │ Item
@@ -40,7 +40,7 @@ twiggy top (shipped code with names, after inlining):
          65072 ┊     6.29% ┊ nano_kernel[fc223c7c32f6194b]::blend::direct
          47943 ┊     4.63% ┊ nano_kernel[fc223c7c32f6194b]::boolean::boolean
          31310 ┊     3.03% ┊ nano_kernel[fc223c7c32f6194b]::blend::run
-         30050 ┊     2.91% ┊ <nano_kernel[fc223c7c32f6194b]::step::read::Reader>::face_d
+         30050 ┊     2.90% ┊ <nano_kernel[fc223c7c32f6194b]::step::read::Reader>::face_d
          28526 ┊     2.76% ┊ nk_io
          20048 ┊     1.94% ┊ nano_kernel[fc223c7c32f6194b]::blend::free_form
          19947 ┊     1.93% ┊ nano_kernel[fc223c7c32f6194b]::offset::resurface
@@ -48,6 +48,6 @@ twiggy top (shipped code with names, after inlining):
          17142 ┊     1.66% ┊ nk_query
          16430 ┊     1.59% ┊ nano_kernel[fc223c7c32f6194b]::mesh::tessellate
          13558 ┊     1.31% ┊ nk_offset
-        583165 ┊    56.38% ┊ ... and 1656 more.
-       1034398 ┊   100.00% ┊ Σ [1668 Total Rows]
+        583211 ┊    56.38% ┊ ... and 1656 more.
+       1034444 ┊   100.00% ┊ Σ [1668 Total Rows]
 
