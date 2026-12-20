@@ -56,6 +56,7 @@ export class Kernel {
     }
     this.x = x;
     this.stopped = 0;
+    this._caster = 0;
   }
   _stop() { const e = new NanoError(this.stopped, NONE, 0); e.message += ': the kernel stopped inside a call; call reset() (or compact() beforehand to keep memory low)'; return e; }
 
@@ -70,7 +71,7 @@ export class Kernel {
 
   // ---- kernel state
   get version() { const v = this.x.nk_version(); return `${v >> 16}.${(v >> 8) & 255}.${v & 255}`; }
-  reset() { this.x.nk_reset(); this.stopped = 0; }
+  reset() { this.x.nk_reset(); this.stopped = 0; this._caster++; }
   /** Frees everything except the given shapes, which come back as new handles (same
    * geometry, tolerances, lineage tags, names and colours); keeps the tolerance model. */
   compact(keep) {
@@ -319,22 +320,54 @@ export class Kernel {
     const o = this._out(8 * n, Float64Array);
     return Array.from({ length: n }, (_, i) => ({ t: o[8 * i], point: o.slice(8 * i + 1, 8 * i + 4), face: o[8 * i + 4] >>> 0, uv: o.slice(8 * i + 5, 8 * i + 7), tangent: !!o[8 * i + 7] }));
   }
-  /** Hidden-line view for drawings, looking along `dir` with `up` to the top: the edges and
-   * silhouettes as 2D polylines in view coordinates (x right, y up), split into visible and
-   * hidden pieces: [{kind: 'sharp'|'smooth'|'silhouette', visible, points: Float64Array [x0, y0, ...]}].
-   * Smooth edges join tangent faces (as at a fillet). deflection: chord tolerance (0: 1/1000 of the size). */
-  hiddenLines(s, { dir = [0, 1, 0], up = [0, 0, 1], deflection = 0 } = {}) {
-    this._f64([...dir, ...up, deflection]);
-    const n = this._h(this.x.nk_query(4, s, 0));
-    const o = new Float64Array(this.x.memory.buffer, this.x.nk_buf(0), n).slice();
-    const out = [];
-    for (let i = 0; i < n; ) {
-      const m = o[i + 2];
-      out.push({ kind: ['sharp', 'smooth', 'silhouette'][o[i]], visible: !!o[i + 1], points: o.slice(i + 3, i + 3 + 2 * m) });
-      i += 3 + 2 * m;
-    }
-    return out;
+  /** A caster of parallel rays along `dir` against shape `s`, set up once (valid until the
+   * shape's store changes; one caster at a time: making another retires this one).
+   * cast(origins, {tmin, tmax}): for each origin (Vec3[] or flat Float64Array) the faces
+   * its ray meets with tmin <= t <= tmax, in order: [{t, face, uv, tangent}]. castFlat
+   * returns the same as one Float64Array: per ray [count, (t, face, u, v, tangent)...]. */
+  rayCaster(s, dir) {
+    this._f64([...dir]);
+    this._st(this.x.nk_query(4, s, 0));
+    const id = ++this._caster, k = this;
+    const flat = (origins, { tmin = 0, tmax = 1e300 } = {}) => {
+      if (k._caster !== id) throw new NanoError(1, NONE, 0); // retired by a newer caster or reset()
+      const o = origins instanceof Float64Array ? origins : Float64Array.from(origins.flat());
+      const b = new Float64Array(3 + o.length); b.set([o.length / 3, tmin, tmax]); b.set(o, 3);
+      k._f64(b);
+      const n = k._h(k.x.nk_query(5, id, 0));
+      return new Float64Array(k.x.memory.buffer, k.x.nk_buf(0), n).slice();
+    };
+    return {
+      castFlat: flat,
+      /** Where (u, v) lies on face f of the shape ('in', 'out', 'on'), from the caster's
+       * set-up (much faster than kernel.inFace when asked many times). */
+      inFace(f, uv) {
+        if (k._caster !== id) throw new NanoError(1, NONE, 0);
+        k._f64([uv[0], uv[1]]);
+        return ['out', 'in', 'on'][k._h(k.x.nk_query(9, f, 0))];
+      },
+      cast(origins, opts) {
+        const o = flat(origins, opts), out = [];
+        for (let i = 0; i < o.length; ) {
+          const m = o[i++], hs = [];
+          for (let j = 0; j < m; j++, i += 5) hs.push({ t: o[i], face: o[i + 1] >>> 0, uv: o.slice(i + 2, i + 4), tangent: !!o[i + 4] });
+          out.push(hs);
+        }
+        return out;
+      },
+    };
   }
+  /** A face's parameters: uv box of its boundary, periods (0: none), the surface's own
+   * range, and knot spans (0 on analytic surfaces). */
+  faceDomain(f) {
+    this._h(this.x.nk_query(6, f, 0));
+    const o = this._out(12, Float64Array);
+    return { uv: o.slice(0, 4), periods: o.slice(4, 6), range: o.slice(6, 10), spans: o.slice(10, 12) };
+  }
+  /** Where (u, v) lies on face f: 'in', 'out' or 'on' its boundary. */
+  inFace(f, uv) { this._f64([uv[0], uv[1]]); return ['out', 'in', 'on'][this._h(this.x.nk_query(7, f, 0))]; }
+  /** Parameters (u, v) of the point of f's surface nearest p, and its distance. */
+  faceParam(f, p) { this._f64([...p]); this._h(this.x.nk_query(8, f, 0)); const o = this._out(3, Float64Array); return { uv: Float64Array.from(o.slice(0, 2)), distance: o[2] }; }
   /** Sub-shapes of `kind` of `root` containing `s` (faces of an edge, edges of a vertex, ...). */
   ancestors(root, s, kind) { this._u32([KINDS.indexOf(kind)]); return this._out(this._h(this.x.nk_query(3, root, s))); }
   /** Tags descending from `tag` through all later operations. */

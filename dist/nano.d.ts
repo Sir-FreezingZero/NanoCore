@@ -144,6 +144,15 @@ export interface CurveSurfaceHit { t: number; point: Float64Array; uv: Float64Ar
 export interface SurfaceBranch { curve: GeomId; range: [number, number]; closed: boolean; tangent: boolean }
 export interface CurveCurveHit { t1: number; t2: number; distance: number }
 export interface Distance { distance: number; pointA: Float64Array; pointB: Float64Array; shapeA: Shape; shapeB: Shape }
+export interface CastHit { t: number; face: Shape; uv: Float64Array; tangent: boolean }
+export interface RayCaster {
+  /** For each origin, the faces its ray meets with tmin <= t <= tmax (default 0, 1e300), in order of t. */
+  cast(origins: Vec3[] | Float64Array, opts?: { tmin?: number; tmax?: number }): CastHit[][];
+  /** The same as one array: per ray [count, (t, face, u, v, tangent)...]. */
+  castFlat(origins: Vec3[] | Float64Array, opts?: { tmin?: number; tmax?: number }): Float64Array;
+  /** Where (u, v) lies on face f of the shape, from the caster's set-up (fast when asked many times). */
+  inFace(f: Shape, uv: Vec2): 'in' | 'out' | 'on';
+}
 export interface RayHit { t: number; point: Float64Array; face: Shape; uv: Float64Array; tangent: boolean }
 
 export type Join = 'arc' | 'intersection';
@@ -243,8 +252,14 @@ export class Kernel {
   distance(a: Shape, b: Shape): Distance;
   closestPoint(s: Shape, p: Vec3): { distance: number; point: Float64Array; shape: Shape };
   /** faces hit by origin + t * dir, nearest first */
-  /** Hidden-line view for drawings: edges and silhouettes seen along `dir` (default the front view: looking along +y, z up), as 2D polylines (x right, y up) split into visible and hidden pieces. */
-  hiddenLines(s: Shape, opts?: { dir?: Vec3; up?: Vec3; deflection?: number }): { kind: 'sharp' | 'smooth' | 'silhouette'; visible: boolean; points: Float64Array }[];
+  /** Parallel rays along `dir` against `s`, set up once; valid until the store changes, one caster at a time. */
+  rayCaster(s: Shape, dir: Vec3): RayCaster;
+  /** A face's parameters: uv box of its boundary, periods (0: none), the surface's own range, knot spans (0: analytic). */
+  faceDomain(f: Shape): { uv: number[]; periods: number[]; range: number[]; spans: number[] };
+  /** Where (u, v) lies on face f. */
+  inFace(f: Shape, uv: Vec2): 'in' | 'out' | 'on';
+  /** Parameters of the point of f's surface nearest p, and its distance. */
+  faceParam(f: Shape, p: Vec3): { uv: Float64Array; distance: number };
   ray(s: Shape, origin: Vec3, dir: Vec3, options?: { tmax?: number }): RayHit[];
   /** sub-shapes of `kind` in `root` containing `s` (e.g. the faces of an edge) */
   ancestors(root: Shape, s: Shape, kind: Kind): Shape[];

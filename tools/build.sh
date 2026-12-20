@@ -5,6 +5,7 @@
 #   dist/nano.d.ts        TypeScript declarations (copy of js/nano.d.ts)
 #   dist/package.json     npm package manifest (copy of js/package.json)
 #   dist/nano.names.wasm  same code with the name section, for size attribution only
+#   dist/nanodraw.js      optional drawing add-on (minified copy of js/nanodraw.js)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export RUSTC_BOOTSTRAP=1
@@ -16,8 +17,11 @@ wasm-opt $OPT --debuginfo "$RAW" -o dist/nano.names.wasm
 wasm-opt $OPT --strip-debug --strip-producers --strip-target-features "$RAW" -o dist/nano.wasm
 if command -v npx >/dev/null && [ -d tools/node_modules/terser ]; then
   node tools/node_modules/terser/bin/terser js/nano.js --module --compress passes=2 --mangle --comments false -o dist/nano.js
+  # optional add-on (drawings), a plain script beside the core; not part of the core's size
+  node tools/node_modules/terser/bin/terser js/nanodraw.js --compress passes=2 --mangle --comments false -o dist/nanodraw.js
 else
   cp js/nano.js dist/nano.js
+  cp js/nanodraw.js dist/nanodraw.js
 fi
 cp js/nano.d.ts dist/nano.d.ts
 cp js/package.json dist/package.json

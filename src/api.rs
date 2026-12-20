@@ -14,6 +14,8 @@ use alloc::vec::Vec;
 static mut K: Option<Store> = None;
 static mut BUF: Vec<u64> = Vec::new();
 static mut MARKS: Vec<Mark> = Vec::new();
+/// the ray caster in use (nk_query 4, 5)
+static mut CAST: Option<crate::cast::Caster> = None;
 static mut ERR: Error = Error { code: Code::Ok, entity: NONE, info: 0.0 };
 
 #[allow(static_mut_refs)]
@@ -103,6 +105,7 @@ pub extern "C" fn nk_reset() {
     unsafe {
         K = None;
         MARKS = Vec::new();
+        CAST = None;
     }
 }
 
@@ -1012,24 +1015,69 @@ pub extern "C" fn nk_query(kind: u32, a: u32, b: u32) -> u32 {
                 }
             }
         }
-        // hidden-line view: [kind, visible, n, x0, y0, ...] per line -> f64 count
+        // parallel rays: 4 sets up the caster for shape a along buf (r) -> 0; 5 casts
+        // buf (n, tmin, tmax, origins) -> f64 count of [hits, (t, face, u, v, tangent)...]
+        // per ray
         4 => {
-            let p = buf_f64(7);
-            match crate::hlr::hlr(st, S(a), [p[0], p[1], p[2]], [p[3], p[4], p[5]], p[6]) {
-                Ok(ls) => {
-                    let mut v: Vec<f64> = Vec::new();
-                    for l in &ls {
-                        v.extend([l.kind as f64, l.visible as u8 as f64, l.pts.len() as f64]);
-                        v.extend(l.pts.iter().flat_map(|q| [q[0], q[1]]));
-                    }
-                    out_f64(&v);
-                    v.len() as u32
-                }
-                Err(e) => {
-                    set_err(e);
-                    NONE
-                }
+            let p = buf_f64(3);
+            status(crate::cast::Caster::new(st, S(a), [p[0], p[1], p[2]]).map(|c| unsafe { CAST = Some(c) }))
+        }
+        5 => {
+            let h = buf_f64(3);
+            let p = buf_f64(3 + 3 * h[0] as usize);
+            #[allow(static_mut_refs)]
+            let Some(c) = (unsafe { CAST.as_ref() }) else {
+                return ret_u(Err(Error::new(Code::InvalidArg, NONE, 0.0)));
+            };
+            let mut v: Vec<f64> = Vec::new();
+            for r in p[3..].chunks(3) {
+                let hs = c.cast(st, [r[0], r[1], r[2]], h[1], h[2]);
+                v.push(hs.len() as f64);
+                v.extend(hs.iter().flat_map(|x| [x.t, x.f.0 as f64, x.uv[0], x.uv[1], x.tangent as u8 as f64]));
             }
+            out_f64(&v);
+            v.len() as u32
+        }
+        // 9: with the caster, (u, v) in buf on face a of its shape -> 0 out, 1 in, 2 on
+        9 => {
+            let q = buf_f64(2);
+            #[allow(static_mut_refs)]
+            match unsafe { CAST.as_ref() }.and_then(|c| c.in_face(st, S(a), [q[0], q[1]])) {
+                Some(r) => r as u32,
+                None => ret_u(Err(Error::new(Code::InvalidArg, a, 0.0))),
+            }
+        }
+        // face a's parameters: 6 -> [u0, u1, v0, v1 of its boundary, periods (2), the
+        // surface's own range (4), knot spans (2; 0 analytic)]; 7 (u, v) in buf -> 0 out,
+        // 1 in, 2 on its boundary; 8 point in buf -> [u, v, distance] of its nearest
+        // point on the surface
+        6..=8 => {
+            let r = (|| -> R<u32> {
+                st.chk(S(a), Some(crate::topo::Kind::Face))?;
+                let fi = crate::boolean::finfo(st, S(a), 0, st.tol.lin)?;
+                let g = &st.g;
+                Ok(match kind {
+                    6 => {
+                        let sp = |d: usize| crate::eval::param_nurbs(g, fi.s).map_or(0.0, |h| (h.n[d] - h.deg[d] as u32) as f64);
+                        let r = crate::eval::surf_range(g, fi.s);
+                        out_f64(&[fi.uvb[0], fi.uvb[1], fi.uvb[2], fi.uvb[3], fi.per[0], fi.per[1], r[0], r[1], r[2], r[3], sp(0), sp(1)]);
+                        0
+                    }
+                    7 => {
+                        let q = buf_f64(2);
+                        crate::boolean::in_face(st, &fi, [q[0], q[1]], crate::eval::point(g, fi.s, q[0], q[1]), st.tol.lin) as u32
+                    }
+                    _ => {
+                        let p = buf_f64(3);
+                        let p = [p[0], p[1], p[2]];
+                        let (u, v, _) = crate::eval::invert(g, fi.s, p, None, fi.uvb);
+                        let (u, v) = crate::eval::newton_uv(g, fi.s, [u, v], p);
+                        out_f64(&[u, v, crate::math::dist(crate::eval::point(g, fi.s, u, v), p)]);
+                        0
+                    }
+                })
+            })();
+            ret_u(r)
         }
         _ => {
             let kd = buf_u32(1)[0];

@@ -468,6 +468,19 @@ pub fn normal(e: &SD) -> V3 {
 }
 
 /// Period of the surface in u and v (0 = not periodic).
+/// The (u, v) range a surface is defined on (unbounded where it is not limited).
+pub fn surf_range(g: &Geo, s: u32) -> [f64; 4] {
+    match &g.surfs[s as usize] {
+        Surf::Sphere { .. } => [-f64::INFINITY, f64::INFINITY, -0.5 * PI, 0.5 * PI],
+        Surf::Nurbs(h) => {
+            let (a, b) = (g.domain(h, 0), g.domain(h, 1));
+            [a[0], a[1], b[0], b[1]]
+        }
+        Surf::Offset { s: b, .. } => surf_range(g, *b),
+        _ => [-f64::INFINITY, f64::INFINITY, -f64::INFINITY, f64::INFINITY],
+    }
+}
+
 pub fn periods(g: &Geo, s: u32) -> [f64; 2] {
     match &g.surfs[s as usize] {
         Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Revolution { .. } => [TAU, 0.0],

@@ -90,6 +90,10 @@ def main():
     p(f"  {'TOTAL':16s} {total:>9,d}   gzip -9: {sum(gz.values()):>8,d}")
     p(f"  Hard limit {LIMIT:,d}: headroom {LIMIT - total:,d} bytes ({100 * (LIMIT - total) / LIMIT:.1f}%)")
     p(f"  Target     {TARGET:,d}: headroom {TARGET - total:,d} bytes")
+    ad = os.path.join(ROOT, "dist/nanodraw.js")
+    if os.path.exists(ad):
+        b = open(ad, "rb").read()
+        p(f"  Add-on (not in the core): dist/nanodraw.js {len(b):,d}   gzip -9: {len(gzip.compress(b, 9)):,d}")
     p("")
     p("wasm sections: " + ", ".join(f"{k} {v:,d}" for k, v in sorted(secs.items(), key=lambda x: -x[1])))
     p("")

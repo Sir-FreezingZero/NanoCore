@@ -16,9 +16,9 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 905 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 898 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 393 KB against 17.9 MB.
+  downloads it: 390 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
   loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
@@ -74,10 +74,9 @@ number here can be measured again.
   2 (an imported shelled tee with long fitted curves reads in 0.6 s). Shelling an
   equal-diameter pipe cross, which both kernels fail, takes 4.8 s before Nano reports the
   failure.
-- **Hidden-line views are slower:** a drawing view takes about 4.6 times OCCT's time at
-  the median (15 ms against 3 ms); all 354 test views take 21 s against 14 s. The worst
-  is a pipe tee with saddle blends seen from above, 1.9 s against 0.08 s (it was 22 s
-  before ray tests were solved by Newton from the view's mesh).
+- **Hidden-line drawings (optional add-on) are slower:** drawings are not part of the
+  core; the separate `nanodraw.js` add-on draws all 354 test views in 81 s against
+  OCCT's 14 s (a pipe tee seen from above 5 s against 0.08 s).
 - **Fewer features in occasional use:** no IGES (out of scope: STEP and STL only), no text, no projecting wires onto
   shapes, no n-sided filling surfaces, no defeaturing. Repair of messy imports is
   narrower than OCCT's full ShapeFix set.
@@ -191,8 +190,8 @@ Nano.
 
 | What | OCCT | Nano |
 |---|---|---|
-| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 905 KB |
-| Same, gzipped | 17.9 MB | 393 KB |
+| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 898 KB |
+| Same, gzipped | 17.9 MB | 390 KB |
 | STEP files, 118 parts | 7.90 MB | 7.00 MB (74% of OCCT's at the median, smaller on 99) |
 | Native files, 118 parts, geometry only | 2.85 MB text, 2.36 MB binary | 2.17 MB (75% of OCCT's binary at the median, smaller on 98) |
 
@@ -251,11 +250,9 @@ cases.
    of the time; samples are taken again in each refinement round), and faster exact mass
    properties on faces bounded by long fitted pcurves (the robot arm's remaining 17 s).
 2. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
-3. Faster hidden-line views on curved parts seen along an axis (silhouette tracing),
-   and the package back under 900 KB.
-4. STEP curves written to the model's tolerance, for smaller files.
-5. Broader repair of messy imported files.
-6. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.
+3. STEP curves written to the model's tolerance, for smaller files.
+4. Broader repair of messy imported files.
+5. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.
 
 Kept as future options, not planned (decided 20 December 2026):
 - **Multithreading.** Nano stays single-threaded: it is already faster than OCCT on every
@@ -269,7 +266,7 @@ Kept as future options, not planned (decided 20 December 2026):
 
 ## Hidden-line views
 
-Both kernels read OCCT's STEP exports of the 118 parts and drew front, top and isometric
+Drawings are an optional add-on (`nanodraw.js`), outside the core. Both kernels read OCCT's STEP exports of the 118 parts and drew front, top and isometric
 views; the drawings were rasterised at 400 px and compared pixel by pixel (within 1 px).
 
 | | Views agreeing to 99% | to 95% |

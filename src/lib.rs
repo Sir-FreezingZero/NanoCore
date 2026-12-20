@@ -14,7 +14,7 @@ pub mod eval;
 pub mod fit;
 pub mod geom;
 pub mod heal;
-pub mod hlr;
+pub mod cast;
 pub mod io;
 pub mod isect;
 pub mod lineage;

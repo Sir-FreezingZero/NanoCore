@@ -1552,3 +1552,25 @@ each sample a full point inversion onto the surface: a pipe tee seen from above 
 - Fewer mesh triangles (1.2-1.4x OCCT's): matters only for GPU load, STL size and
   app-side memory on very large assemblies. Revisit on need.
 
+## 2026-12-20: drawings moved out of the core (nanodraw.js add-on)
+
+The program is for 3D modelling only, so engineering drawings left the core.
+- Core: `src/hlr.rs` removed (kept in `archive/hlr/hlr.rs`). Its ray engine stays as a
+  general query, `src/cast.rs`: `rayCaster(shape, dir)` sets up once (face infos, the
+  mesh in view coordinates with corner (u, v), the grid) and casts any number of
+  parallel rays, each hit with face, (u, v) and a touch flag; `caster.inFace` answers
+  from the set-up. Hits are reported once (seeds converging on one hit); a near-tangent
+  hit (|n·r| < 1e-3) is a touch when the signed distance has one sign at t ± sqrt(2 R tol)
+  scale, as at a double root, which Newton places only to about that.
+- New face queries: `faceDomain` (boundary uv box, periods, surface range, knot spans),
+  `inFace`, `faceParam` (nearest point's (u, v)). `nk_query` 4-9.
+- Add-on: `js/nanodraw.js` -> `dist/nanodraw.js` (7.7 KB, 3.5 KB gzipped), a plain script
+  defining `globalThis.NanoDraw.hiddenLines(kernel, shape, opts)`, same output as before.
+  Visibility through the caster in batches (all samples at once, then one call per
+  bisection round across all switches); edge distances by Newton on the edge curve.
+- Results: core 904,950 -> 897,528 bytes (under the 900 KB aim). Drawings: visible lines
+  identical to the in-core version on all 354 views; hidden lines differ only on the 11
+  coincident-line ties; against OCCT 297 / 250 views to 99%. All views 81 s (in-core
+  21-33 s, OCCT 14 s): silhouette tracing calls surfaceEval ~280k times on the pipe tee.
+  Not worked on further while drawings are parked.
+
