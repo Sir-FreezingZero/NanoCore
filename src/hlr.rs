@@ -47,9 +47,122 @@ struct View<'a> {
     /// cell), its margin, and the faces it lacks (always tested exactly)
     tris: Vec<[f64; 9]>,
     tface: Vec<usize>,
+    /// the surface parameters of each triangle's corners (rays are solved from there)
+    tuv: Vec<[f64; 6]>,
     grid: (V2, f64, usize, Vec<Vec<u32>>),
     margin: f64,
     bare: Vec<usize>,
+}
+
+/// Where the ray o + t d meets surface s near a seed (u, v, t): Levenberg-Marquardt on
+/// |S(u, v) - o - t d|^2, which converges to a crossing or to the ray's closest approach
+/// to the surface there. Ok(Some) a crossing; Ok(None) the closest approach is farther
+/// than tol (no crossing near the seed); Err no convergence.
+fn ray_meet(g: &crate::geom::Geo, s: u32, o: V3, d: V3, mut uv: V2, mut t: f64, tol: f64) -> Result<Option<isect::Hit>, ()> {
+    // a B-spline's parameters stay in its domain: wrapped where it is closed (periodic
+    // only geometrically), held at its sides elsewhere (a closest approach there is
+    // where no step descends)
+    let per = eval::periods(g, s);
+    let wrap = |mut uv: V2| {
+        if let Some(h) = eval::param_nurbs(g, s) {
+            for k in 0..2 {
+                let [a, b] = g.domain(h, k);
+                uv[k] = if per[k] > 0.0 { a + eval::rem(uv[k] - a, per[k]) } else { uv[k].clamp(a, b) };
+            }
+        }
+        uv
+    };
+    uv = wrap(uv);
+    let mut e = eval::surf1(g, s, uv[0], uv[1]);
+    let mut f = sub(e.p, madd(o, d, t));
+    let mut lam = 0.0;
+    let mut prev = INF;
+    for _ in 0..60 {
+        let fl = len(f);
+        if fl <= 1e-3 * tol {
+            break;
+        }
+        let c = [e.su, e.sv, scale(d, -1.0)];
+        // normal equations (J^T J + lam diag) x = -J^T f
+        let mut a = [[0.0; 3]; 3];
+        let mut b = [0.0; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                a[i][k] = dot(c[i], c[k]);
+            }
+            b[i] = -dot(c[i], f);
+        }
+        // a parameter at a side of the domain that descent would take past it is held
+        if let Some(h) = eval::param_nurbs(g, s) {
+            for k in 0..2 {
+                let [lo, hi] = g.domain(h, k);
+                if per[k] <= 0.0 && ((uv[k] <= lo && b[k] < 0.0) || (uv[k] >= hi && b[k] > 0.0)) {
+                    for i in 0..3 {
+                        a[k][i] = 0.0;
+                        a[i][k] = 0.0;
+                    }
+                    a[k][k] = 1.0;
+                    b[k] = 0.0;
+                }
+            }
+        }
+        // a closest approach: the residual square to the surface and the ray
+        let gn = sqrt(b[0] * b[0] / a[0][0].max(1e-300) + b[1] * b[1] / a[1][1].max(1e-300) + b[2] * b[2] / a[2][2].max(1e-300));
+        if gn <= 1e-4 * fl {
+            return Ok((fl <= tol).then(|| isect::Hit { t, uv, p: madd(o, d, t), tangent: true }));
+        }
+        loop {
+            // (damping floored by the trace: a surface collapsed to a point along a side
+            // has a zero derivative there)
+            let mut m = a;
+            let tr = a[0][0] + a[1][1] + a[2][2];
+            for i in 0..3 {
+                m[i][i] += lam * a[i][i].max(1e-9 * tr);
+            }
+            let det = dot(cross(m[0], m[1]), m[2]);
+            if !(abs(det) > 1e-30 * tr * tr * tr) {
+                lam = (lam * 8.0).max(1e-4);
+                if lam > 1e12 {
+                    return Err(());
+                }
+                continue;
+            }
+            // Cramer on the symmetric system
+            let x = [dot(cross(m[1], m[2]), b) / det, dot(cross(m[2], m[0]), b) / det, dot(cross(m[0], m[1]), b) / det];
+            let at = |k: f64| {
+                let (uv2, t2) = (wrap([uv[0] + k * x[0], uv[1] + k * x[1]]), t + k * x[2]);
+                let e2 = eval::surf1(g, s, uv2[0], uv2[1]);
+                let f2 = sub(e2.p, madd(o, d, t2));
+                (uv2, t2, f2, e2)
+            };
+            // converging only linearly (the residual falling by less than 10 a step): a
+            // double root, as where the ray touches the surface; the doubled step
+            // (Schroeder's, for multiplicity 2) is quadratic again
+            let mut r = at(1.0);
+            if lam == 0.0 && fl > 0.1 * prev {
+                let r2 = at(2.0);
+                if len(r2.2) < len(r.2) {
+                    r = r2;
+                }
+            }
+            if len(r.2) < fl {
+                prev = fl;
+                (uv, t, f, e) = r;
+                lam = if lam < 1e-6 { 0.0 } else { lam / 10.0 };
+                break;
+            }
+            lam = (lam * 8.0).max(1e-4);
+            if lam > 1e12 {
+                // no descent left: a closest approach
+                return Ok((fl <= tol).then(|| isect::Hit { t, uv, p: madd(o, d, t), tangent: true }));
+            }
+        }
+    }
+    if len(f) <= tol {
+        Ok(Some(isect::Hit { t, uv, p: madd(o, d, t), tangent: false }))
+    } else {
+        Err(())
+    }
 }
 
 impl<'a> View<'a> {
@@ -63,89 +176,94 @@ impl<'a> View<'a> {
     fn hidden(&self, p: V3, own: &[usize]) -> bool {
         let (q, z) = (self.proj(p), dot(p, self.d));
         let back = scale(self.d, -1.0);
-        // the mesh: a triangle well inside around q and well in front of p is a face
-        // crossing the ray; faces with no triangle near q in front of p are clear; the
-        // rest are tested exactly
         let m = self.margin;
-        let mut amb: Vec<usize> = self.bare.clone();
-        let mut rng: Vec<(usize, f64, f64)> = Vec::new();
+        let g = &self.st.g;
+        // the mesh's triangles within the margin of q and not behind p, each a seed for
+        // where its face crosses the ray: (face, u, v, t at q, and the depths its corners
+        // leave the surface)
+        let mut seeds: Vec<(usize, [f64; 5])> = Vec::new();
         let (o, cell, n, cells) = &self.grid;
         let (ci, cj) = (((q[0] - o[0]) / cell) as isize, ((q[1] - o[1]) / cell) as isize);
         if ci >= 0 && cj >= 0 && (ci as usize) < *n && (cj as usize) < *n {
-            let c0 = ci as usize * n + cj as usize;
-            // for each face, the depths its surface can have at q: its triangles within the
-            // margin of q, widened by it (a face with none does not reach q)
-            for &ti in &cells[c0] {
+            for &ti in &cells[ci as usize * n + cj as usize] {
                 let t = &self.tris[ti as usize];
-                let k = self.tface[ti as usize];
                 let c = [[t[0], t[1]], [t[3], t[4]], [t[6], t[7]]];
                 let area = (c[1][0] - c[0][0]) * (c[2][1] - c[0][1]) - (c[2][0] - c[0][0]) * (c[1][1] - c[0][1]);
-                let mut dmin = INF;
+                // q's distance into the triangle (negative outside), and its barycentric
+                // coordinates clamped into it
+                let (mut dmin, mut w) = (INF, [0.0; 3]);
                 for i in 0..3 {
                     let (a, b) = (c[(i + 1) % 3], c[(i + 2) % 3]);
                     let cr = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
                     let l = dist2(a, b);
                     dmin = dmin.min(if l > 0.0 { cr * area.signum() / l } else { -dist2(q, a) });
+                    w[i] = if area != 0.0 { (cr / area).max(0.0) } else { 1.0 };
                 }
                 let (lo, hi) = (t[2].min(t[5]).min(t[8]) - m, t[2].max(t[5]).max(t[8]) + m);
                 if dmin < -m || lo > z {
                     continue;
                 }
-                match rng.iter_mut().find(|r| r.0 == k) {
-                    Some(r) => {
-                        r.1 = r.1.min(lo);
-                        r.2 = r.2.max(hi);
-                    }
-                    None => {
-                        rng.push((k, lo, hi));
-                        amb.push(k);
-                    }
-                }
+                let sw = w[0] + w[1] + w[2];
+                let uv = &self.tuv[ti as usize];
+                let at = |o: usize| (w[0] * uv[o] + w[1] * uv[o + 2] + w[2] * uv[o + 4]) / sw;
+                let dep = (w[0] * t[2] + w[1] * t[5] + w[2] * t[8]) / sw;
+                seeds.push((self.tface[ti as usize], [at(0), at(1), z - dep, z - hi, z - lo]));
             }
-        } else {
-            amb = (0..self.fis.len()).collect();
         }
-        for k in amb {
+        let mut faces: Vec<usize> = self.bare.clone();
+        for &(k, _) in &seeds {
+            if !faces.contains(&k) {
+                faces.push(k);
+            }
+        }
+        for k in faces {
             let (fi, b) = (&self.fis[k], &self.pb[k]);
             let e0 = if own.contains(&k) { self.own_eps } else { self.eps };
             if q[0] < b[0] || q[0] > b[1] || q[1] < b[2] || q[1] > b[3] || b[4] > z - e0 {
                 continue;
             }
-            // the ray p - t d, clipped to the face's box and to the depths the mesh leaves
-            // its surface at q (none: the face does not reach q)
-            let (mut t0, mut t1) = (e0, z - b[4] + self.eps);
-            let mut ns = 48;
-            if !self.bare.contains(&k) {
-                match rng.iter().find(|r| r.0 == k) {
-                    Some(r) => {
-                        t0 = t0.max(z - r.2);
-                        t1 = t1.min(z - r.1);
-                        ns = 12;
+            // the ray p - t d over the face's box (from e0), searched where no seed settles
+            let search = |w0: f64, w1: f64, ns: usize| {
+                let (mut t0, mut t1) = (e0.max(w0), (z - b[4] + self.eps).min(w1));
+                for k in 0..3 {
+                    if abs(back[k]) > 1e-300 {
+                        let (a, c) = ((fi.b3[k] - p[k]) / back[k], (fi.b3[k + 3] - p[k]) / back[k]);
+                        t0 = t0.max(a.min(c));
+                        t1 = t1.min(a.max(c));
                     }
-                    None => continue,
+                }
+                if t1 < t0 { Vec::new() } else { isect::line_surf_n(g, p, back, t0, t1, fi.s, self.tol, ns) }
+            };
+            let mut hits: Vec<isect::Hit> = Vec::new();
+            if self.bare.contains(&k) {
+                hits = search(-INF, INF, 48);
+            } else {
+                // seeds at depths within the margin of one already settled lead to the same
+                // crossing or closest approach
+                let (mut done, mut lost): (Vec<f64>, [f64; 2]) = (Vec::new(), [INF, -INF]);
+                for (_, sd) in seeds.iter().filter(|s| s.0 == k) {
+                    if done.iter().any(|&t| abs(t - sd[2]) < m) {
+                        continue;
+                    }
+                    match ray_meet(g, fi.s, p, back, [sd[0], sd[1]], sd[2], self.tol) {
+                        Ok(h) => {
+                            done.push(sd[2]);
+                            if let Some(h) = h {
+                                hits.push(h);
+                            }
+                        }
+                        Err(()) => lost = [lost[0].min(sd[3]), lost[1].max(sd[4])],
+                    }
+                }
+                if hits.is_empty() && lost[0] <= lost[1] {
+                    hits = search(lost[0], lost[1], 12);
                 }
             }
-            for k in 0..3 {
-                if abs(back[k]) < 1e-300 {
-                    continue;
-                }
-                let (a, c) = ((fi.b3[k] - p[k]) / back[k], (fi.b3[k + 3] - p[k]) / back[k]);
-                t0 = t0.max(a.min(c));
-                t1 = t1.min(a.max(c));
-            }
-            if t1 < t0 {
-                continue;
-            }
-            for h in isect::line_surf_n(&self.st.g, p, back, t0, t1, fi.s, self.tol, ns) {
+            for h in hits {
                 // (a ray tangent to the surface there touches it, as along a face seen
                 // edge-on: no occlusion)
-                if h.t < e0 {
-                    continue;
-                }
-                // (a ray tangent to the surface there touches it, as along a face seen
-                // edge-on: no occlusion)
-                let e = eval::surf1(&self.st.g, fi.s, h.uv[0], h.uv[1]);
-                if abs(dot(unit(eval::normal(&e), 1e-300).unwrap_or(self.d), self.d)) < 1e-6 {
+                let e = eval::surf1(g, fi.s, h.uv[0], h.uv[1]);
+                if h.t < e0 || abs(dot(unit(eval::normal(&e), 1e-300).unwrap_or(self.d), self.d)) < 1e-6 {
                     continue;
                 }
                 if boolean::in_face(self.st, fi, h.uv, h.p, self.tol) != 0 {
@@ -225,7 +343,7 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
     // the coarse mesh in view coordinates (x, y, depth), bucketed on a 64 x 64 grid
     let md = 1e-3 * size;
     let margin = 2.0 * md + 1e-6 * size;
-    let (mut tris, mut tface): (Vec<[f64; 9]>, Vec<usize>) = (Vec::new(), Vec::new());
+    let (mut tris, mut tface, mut tuv): (Vec<[f64; 9]>, Vec<usize>, Vec<[f64; 6]>) = (Vec::new(), Vec::new(), Vec::new());
     let bare: Vec<usize>;
     match crate::mesh::tessellate(st, s, md, 0.5) {
         Ok(me) => {
@@ -233,17 +351,54 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
             for fr in &me.faces {
                 let Some(k) = faces.iter().position(|f| f.idx() == S(fr[0]).idx()) else { continue };
                 has[k] = true;
+                // corner parameters, each vertex inverted once
+                let mut vuv: Vec<(u32, V2)> = Vec::new();
+                let mut hint = None;
                 for ti in fr[1]..fr[1] + fr[2] {
-                    let mut t = [0.0; 9];
+                    let (mut t, mut w) = ([0.0; 9], [0.0; 6]);
                     for c in 0..3 {
                         let vi = me.tri[3 * ti as usize + c] as usize;
                         let p = [me.pos[3 * vi] as f64, me.pos[3 * vi + 1] as f64, me.pos[3 * vi + 2] as f64];
                         t[3 * c] = dot(p, x);
                         t[3 * c + 1] = dot(p, y);
                         t[3 * c + 2] = dot(p, d);
+                        {
+                            let uv = match vuv.iter().find(|e| e.0 == vi as u32) {
+                                Some(e) => e.1,
+                                None => {
+                                    let s = fis[k].s;
+                                    // from the last vertex's parameters, or (when that
+                                    // settles off the vertex) from none
+                                    let at = |h| {
+                                        let (u, v, _) = eval::invert(&st.g, s, p, h, fis[k].uvb);
+                                        let (u, v) = eval::newton_uv(&st.g, s, [u, v], p);
+                                        (u, v, dist(eval::point(&st.g, s, u, v), p))
+                                    };
+                                    let (mut u, mut v, dd) = at(hint);
+                                    if dd > md && hint.is_some() {
+                                        (u, v, _) = at(None);
+                                    }
+                                    hint = Some([u, v]);
+                                    vuv.push((vi as u32, [u, v]));
+                                    [u, v]
+                                }
+                            };
+                            w[2 * c] = uv[0];
+                            w[2 * c + 1] = uv[1];
+                        }
+                    }
+                    // corners across a periodic seam: onto the first corner's side
+                    for j in 0..2 {
+                        let pr = fis[k].per[j];
+                        if pr > 0.0 {
+                            for c in 1..3 {
+                                w[2 * c + j] -= pr * round((w[2 * c + j] - w[j]) / pr);
+                            }
+                        }
                     }
                     tris.push(t);
                     tface.push(k);
+                    tuv.push(w);
                 }
             }
             bare = (0..faces.len()).filter(|&k| !has[k]).collect();
@@ -291,6 +446,7 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
         own_eps: 2.0 * sqrt(size * tol).max(100.0 * tol),
         tris,
         tface,
+        tuv,
         grid: (o, cell, NG, cells),
         margin,
         bare,
@@ -313,7 +469,8 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
     sort_u64(&mut ef);
     let ef: Vec<(u32, S)> = ef.iter().map(|&x| ((x >> 32) as u32, S(x as u32))).collect();
     // the drawn edges of each face (a silhouette along one is that edge)
-    let mut drawn: Vec<Vec<(u32, [f64; 2])>> = alloc::vec![Vec::new(); faces.len()];
+    // (with their boxes, widened by the distance within which a contour point is on them)
+    let mut drawn: Vec<Vec<(u32, [f64; 2], [f64; 6])>> = alloc::vec![Vec::new(); faces.len()];
     let mut i = 0;
     while i < ef.len() {
         let mut j = i;
@@ -330,8 +487,14 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
         if ed.c != crate::err::NONE && !seam {
             let fs: Vec<S> = ef[i..j].iter().map(|x| x.1).collect();
             let own: Vec<usize> = fs.iter().filter_map(|f| faces.iter().position(|x| x.idx() == f.idx())).collect();
+            let mut bx = [INF, INF, INF, -INF, -INF, -INF];
+            crate::mass::edge_box(st, e, &mut bx);
+            for k in 0..3 {
+                bx[k] -= 10.0 * tol;
+                bx[k + 3] += 10.0 * tol;
+            }
             for &k in &own {
-                drawn[k].push((ed.c, ed.t));
+                drawn[k].push((ed.c, ed.t, bx));
             }
             // smooth: the faces' outward normals agree at the middle (through their pcurves)
             let tm = 0.5 * (ed.t[0] + ed.t[1]);
@@ -435,7 +598,7 @@ fn dist2(a: V2, b: V2) -> f64 {
 
 /// The silhouette curves of a face: where n·d = 0, traced on a grid over its (u, v) box,
 /// refined onto the contour to `defl`, and clipped to the face; polylines in (u, v).
-fn contours(st: &Store, fi: &FInfo, sil: &Sil, drawn: &[(u32, [f64; 2])], defl: f64, tol: f64) -> Vec<Vec<V2>> {
+fn contours(st: &Store, fi: &FInfo, sil: &Sil, drawn: &[(u32, [f64; 2], [f64; 6])], defl: f64, tol: f64) -> Vec<Vec<V2>> {
     let g = &st.g;
     let s = fi.s;
     let gv = |u: f64, v: f64| sil.f(u, v);
@@ -576,7 +739,7 @@ fn contours(st: &Store, fi: &FInfo, sil: &Sil, drawn: &[(u32, [f64; 2])], defl: 
         // (in the face and off its drawn edges: on a seam it is inside)
         let inside = |q: V2| {
             let p = p3(q);
-            boolean::in_face(st, fi, q, p, tol) != 0 && drawn.iter().all(|&(c, t)| eval::project_curve(g, c, t[0], t[1], p).1 > 10.0 * tol)
+            boolean::in_face(st, fi, q, p, tol) != 0 && drawn.iter().all(|&(c, t, b)| (0..3).any(|k| p[k] < b[k] || p[k] > b[k + 3]) || eval::project_curve(g, c, t[0], t[1], p).1 > 10.0 * tol)
         };
         let mut cur: Vec<V2> = Vec::new();
         let mut was = inside(pts[0]);

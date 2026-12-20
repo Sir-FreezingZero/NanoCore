@@ -1491,11 +1491,52 @@ Bugs found on the way, in code every Boolean's point classification uses:
   kernel's one `math::sort_u64`; lookups by `math::lower_bound`. -9.9 KB.
 - hlr: the mesh's "definitely hidden" shortcut and its outline segments removed; the
   depth-window restriction of the exact search stays. All 118 parts x 3 views 118 s
-  before and after; drawings match the previous ones to 99.3% or better. -3 KB.
+  before and after. -3 KB. (Correction, found on the next change: the drawings did
+  change on 11 views, in hidden lines lying exactly behind visible ones, where which copy
+  is hidden is a tie; agreement with OCCT to 99%: visible 297 -> 295 views, hidden
+  251 -> 250. The earlier check read the end of a list sorted worst first.)
 - Build: `wasm-opt ... --converge --flatten --rereloop -Oz --converge` (rebuilding the
   control flow once from a flat form, then shrinking again) -3.1 KB on the wasm. Tried:
   `--merge-similar-functions`, `--local-cse`, `--dae-optimizing`, `--inlining-optimizing`,
   `--precompute-propagate`, `--simplify-globals-optimizing`: no change; `--gufa-optimizing`
   larger. Speed on the everyday, blends and realistic batteries unchanged (within noise);
   20-set regression the same.
+
+## 2026-12-20: hidden-line ray tests by Newton from the view's mesh
+
+The B-spline faces' ray tests sampled the ray (12 points in the mesh's depth window),
+each sample a full point inversion onto the surface: a pipe tee seen from above took 22 s.
+- Each mesh vertex is inverted onto its surface once (from the last vertex's parameters,
+  or from none when that settles off the vertex); a triangle's corners across a periodic
+  seam are put on one side of it.
+- For a point, each triangle within the margin of its view position seeds (barycentric,
+  clamped into the triangle) a solve of S(u, v) = p + t d. The solver is Levenberg-
+  Marquardt on |S - p - t d|^2: it ends at a crossing, or at the ray's closest approach
+  to the surface (residual square to both), which, farther than tol, shows that no
+  crossing is near the seed: where the mesh pokes past a silhouette by its deflection,
+  no search is needed. Undamped first; at a double root (the ray touching the surface,
+  as at a point on its own face's silhouette) Newton only halves the error, so when the
+  residual falls by less than 10 a step the doubled step (Schroeder, multiplicity 2) is
+  tried. Damping is floored by the trace (a surface collapsed to a point along a side has
+  a zero derivative there); a B-spline's parameters are wrapped where it is closed and
+  held at its sides elsewhere, with the descent past a side removed (projected
+  gradient), so a closest approach on a side ends cleanly.
+- Seeds within the margin in depth of one already settled are skipped. Every face,
+  analytic too, goes this way; the sampled search remains for faces the mesh lacks and
+  for a seed that settles nowhere (none on the 118 parts).
+- `in_face`: each face info keeps its edges' boxes; the boundary distance is measured
+  only on edges whose box is nearer than what it is needed for (tol, or 2e-3 of the
+  face's size), and the nearest-use search skips edges farther than the best so far.
+  This is shared with every Boolean; the 20-set regression is unchanged.
+- Silhouette points are tested against the face's drawn edges only where inside an
+  edge's box.
+- Results (wasm): 118 parts x 3 views 119 s -> 21 s (OCCT 13.8 s), median 4.6x OCCT.
+  Pipe tee top 22.0 s -> 1.9 s (OCCT 0.08 s); drilled block top 6.3 s -> 0.68 s
+  (0.60 s); knob top 0.77 s -> 0.23 s. Drawings: every view within 99% of before;
+  against OCCT 295 / 251 views to 99% (visible / hidden).
+- Remaining time on the slowest views: silhouette tracing on B-spline faces (`Sil::onto`
+  and marching squares), point-in-face tests.
+- Size: 899,303 -> 904,904 bytes. The new solver and seeds +6.8 KB; a generic sort
+  for the face list avoided (+3 KB); `-Zbuild-std-features=optimize_for_size` -1.2 KB
+  (speed unchanged). 4.9 KB over the 900 KB aim.
 

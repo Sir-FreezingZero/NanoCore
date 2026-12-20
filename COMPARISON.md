@@ -16,9 +16,9 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 899 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 905 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 390 KB against 17.9 MB.
+  downloads it: 393 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
   loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
@@ -74,9 +74,10 @@ number here can be measured again.
   2 (an imported shelled tee with long fitted curves reads in 0.6 s). Shelling an
   equal-diameter pipe cross, which both kernels fail, takes 4.8 s before Nano reports the
   failure.
-- **Hidden-line views are slower:** a drawing view takes about 6 times OCCT's time at
-  the median (20 ms against 3 ms on a simple part; 8 s against 0.6 s on a pipe tee with
-  saddle blends, whose B-spline faces need exact ray tests). 
+- **Hidden-line views are slower:** a drawing view takes about 4.6 times OCCT's time at
+  the median (15 ms against 3 ms); all 354 test views take 21 s against 14 s. The worst
+  is a pipe tee with saddle blends seen from above, 1.9 s against 0.08 s (it was 22 s
+  before ray tests were solved by Newton from the view's mesh).
 - **Fewer features in occasional use:** no IGES (out of scope: STEP and STL only), no text, no projecting wires onto
   shapes, no n-sided filling surfaces, no defeaturing. Repair of messy imports is
   narrower than OCCT's full ShapeFix set.
@@ -190,8 +191,8 @@ Nano.
 
 | What | OCCT | Nano |
 |---|---|---|
-| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 899 KB |
-| Same, gzipped | 17.9 MB | 390 KB |
+| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 905 KB |
+| Same, gzipped | 17.9 MB | 393 KB |
 | STEP files, 118 parts | 7.90 MB | 7.00 MB (74% of OCCT's at the median, smaller on 99) |
 | Native files, 118 parts, geometry only | 2.85 MB text, 2.36 MB binary | 2.17 MB (75% of OCCT's binary at the median, smaller on 98) |
 
@@ -251,7 +252,8 @@ cases.
    properties on faces bounded by long fitted pcurves (the robot arm's remaining 17 s).
 2. Meshes with fewer triangles at the same accuracy.
 3. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
-4. Faster hidden-line views on B-spline faces, and the package back under 900 KB.
+4. Faster hidden-line views on curved parts seen along an axis (silhouette tracing),
+   and the package back under 900 KB.
 5. STEP curves written to the model's tolerance, for smaller files.
 6. Broader repair of messy imported files.
 7. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.
@@ -263,8 +265,8 @@ views; the drawings were rasterised at 400 px and compared pixel by pixel (withi
 
 | | Views agreeing to 99% | to 95% |
 |---|---|---|
-| Visible lines | 294 of 354 | 335 |
-| Hidden lines (not under a visible line) | 249 | 293 |
+| Visible lines | 295 of 354 | 338 |
+| Hidden lines (not under a visible line) | 251 | 295 |
 
 The differences, checked by eye: OCCT draws seam lines (along a pipe, down a sphere or a
 shaft), which are not edges of the part; on lines lying exactly behind others (a box's
@@ -273,8 +275,10 @@ not change the drawing; and OCCT hides two of the four lower edges of a symmetri
 symmetric view, where Nano shows all four, as a check by sampling points along the sight
 lines agrees. Nano's lines are exact: edges on their own geometry, silhouettes refined
 onto the contour where the normal is square to the view, each switch between visible and
-hidden found by bisection; a coarse mesh only settles the clear cases and narrows the
-exact search.
+hidden found by bisection. Each ray test is solved exactly, by Newton (damped, with the
+doubled step at a touching double root) from seeds on a coarse mesh of the view; a ray
+that only passes the surface ends at its closest approach, which shows no crossing is
+there.
 
 Building the views found and fixed three bugs in the kernel's ray tests, which every
 Boolean's point classification uses: edge boxes missed a curve's extreme sampled exactly

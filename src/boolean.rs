@@ -57,6 +57,8 @@ pub struct FInfo {
     pub uvb: [f64; 4],
     pub b3: [f64; 6],
     pub per: [f64; 2],
+    /// each boundary edge and its box (widened by the tolerances)
+    pub eb: Vec<(S, [f64; 6])>,
 }
 
 pub fn finfo(st: &Store, f: S, owner: u32, tol: f64) -> R<FInfo> {
@@ -74,7 +76,31 @@ pub fn finfo(st: &Store, f: S, owner: u32, tol: f64) -> R<FInfo> {
         b3[k] -= pad;
         b3[k + 3] += pad;
     }
-    Ok(FInfo { f, owner, s, loops, uvb, b3, per: eval::periods(&st.g, s) })
+    let eb = st
+        .explore(f, Kind::Edge)
+        .into_iter()
+        .map(|e| {
+            let mut b = [INF, INF, INF, -INF, -INF, -INF];
+            mass::edge_box(st, e, &mut b);
+            let w = tol + st.e[e.i()].tol;
+            for k in 0..3 {
+                b[k] -= w;
+                b[k + 3] += w;
+            }
+            (e, b)
+        })
+        .collect();
+    Ok(FInfo { f, owner, s, loops, uvb, b3, per: eval::periods(&st.g, s), eb })
+}
+
+/// Distance from p to a box (0 inside).
+fn box_dist(b: &[f64; 6], p: V3) -> f64 {
+    let mut s = 0.0;
+    for k in 0..3 {
+        let e = max(max(b[k] - p[k], p[k] - b[k + 3]), 0.0);
+        s += e * e;
+    }
+    sqrt(s)
 }
 
 fn boxes_meet(a: &[f64; 6], b: &[f64; 6]) -> bool {
@@ -82,9 +108,14 @@ fn boxes_meet(a: &[f64; 6], b: &[f64; 6]) -> bool {
 }
 
 /// Distance from p to the boundary edges of face f.
-fn boundary_dist(st: &Store, f: S, p: V3) -> f64 {
+/// Distance from p to the face's boundary where under `cap` (else some value >= cap):
+/// edges whose box is farther are not measured.
+fn boundary_dist(st: &Store, fi: &FInfo, p: V3, cap: f64) -> f64 {
     let mut d = INF;
-    for e in st.explore(f, Kind::Edge) {
+    for &(e, b) in &fi.eb {
+        if box_dist(&b, p) >= min(d, cap) {
+            continue;
+        }
         let ed = &st.e[e.i()];
         if ed.c == NONE {
             d = min(d, dist(st.v[ed.v[0] as usize].p, p));
@@ -105,6 +136,12 @@ fn exact_side(st: &Store, fi: &FInfo, uv: V2, p: V3) -> Option<bool> {
         let ed = &st.e[u.e.i()];
         if ed.c == NONE {
             continue;
+        }
+        // (an edge whose box is farther than the nearest use so far is not it)
+        if let (Some(b), Some((bd, ..))) = (fi.eb.iter().find(|x| x.0.idx() == u.e.idx()), best) {
+            if box_dist(&b.1, p) > bd {
+                continue;
+            }
         }
         let (t, d) = eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], p);
         if best.map_or(true, |b| d < b.0) {
@@ -161,13 +198,13 @@ fn exact_side(st: &Store, fi: &FInfo, uv: V2, p: V3) -> Option<bool> {
 /// 0 outside, 1 inside, 2 on the boundary (within tol) for a point p on the face's
 /// surface with parameters uv (any period).
 pub fn in_face(st: &Store, fi: &FInfo, uv: V2, p: V3, tol: f64) -> u8 {
-    let d = boundary_dist(st, fi.f, p);
+    let diag = dist([fi.b3[0], fi.b3[1], fi.b3[2]], [fi.b3[3], fi.b3[4], fi.b3[5]]);
+    let d = boundary_dist(st, fi, p, max(tol * 1.0001, 2e-3 * diag));
     if d <= tol {
         return 2;
     }
     // close to a curved boundary the sampled loops cut chords off it: the side of the
     // nearest boundary use, on the true 2D curve, decides there
-    let diag = dist([fi.b3[0], fi.b3[1], fi.b3[2]], [fi.b3[3], fi.b3[4], fi.b3[5]]);
     if d < 2e-3 * diag {
         if let Some(inside) = exact_side(st, fi, uv, p) {
             return inside as u8;

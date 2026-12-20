@@ -2,7 +2,7 @@
 
 A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
 WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
-declarations, is **899 KB** (390 KB gzipped). It runs in any browser or in Node, with no
+declarations, is **905 KB** (393 KB gzipped). It runs in any browser or in Node, with no
 dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
 chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
 mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
@@ -162,9 +162,10 @@ The lines of a drawing are the edges (seams left out) and the silhouettes of cur
 traced where the normal is square to the view and refined onto that contour. Each is
 split where it passes behind the part: a point is hidden when the ray from it towards the
 viewer meets a face (at its boundary too, so a line exactly behind an edge is hidden;
-grazing a face seen edge-on is not), and each switch is placed by bisection. A coarse mesh
-of the faces narrows the exact search to the faces near the point and the depths where
-each can be.
+grazing a face seen edge-on is not), and each switch is placed by bisection. Each ray is solved
+exactly by Newton on (u, v, t), seeded from the triangles of a coarse mesh of the view
+near the point; where the ray only passes a surface the solver ends at the closest
+approach, farther than the tolerance.
 
 ### STEP (`src/step/`)
 
@@ -185,7 +186,8 @@ emits AP214 (or AP203) with one product per assembly node.
   256 MB, settable with `setMemoryCap`). An operation that would exceed it fails cleanly
   with `OutOfMemory`.
 - The kernel is `no_std` with no crate dependencies, built at `opt-level = "z"` with LTO
-  and `wasm-opt` (`-Oz`, then once more after `--flatten --rereloop`). Error messages live in the JavaScript glue, so the wasm contains no
+  and `wasm-opt` (`-Oz`, then once more after `--flatten --rereloop`); core and alloc
+  are built with `optimize_for_size`. Error messages live in the JavaScript glue, so the wasm contains no
   strings. `tools/size.py` tracks every module against a budget in `tools/budget.json`;
   the hard limit is 1,000,000 bytes, the target 900,000.
 
