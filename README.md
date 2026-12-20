@@ -2,7 +2,7 @@
 
 A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
 WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
-declarations, is **884 KB** (383 KB gzipped). It runs in any browser or in Node, with no
+declarations, is **915 KB** (396 KB gzipped). It runs in any browser or in Node, with no
 dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
 chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
 mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
@@ -75,6 +75,7 @@ Walk-through: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Every call:
 | History | every vertex, edge and face carries a permanent tag; each operation records what was modified, generated or deleted |
 | Files | STEP AP214/AP203 import and export (with names, colours and assemblies); STL import (a solid, coplanar triangles merged into faces); STL, glTF and OBJ export; native save/load (exact and byte-for-byte repeatable) |
 | Display | tessellation with per-face triangle ranges, normals and edge polylines |
+| Drawings | hidden-line views (`hiddenLines`): edges and silhouettes seen along any direction, split into visible and hidden pieces, as 2D polylines (sharp, smooth and silhouette lines) |
 
 ## 3. How it works
 
@@ -155,6 +156,16 @@ share identical points and meet without cracks. Each face is then triangulated i
 parameter space: interior points come from a grid whose spacing follows the surface's
 curvature, and a constrained Delaunay triangulation connects them to the edge samples.
 
+### Hidden-line views (`src/hlr.rs`)
+
+The lines of a drawing are the edges (seams left out) and the silhouettes of curved faces,
+traced where the normal is square to the view and refined onto that contour. Each is
+split where it passes behind the part: a point is hidden when the ray from it towards the
+viewer meets a face (at its boundary too, so a line exactly behind an edge is hidden;
+grazing a face seen edge-on is not), and each switch is placed by bisection. A coarse mesh
+of the faces settles the clear cases and narrows the exact search to the depths where a
+face can be.
+
 ### STEP (`src/step/`)
 
 The reader parses the Part 21 text, then builds geometry and topology from the entities,
@@ -229,6 +240,7 @@ Requirements:
 | `python3 tools/bench/bench_occt.py out.json tools/*_defs.json` | Speed benchmark (OCCT side) |
 | `node tools/bench/extra_nano.mjs cold\|cross DIR ref.json\|big FILE` | Cold start, reading OCCT's STEP files, one large STEP file (Nano side; `extra_occt.py` is the OCCT side) |
 | `python3 tools/bench/report.py DIR` | Comparison tables from one benchmark run's JSON |
+| `POLY=1 node tools/bench/hlr_nano.mjs out.json DIR` | Hidden-line drawings of every STEP file in DIR (`POLY=1 python3 tools/bench/hlr_occt.py out.json DIR/*.step` for OCCT; `hlr_raster.py nano.json occt.json` compares them) |
 | `python3 tools/compare_view.py tools/blends_defs.json b16_rib_fillets out.png` | Side-by-side B-rep picture of one part in both kernels |
 
 ## 6. Repository layout
@@ -256,7 +268,7 @@ Requirements:
   shelled filleted tee 191 ms against 15 ms). Large imported STEP files are slower in
   WebAssembly (a 4,121-face robot arm 6.5 s against OCCT's 3.8 s; 1.7 s native), as are
   exact mass properties of their solids. See COMPARISON.md.
-- **Missing features:** hidden-line views for 2D drawings, IGES files, text,
+- **Missing features:** IGES files, text,
   projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
   imported files is narrower than OCCT's full ShapeFix set.
 - **Failures shared with OCCT:** an equal-diameter pipe cross shelled 1 mm fails in both

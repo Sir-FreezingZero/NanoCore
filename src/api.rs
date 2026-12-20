@@ -1012,6 +1012,25 @@ pub extern "C" fn nk_query(kind: u32, a: u32, b: u32) -> u32 {
                 }
             }
         }
+        // hidden-line view: [kind, visible, n, x0, y0, ...] per line -> f64 count
+        4 => {
+            let p = buf_f64(7);
+            match crate::hlr::hlr(st, S(a), [p[0], p[1], p[2]], [p[3], p[4], p[5]], p[6]) {
+                Ok(ls) => {
+                    let mut v: Vec<f64> = Vec::new();
+                    for l in &ls {
+                        v.extend([l.kind as f64, l.visible as u8 as f64, l.pts.len() as f64]);
+                        v.extend(l.pts.iter().flat_map(|q| [q[0], q[1]]));
+                    }
+                    out_f64(&v);
+                    v.len() as u32
+                }
+                Err(e) => {
+                    set_err(e);
+                    NONE
+                }
+            }
+        }
         _ => {
             let kd = buf_u32(1)[0];
             if kd > 6 {

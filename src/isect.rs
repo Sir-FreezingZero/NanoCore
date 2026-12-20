@@ -77,9 +77,24 @@ pub fn fval(g: &Geo, s: u32, p: V3, hint: &mut Option<V2>) -> (f64, V3) {
     let w = sub(p, e.p);
     let d = dot(w, n);
     // a foot clamped to the domain boundary leaves a tangential residual: the point is
-    // beyond the (bounded) surface, at its full distance, not on its tangent plane
+    // beyond the (bounded) surface. A B-spline continues past its sides (its end spans'
+    // polynomials): the distance to that continuation keeps the function smooth, so a
+    // crossing near a side is not lost in the jump of a clamped foot's sign. Beyond
+    // that, the full distance.
     let tg = len(madd(w, n, -d));
+    let off = |w: V3, n: V3, d: f64| len(madd(w, n, -d)) > 1e-6 * abs(d) + 1e-12 * (1.0 + len(p));
     if tg > 1e-6 * abs(d) + 1e-12 * (1.0 + len(p)) {
+        if eval::param_nurbs(g, s).is_some() {
+            let (u2, v2) = eval::newton_uv_ext(g, s, [u, v], p, 1.0);
+            let e2 = eval::surf(g, s, u2, v2);
+            if let Some(n2) = unit(eval::normal(&e2), 1e-300) {
+                let w2 = sub(p, e2.p);
+                let d2 = dot(w2, n2);
+                if !off(w2, n2, d2) {
+                    return (d2, n2);
+                }
+            }
+        }
         return (if d < 0.0 { -len(w) } else { len(w) }, n);
     }
     (d, n)
@@ -405,9 +420,19 @@ fn hit_at(g: &Geo, s: u32, p: V3, t: f64, tangent: bool) -> Hit {
 
 /// Ray / line (o + t d, t in [t0, t1]) against surface s.
 pub fn line_surf(g: &Geo, o: V3, d: V3, t0: f64, t1: f64, s: u32, tol: f64) -> Vec<Hit> {
+    line_surf_n(g, o, d, t0, t1, s, tol, 48)
+}
+
+/// As `line_surf`, from n samples of the range.
+pub fn line_surf_n(g: &Geo, o: V3, d: V3, t0: f64, t1: f64, s: u32, tol: f64, n: usize) -> Vec<Hit> {
     let mut hint = None;
-    let rs = roots(&mut |t| fval(g, s, madd(o, d, t), &mut hint).0, t0, t1, 48, tol);
-    rs.into_iter().map(|(t, tg)| hit_at(g, s, madd(o, d, t), t, tg)).collect()
+    let rs = roots(&mut |t| fval(g, s, madd(o, d, t), &mut hint).0, t0, t1, n, tol);
+    // a root off the surface is where the distance to a bounded surface jumps sign (its
+    // nearest point leaving a side), not a crossing
+    rs.into_iter()
+        .map(|(t, tg)| hit_at(g, s, madd(o, d, t), t, tg))
+        .filter(|h| dist(eval::point(g, s, h.uv[0], h.uv[1]), h.p) <= (100.0 * tol).max(1e-9 * (1.0 + len(h.p))))
+        .collect()
 }
 
 // ------------------------------------------------------------------ curve / curve

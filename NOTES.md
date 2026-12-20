@@ -1432,3 +1432,54 @@ exact 30 s); native 3.6 s and 6.9 s. Test parts: exact mass median 0.92 to 0.82 
 worst 235 to 191 ms; slower than OCCT's default mode on 60 parts (was 66). Clean parts
 unchanged (20-set regression to 1e-9, batteries, STEP corpus). Package 886,013 bytes
 (+1.8 KB).
+
+## 2026-12-19: hidden-line views (`src/hlr.rs`, `hiddenLines`)
+
+The biggest feature gap with OCCT for everyday CAD use: 2D drawings. `hlr::hlr(st, s,
+dir, up, defl)` returns the edges and silhouettes of a shape seen along `dir`, split into
+visible and hidden pieces and projected to the view plane (`hiddenLines` in JS; query
+kind 4).
+- Edges: sampled on their geometry; sharp or smooth (normals of the two faces within
+  0.5°); seams (one face using the edge both ways) and degenerate edges not drawn.
+- Silhouettes: n·d over |Su||Sv| on a grid over each curved face's (u, v) box (by knot
+  spans, or by turning), marching squares, zeros by bisection on grid segments, refined
+  between them onto the contour (Newton along the gradient, kept within 1e4 h of its
+  start: where the gradient flattens it ran off the part), clipped to the face, and not
+  where they run along a drawn edge. Over a whole period the grid is shifted half a cell
+  (a silhouette on the seam crossed no grid segment), elsewhere widened half a cell but not
+  past the surface's own range (a sphere folds back over its poles). Samples between
+  contour points are found on the contour again in (u, v): chord points dipped inside a
+  sphere and hid its whole outline.
+- Visibility: the ray from the point towards the viewer, exact (`line_surf` with
+  `in_face`): hits on the point's own faces count from 2 sqrt(size tol) (a grazing root),
+  on others from 100 tol; a hit on a face's boundary counts (a line exactly behind an
+  edge is hidden, as in OCCT), a ray tangent to the surface there does not (a face seen
+  edge-on hides nothing). Switches by bisection to tol.
+- Speed: a coarse mesh (1e-3 of the size) in view coordinates on a 64 x 64 grid with each
+  face's outline (sides used by one triangle). Inside a triangle not seen edge-on, in
+  front by the margin and farther than the margin from its face's outline in front: a
+  hit, no exact test. Otherwise the exact search runs only over the depths the face's
+  nearby triangles leave its surface, with 12 samples, and not at all where no triangle
+  of the face comes near. Tried and dropped: samples where curves cross mesh outlines
+  (principled, but no faster here and 1.3 KB).
+- Results on OCCT's STEP exports of the 118 parts, 3 views each, rasterised at 400 px:
+  visible lines agree with OCCT's exact HLRBRep to 99% on 294 of 354 views (95%: 335);
+  hidden lines 249 (293). Checked by eye: OCCT draws seams; coincident lines (a box's
+  back edges behind its front ones) may differ in which copy is hidden; on a symmetric
+  loft OCCT hides 2 of 4 symmetric edges where Nano (and sampling the sight lines) shows
+  all 4. Time: 121 s against OCCT's 14 s over all views (median 5.8x): a simple part 20
+  ms a view against 1-3 ms; B-spline saddle blends cost exact ray tests (a pipe tee 8 s a
+  view against 0.6 s).
+- Size: +29 KB (915,239 bytes: over the 900 KB aim, under the 1 MB limit).
+
+Bugs found on the way, in code every Boolean's point classification uses:
+- `mass::edge_box` missed a coordinate's extreme sampled exactly at the derivative's
+  root (a symmetric quadratic's middle): no sign change either side. The face boxes of a
+  smooth loft were flat, rays skipped its faces, and `classify` called points beside
+  its waist inside.
+- `isect::fval`: beyond a B-spline's side the clamped foot's signed distance jumps;
+  a crossing near a side and that jump in one sample interval cancelled. The distance is
+  now to the surface continued past its side (`newton_uv_ext`, one span's worth).
+- `isect::line_surf` reported those jumps as roots: a root off its surface is dropped.
+- Classification on the loft is right everywhere now; tests, batteries and the 20-set
+  regression unchanged.

@@ -41,7 +41,7 @@ pub const MAX_EDGE_POINTS: usize = 1_000_000;
 // ------------------------------------------------------------------ edges
 
 /// Parameters of an edge discretisation.
-fn edge_params(st: &Store, e: S, defl: f64, ang: f64) -> Vec<f64> {
+pub(crate) fn edge_params(st: &Store, e: S, defl: f64, ang: f64) -> Vec<f64> {
     let ed = &st.e[e.i()];
     let [t0, t1] = ed.t;
     if ed.c == NONE {

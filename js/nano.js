@@ -319,6 +319,22 @@ export class Kernel {
     const o = this._out(8 * n, Float64Array);
     return Array.from({ length: n }, (_, i) => ({ t: o[8 * i], point: o.slice(8 * i + 1, 8 * i + 4), face: o[8 * i + 4] >>> 0, uv: o.slice(8 * i + 5, 8 * i + 7), tangent: !!o[8 * i + 7] }));
   }
+  /** Hidden-line view for drawings, looking along `dir` with `up` to the top: the edges and
+   * silhouettes as 2D polylines in view coordinates (x right, y up), split into visible and
+   * hidden pieces: [{kind: 'sharp'|'smooth'|'silhouette', visible, points: Float64Array [x0, y0, ...]}].
+   * Smooth edges join tangent faces (as at a fillet). deflection: chord tolerance (0: 1/1000 of the size). */
+  hiddenLines(s, { dir = [0, 1, 0], up = [0, 0, 1], deflection = 0 } = {}) {
+    this._f64([...dir, ...up, deflection]);
+    const n = this._h(this.x.nk_query(4, s, 0));
+    const o = new Float64Array(this.x.memory.buffer, this.x.nk_buf(0), n).slice();
+    const out = [];
+    for (let i = 0; i < n; ) {
+      const m = o[i + 2];
+      out.push({ kind: ['sharp', 'smooth', 'silhouette'][o[i]], visible: !!o[i + 1], points: o.slice(i + 3, i + 3 + 2 * m) });
+      i += 3 + 2 * m;
+    }
+    return out;
+  }
   /** Sub-shapes of `kind` of `root` containing `s` (faces of an edge, edges of a vertex, ...). */
   ancestors(root, s, kind) { this._u32([KINDS.indexOf(kind)]); return this._out(this._h(this.x.nk_query(3, root, s))); }
   /** Tags descending from `tag` through all later operations. */

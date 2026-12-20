@@ -5,7 +5,7 @@ fraction of its memory. It builds more of the test parts, and is faster at the m
 every modelling operation, on meshing, checks, exact mass properties and files. Building
 the whole test set takes about a third of OCCT's time. Each kernel reads every STEP file
 the other writes. Nano is slower on large imported STEP files, and it lacks a few
-less-used OCCT features: hidden-line drawings, text and others.
+less-used OCCT features: text, wire projection and others.
 
 Measured on 19 December 2026, both kernels in one run on the same machine. The scripts are in `tools/bench/` (`bench_nano.mjs`,
 `bench_occt.py`, `extra_nano.mjs`, `extra_occt.py`, `rusage.py`, `knob*.{mjs,py}`,
@@ -16,9 +16,9 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 884 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 915 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 383 KB against 17.9 MB.
+  downloads it: 396 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
   loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
@@ -74,8 +74,10 @@ number here can be measured again.
   2 (an imported shelled tee with long fitted curves reads in 0.6 s). Shelling an
   equal-diameter pipe cross, which both kernels fail, takes 4.8 s before Nano reports the
   failure.
-- **Fewer features in regular and occasional use:** no hidden-line views for 2D
-  drawings, no IGES (out of scope: STEP and STL only), no text, no projecting wires onto
+- **Hidden-line views are slower:** a drawing view takes about 6 times OCCT's time at
+  the median (20 ms against 3 ms on a simple part; 8 s against 0.6 s on a pipe tee with
+  saddle blends, whose B-spline faces need exact ray tests). 
+- **Fewer features in occasional use:** no IGES (out of scope: STEP and STL only), no text, no projecting wires onto
   shapes, no n-sided filling surfaces, no defeaturing. Repair of messy imports is
   narrower than OCCT's full ShapeFix set.
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
@@ -188,8 +190,8 @@ Nano.
 
 | What | OCCT | Nano |
 |---|---|---|
-| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 884 KB |
-| Same, gzipped | 17.9 MB | 383 KB |
+| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 915 KB |
+| Same, gzipped | 17.9 MB | 396 KB |
 | STEP files, 118 parts | 7.90 MB | 7.00 MB (74% of OCCT's at the median, smaller on 99) |
 | Native files, 118 parts, geometry only | 2.85 MB text, 2.36 MB binary | 2.17 MB (75% of OCCT's binary at the median, smaller on 98) |
 
@@ -204,11 +206,11 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 | Use | Nano has | Missing |
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
-| Regular (14) | 11, plus one in part: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files; repair (partial) | hidden-line views, IGES |
+| Regular (14) | 12, plus one in part: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views; repair (partial) | IGES |
 | Occasional (4) | none | text, projecting wires, filling surfaces, defeaturing |
 
-Counting everyday and regular use (35 features), Nano covers 32.5, or 93%. Adding
-hidden-line views would make 33.5 (96%); IGES is out of scope.
+Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
+of scope.
 
 STL import reads a 13,692-triangle file into a valid solid in 85 ms (42 ms with coplanar
 triangles merged into 4,470 faces) where OCCT's reader takes 292 ms and returns loose
@@ -249,12 +251,36 @@ cases.
    properties on faces bounded by long fitted pcurves (the robot arm's remaining 17 s).
 2. Meshes with fewer triangles at the same accuracy.
 3. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
-4. Hidden-line views for drawings (OCCT's HLRBRep).
+4. Faster hidden-line views on B-spline faces, and the package back under 900 KB.
 5. STEP curves written to the model's tolerance, for smaller files.
 6. Broader repair of messy imported files.
 7. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.
 
-Item 4 takes everyday and regular coverage to 96%.
+## Hidden-line views
+
+Both kernels read OCCT's STEP exports of the 118 parts and drew front, top and isometric
+views; the drawings were rasterised at 400 px and compared pixel by pixel (within 1 px).
+
+| | Views agreeing to 99% | to 95% |
+|---|---|---|
+| Visible lines | 294 of 354 | 335 |
+| Hidden lines (not under a visible line) | 249 | 293 |
+
+The differences, checked by eye: OCCT draws seam lines (along a pipe, down a sphere or a
+shaft), which are not edges of the part; on lines lying exactly behind others (a box's
+back edges seen from the front) the kernels may differ on which copy is hidden, which does
+not change the drawing; and OCCT hides two of the four lower edges of a symmetric loft in a
+symmetric view, where Nano shows all four, as a check by sampling points along the sight
+lines agrees. Nano's lines are exact: edges on their own geometry, silhouettes refined
+onto the contour where the normal is square to the view, each switch between visible and
+hidden found by bisection; a coarse mesh only settles the clear cases and narrows the
+exact search.
+
+Building the views found and fixed three bugs in the kernel's ray tests, which every
+Boolean's point classification uses: edge boxes missed a curve's extreme sampled exactly
+at its turning point (so face boxes were too small and rays skipped those faces), the
+distance to a B-spline face jumped sign where its nearest point left a side (losing
+crossings near edges), and such jumps were reported as crossings.
 
 ## Fillets and chamfers
 

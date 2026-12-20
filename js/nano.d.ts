@@ -243,6 +243,8 @@ export class Kernel {
   distance(a: Shape, b: Shape): Distance;
   closestPoint(s: Shape, p: Vec3): { distance: number; point: Float64Array; shape: Shape };
   /** faces hit by origin + t * dir, nearest first */
+  /** Hidden-line view for drawings: edges and silhouettes seen along `dir` (default the front view: looking along +y, z up), as 2D polylines (x right, y up) split into visible and hidden pieces. */
+  hiddenLines(s: Shape, opts?: { dir?: Vec3; up?: Vec3; deflection?: number }): { kind: 'sharp' | 'smooth' | 'silhouette'; visible: boolean; points: Float64Array }[];
   ray(s: Shape, origin: Vec3, dir: Vec3, options?: { tmax?: number }): RayHit[];
   /** sub-shapes of `kind` in `root` containing `s` (e.g. the faces of an edge) */
   ancestors(root: Shape, s: Shape, kind: Kind): Shape[];

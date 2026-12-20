@@ -785,7 +785,11 @@ pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
                 for i in 1..=n {
                     let t = t0 + (t1 - t0) * i as f64 / n as f64;
                     let d = eval::curve(g, ed.c, t).d1[k];
-                    if prev * d < 0.0 {
+                    if d == 0.0 {
+                        // a sample on the root itself (a symmetric curve's middle): no sign
+                        // change either side of it, but the extreme is here
+                        grow(b, eval::curve_pt(g, ed.c, t));
+                    } else if prev * d < 0.0 {
                         // bisect + Newton on the derivative's root
                         let (mut lo, mut hi) = (t - (t1 - t0) / n as f64, t);
                         for _ in 0..60 {
@@ -795,7 +799,9 @@ pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
                         }
                         grow(b, eval::curve_pt(g, ed.c, 0.5 * (lo + hi)));
                     }
-                    prev = d;
+                    if d != 0.0 {
+                        prev = d;
+                    }
                 }
             }
         }
