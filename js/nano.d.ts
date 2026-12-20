@@ -301,6 +301,8 @@ export class Kernel {
   chamfer2d(s: Shape, vertices: Shape | Shape[], d1: number, d2?: number): Shape;
   draft(solid: Shape, faces: Shape | Shape[], angle: number, options?: { direction?: Vec3; origin?: Vec3 }): Shape;
   unify(s: Shape): Shape;
+  /** Solid `s` without `faces` (a hole, pocket, boss, fillet, chamfer...), the gap healed by extending the faces around it (defeaturing). */
+  removeFaces(s: Shape, faces: Shape | Shape[]): Shape;
   linearPattern(s: Shape, step: Vec3, n: number): Shape;
   circularPattern(s: Shape, origin: Vec3, axis: Vec3, angle: number, n: number): Shape;
 

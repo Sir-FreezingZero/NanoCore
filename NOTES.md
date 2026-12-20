@@ -1597,3 +1597,40 @@ one compute measure where OCCT still led, large imports in WebAssembly.
   Core 897,528 -> 895,756 bytes.
 - Remaining on the robot arm: B-spline basis and surface evaluation, half the time.
 
+## 2026-12-20: defeaturing (removeFaces), first stage
+
+`removeFaces(solid, faces)` (nk_offset kind 5, `src/defeature.rs`), after OCCT's
+BRepAlgoAPI_Defeaturing:
+- Faces to remove group into features (connected through edges); each feature's
+  neighbours are extended: a plane to a big square on its own surface, a cylinder, cone,
+  sphere or torus to a whole primitive's face on the same geometry; other surfaces stay
+  as they are (so B-spline neighbours cannot grow: a known limit).
+- New Boolean mode `Op::Cells` (nk_bool 6): the cells into which faces divide a solid
+  (OCCT's MakerVolume in effect): the object's pieces plus the tools' pieces inside it,
+  each once facing each way, dangling pieces dropped until none is left, sewn. This
+  needed the radial pairing at an edge to order the two sides of one face (same angle)
+  with the side whose material is behind first.
+- A box around the feature (its box widened by its size) is divided by the feature's
+  faces and the extended neighbours; a cell is the feature's when it touches no box face,
+  is bounded by a feature face, has a piece on a neighbour's extension (not only on the
+  neighbours as they are: the inside of a box rounded on every edge), and is
+  orientation-consistent: on each piece on a neighbour's surface its outward normal
+  agrees with the neighbour's exactly where that piece becomes boundary (an extension of
+  a cell added, the face itself of a cell cut) - a full cylinder's extension wrapping back
+  through the solid fails this. Cells outside the solid are fused, inside cut, then
+  same-surface faces unified.
+- unify fixes found on the way: loops traced by vertex no longer turn straight back
+  along the edge just taken (a seam split at a vertex: the loop closed early and the
+  face got two wires); an edge between merged faces lying on the merged surface's seam
+  is kept (a hole on a cylinder's seam lost its seam segment).
+- Exact on: through, blind and counterbored holes, a radial hole in a pipe wall, pocket,
+  boss, convex and concave fillets, chamfer, a chain of fillets with corner blends, a box
+  rounded on every edge (20 faces), a cylinder's end fillet (torus). A box side (its
+  neighbours never close) is refused.
+- Against OCCT (each curved face of the 118 parts removed alone, 918 cases), before the
+  orientation rule: Nano 468 valid results, OCCT 875; both 430, volumes agreeing to 1e-6
+  on 258; Nano 2.6x faster at the median, but some failures took minutes (tee parts:
+  whole tori and cylinders intersected in a large box). Work remains: B-spline and
+  corner-patch neighbours, the slow failures, and the volume differences.
+- Size +10 KB (core 907,709 bytes): over the 900 KB aim again.
+

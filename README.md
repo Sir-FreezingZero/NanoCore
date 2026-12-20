@@ -71,6 +71,7 @@ Walk-through: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Every call:
 | Fitting | interpolate or approximate curves and surfaces through points |
 | Transforms | translate, rotate, scale, mirror, linear and circular patterns; merge faces on one surface (`unify`) |
 | Healing | sewing faces into shells and solids; fixing wires (reordering, closing gaps); tolerance repair on import |
+| Defeaturing | `removeFaces`: delete faces (a hole, pocket, boss, fillet, chamfer) and heal the gap by extending the faces around it (in progress: see NOTES) |
 | Queries | mass properties, bounding box, distance between shapes, closest point, ray hits (for picking), validity check, topology exploration, ancestors |
 | History | every vertex, edge and face carries a permanent tag; each operation records what was modified, generated or deleted |
 | Files | STEP AP214/AP203 import and export (with names, colours and assemblies); STL import (a solid, coplanar triangles merged into faces); STL, glTF and OBJ export; native save/load (exact and byte-for-byte repeatable) |
@@ -283,7 +284,7 @@ Requirements:
   little slower in WebAssembly (a 4,121-face robot arm 4.1 s against OCCT's 3.8 s; 1.5 s
   native), as are exact mass properties of its solids. See COMPARISON.md.
 - **Missing features:** IGES files, text,
-  projecting wires onto shapes, n-sided filling surfaces, defeaturing. Repairing messy
+  projecting wires onto shapes, n-sided filling surfaces; defeaturing works on common features but fails on about half the curved faces OCCT can remove. Repairing messy
   imported files is narrower than OCCT's full ShapeFix set.
 - **Failures shared with OCCT:** an equal-diameter pipe cross shelled 1 mm fails in both
   kernels. Nano reports the cross's failure after

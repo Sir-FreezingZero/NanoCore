@@ -15,6 +15,7 @@ pub mod fit;
 pub mod geom;
 pub mod heal;
 pub mod cast;
+pub mod defeature;
 pub mod io;
 pub mod isect;
 pub mod lineage;

@@ -79,7 +79,7 @@ number here can be measured again.
   core; the separate `nanodraw.js` add-on draws all 354 test views in 81 s against
   OCCT's 14 s (a pipe tee seen from above 5 s against 0.08 s).
 - **Fewer features in occasional use:** no IGES (out of scope: STEP and STL only), no text, no projecting wires onto
-  shapes, no n-sided filling surfaces, no defeaturing. Repair of messy imports is
+  shapes, no n-sided filling surfaces; defeaturing is partial (see below). Repair of messy imports is
   narrower than OCCT's full ShapeFix set.
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
   WebAssembly build uses one.
@@ -208,7 +208,7 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
 | Regular (14) | 12, plus one in part: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views; repair (partial) | IGES |
-| Occasional (4) | none | text, projecting wires, filling surfaces, defeaturing |
+| Occasional (4) | defeaturing in part | text, projecting wires, filling surfaces |
 
 Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
 of scope.
@@ -253,7 +253,8 @@ cases.
 2. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
 3. STEP curves written to the model's tolerance, for smaller files.
 4. Broader repair of messy imported files.
-5. Occasional features as needed: text, wire projection, filling surfaces, defeaturing.
+5. Defeaturing on the faces it still refuses (neighbours that are B-splines or corner
+   patches), then occasional features as needed: text, wire projection, filling surfaces.
 
 Kept as future options, not planned (decided 20 December 2026):
 - **Multithreading.** Nano stays single-threaded: it is already faster than OCCT on every

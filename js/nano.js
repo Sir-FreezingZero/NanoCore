@@ -302,6 +302,9 @@ export class Kernel {
   }
   /** Merge faces lying on one surface into single faces. */
   unify(s) { return this._off(4, s, 0, 0, 'arc'); }
+  /** Solid `s` without `faces` (a hole, pocket, boss, fillet, chamfer...), the gap healed
+   * by extending the faces around it. */
+  removeFaces(s, faces) { return this._off(5, s, this._u32([faces].flat()), 0, 'arc'); }
   /** n copies translated by multiples of `step`, fused. */
   linearPattern(s, step, n) { this._f64([...step, 0, 0, 0, 0]); return this._h(this.x.nk_pattern(s, 0, n)); }
   /** n copies rotated by multiples of `angle` about the axis through `origin`, fused. */

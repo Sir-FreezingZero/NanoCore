@@ -334,7 +334,7 @@ fn deepest_centre(fi: &FInfo, segdist: &dyn Fn(V2) -> f64) -> Option<(f64, V2)> 
 /// Interior points of a face (uv), deepest first: (distance to the boundary, uv).
 /// With `off` false only the centres are listed (the first entry is the same either way):
 /// the off-centre points are wanted only when the first point lies on another boundary.
-fn interior_uvs(fi: &FInfo, off: bool) -> Vec<(f64, V2)> {
+pub(crate) fn interior_uvs(fi: &FInfo, off: bool) -> Vec<(f64, V2)> {
     let mut all: Vec<(f64, V2)> = Vec::new();
     let segdist = |p: V2| -> f64 {
         let mut d = INF;
@@ -502,6 +502,10 @@ pub enum Op {
     Section,
     Split,
     General,
+    /// the cells into which faces (the tools, any faces) divide a solid (the object):
+    /// each closed region bounded by the object's pieces and the tools' pieces inside it,
+    /// a tool piece left dangling dropped (in the spirit of OCCT's MakerVolume)
+    Cells,
 }
 
 #[derive(Clone, Copy)]
@@ -1970,7 +1974,8 @@ impl<'a> B<'a> {
             // arguments whose box the face comes near: against the others it lies
             // outside (wholly outside their box, farther than the classification's reach)
             let own = self.faces[fi].owner as usize;
-            let near: Vec<usize> = (0..nargs).filter(|&k| k != own && rng[k].0 != usize::MAX && (0..3).all(|j| info.b3[j] <= abox[k][j + 3] + reach && abox[k][j] <= info.b3[j + 3] + reach)).collect();
+            // (cells: only the tools' pieces are classified, and only against the object)
+            let near: Vec<usize> = (0..nargs).filter(|&k| k != own && (op != Op::Cells || k == 0) && rng[k].0 != usize::MAX && (0..3).all(|j| info.b3[j] <= abox[k][j + 3] + reach && abox[k][j] <= info.b3[j + 3] + reach)).collect();
             if near.is_empty() {
                 state.push(alloc::vec![0u8; nargs]);
                 continue;
@@ -2084,6 +2089,61 @@ impl<'a> B<'a> {
             Op::Cut => {
                 let fs = pick(&cut);
                 self.sew(fs)?
+            }
+            Op::Cells => {
+                // the object's pieces, and the tools' pieces inside it, dropping (until none
+                // is left) a tool piece with an edge no other piece uses: what remains
+                // bounds closed regions, each tool piece between two of them
+                let mut fs: Vec<(S, bool)> = Vec::new();
+                for (i, &(nf, _)) in rf.iter().enumerate() {
+                    if owners[i] == 0 {
+                        fs.push((nf, false));
+                    } else if state[i][0] == 1 {
+                        fs.push((nf, true));
+                    }
+                }
+                loop {
+                    let mut uses: Vec<u64> = Vec::new();
+                    for (i, &(f, _)) in fs.iter().enumerate() {
+                        for w in self.st.kids(f.fwd()) {
+                            for e in self.st.kids(*w) {
+                                if self.st.e[e.i()].c != NONE {
+                                    uses.push(((e.idx() as u64) << 32) | i as u64);
+                                }
+                            }
+                        }
+                    }
+                    sort_u64(&mut uses);
+                    let mut lone = alloc::vec![false; fs.len()];
+                    let mut i = 0;
+                    while i < uses.len() {
+                        let mut j = i + 1;
+                        while j < uses.len() && uses[j] >> 32 == uses[i] >> 32 {
+                            j += 1;
+                        }
+                        if j - i == 1 {
+                            lone[uses[i] as u32 as usize] = true;
+                        }
+                        i = j;
+                    }
+                    let before = fs.len();
+                    let mut k = 0;
+                    fs.retain(|x| {
+                        k += 1;
+                        !(x.1 && lone[k - 1])
+                    });
+                    if fs.len() == before {
+                        break;
+                    }
+                }
+                let mut all: Vec<S> = Vec::new();
+                for &(f, tool) in &fs {
+                    all.push(f);
+                    if tool {
+                        all.push(f.xor(true));
+                    }
+                }
+                self.sew(all)?
             }
             Op::Split | Op::General => {
                 // object pieces inside and outside the tools (split); general fuse adds
@@ -2282,7 +2342,9 @@ impl<'a> B<'a> {
             let ahead = dot(cross(into, scale(n, -1.0)), t) > 0.0;
             a.push((ang, ahead, k));
         }
-        crate::math::sort_by(&mut a, |p, q| p.0 < q.0);
+        // (at one angle, as the two sides of one face: the side with the material behind
+        // first, so the face before pairs with it and the side ahead with the next)
+        crate::math::sort_by(&mut a, |p, q| p.0 < q.0 || (p.0 == q.0 && !p.1 && q.1));
         let m = a.len();
         let mut out = Vec::new();
         for i in 0..m {
@@ -2343,10 +2405,14 @@ pub fn boolean(st: &mut Store, op: Op, args: &[S], fuzzy: f64) -> R<S> {
     };
     // a result whose shells are not closed (free, non-manifold or misoriented edges) is
     // never handed out: the operation fails cleanly instead
+    // (cells share their faces: each is checked on its own)
     let res = b.run(op).and_then(|r| {
-        let rep = st.check(r);
-        if !cfg!(feature = "debug") && (rep.free_edges > 0 || rep.nonmanifold_edges > 0 || rep.bad_orientation > 0) {
-            return Err(rep.first.unwrap_or(Error::new(Code::NotClosed, r.0, 0.0)));
+        let parts = if op == Op::Cells { st.explore(r, Kind::Solid) } else { alloc::vec![r] };
+        for x in parts {
+            let rep = st.check(x);
+            if !cfg!(feature = "debug") && (rep.free_edges > 0 || rep.nonmanifold_edges > 0 || rep.bad_orientation > 0) {
+                return Err(rep.first.unwrap_or(Error::new(Code::NotClosed, x.0, 0.0)));
+            }
         }
         Ok(r)
     });

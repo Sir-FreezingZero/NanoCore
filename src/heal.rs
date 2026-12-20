@@ -681,7 +681,8 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         if grp.len() < 2 {
             continue;
         }
-        let rf = faces[grp[0]];
+        let r0 = grp[0];
+        let rf = faces[r0];
         let s = st.f[rf.i()].s;
         // boundary half-edges as traversed counter-clockwise about the reference face
         let mut hs: Vec<S> = Vec::new();
@@ -695,7 +696,9 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
                 for &e in st.kids(w) {
                     let inner = keys.iter().filter(|k| (**k >> 32) as u32 == e.idx()).all(|k| grp.contains(&((k & 0xffff_ffff) as usize)));
                     let twice = st.kids(f.fwd()).iter().flat_map(|w2| st.kids(*w2)).filter(|x| x.idx() == e.idx()).count() > 1;
-                    if inner && !twice {
+                    // (an edge between two of the faces along the merged surface's seam stays:
+                    // the merged face runs up it on one side of the period and down the other)
+                    if inner && !twice && !on_seam(st, e.idx(), s) {
                         continue;
                     }
                     hs.push(e.xor(w.rev() ^ flip));
@@ -716,7 +719,13 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
                 if end == start {
                     break;
                 }
-                let k = (0..hs.len()).find(|&k| !used[k] && st.ends(hs[k])[0] == end).ok_or(Error::new(Code::Topology, rf.0, 1.0))?;
+                // (not back along the edge just taken, where another leaves the vertex: a
+                // seam split at a vertex goes on up the next piece, not down the same one)
+                let last = lp.last().unwrap().idx();
+                let k = (0..hs.len())
+                    .find(|&k| !used[k] && st.ends(hs[k])[0] == end && hs[k].idx() != last)
+                    .or_else(|| (0..hs.len()).find(|&k| !used[k] && st.ends(hs[k])[0] == end))
+                    .ok_or(Error::new(Code::Topology, rf.0, 1.0))?;
                 used[k] = true;
                 lp.push(hs[k]);
             }
@@ -763,9 +772,8 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
             Ok(nf) if st.check(nf).ok() => nf,
             _ => continue,
         };
-        newf[grp[0]] = Some(nf.xor(rf.rev()));
-        for &k in &grp[1..] {
-            newf[k] = Some(S(u32::MAX));
+        for &k in &grp {
+            newf[k] = Some(if k == r0 { nf.xor(rf.rev()) } else { S(u32::MAX) });
         }
         merged = true;
     }

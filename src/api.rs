@@ -783,6 +783,7 @@ pub extern "C" fn nk_bool(op: u32, n: u32, fuzzy: f64) -> u32 {
         3 => Op::Section,
         4 => Op::Split,
         5 => Op::General,
+        6 => Op::Cells,
         _ => return ret(Err(Error::new(Code::InvalidArg, NONE, op as f64))),
     };
     ret(guard().and_then(|_| crate::boolean::boolean(k(), op, &args, fuzzy)))
@@ -932,7 +933,8 @@ pub extern "C" fn nk_sweep(prof: u32, spine: u32, mode: u32, guide: u32) -> u32 
 /// Offset family. kind 0 offset of `s` by d; 1 hollow solid `s`, wall d, open at the n
 /// faces in the buffer; 2 thicken face/shell `s` by d; 3 draft of the n faces (in the
 /// buffer after six numbers: pull direction, neutral point) by angle d; 4 unify same-domain
-/// faces. join: 0 arc, 1 intersection.
+/// faces; 5 remove the n faces in the buffer, healing the gap (defeaturing). join: 0 arc,
+/// 1 intersection.
 #[no_mangle]
 pub extern "C" fn nk_offset(kind: u32, s: u32, n: u32, d: f64, join: u32) -> u32 {
     use crate::offset::{self as o, Join};
@@ -947,6 +949,7 @@ pub extern "C" fn nk_offset(kind: u32, s: u32, n: u32, d: f64, join: u32) -> u32
             let fs: Vec<S> = buf_u32(12 + n as usize)[12..].iter().map(|x| S(*x)).collect();
             o::draft(st, S(s), &fs, [p[0], p[1], p[2]], [p[3], p[4], p[5]], d)
         }
+        5 => crate::defeature::remove_faces(st, S(s), &buf_refs(n as usize)),
         _ => crate::heal::unify(st, S(s)),
     }))
 }
