@@ -2162,8 +2162,9 @@ impl<'a, 'b> Reader<'a, 'b> {
         if !neg.iter().any(|n| *n) {
             return Ok(Vec::new());
         }
-        // edge index -> (face, direction of use in the shell) for faces not inside out
-        let mut by_edge: Vec<(u32, usize, bool)> = Vec::new();
+        // uses of edges by faces not inside out: (edge << 32) | (face << 1) | direction in
+        // the shell, for the kernel's one sort
+        let mut by_edge: Vec<u64> = Vec::new();
         let uses = |st: &Store, f: S| -> Vec<(u32, bool)> {
             let mut out = Vec::new();
             for &w in st.kids(f.fwd()) {
@@ -2176,11 +2177,11 @@ impl<'a, 'b> Reader<'a, 'b> {
         for (j, &f) in fs.iter().enumerate() {
             if !neg[j] {
                 for (e, d) in uses(self.st, f) {
-                    by_edge.push((e, j, d));
+                    by_edge.push(((e as u64) << 32) | ((j as u64) << 1) | d as u64);
                 }
             }
         }
-        by_edge.sort_unstable_by_key(|x| x.0);
+        crate::math::sort_u64(&mut by_edge);
         let mut out = Vec::new();
         for (i, &f) in fs.iter().enumerate() {
             if !neg[i] {
@@ -2192,9 +2193,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                 if us.iter().filter(|x| x.0 == e).count() > 1 {
                     continue; // a seam of this face
                 }
-                let k = by_edge.partition_point(|x| x.0 < e);
-                for x in by_edge[k..].iter().take_while(|x| x.0 == e) {
-                    if x.2 == d { same += 1 } else { opp += 1 }
+                let k = crate::math::lower_bound(&by_edge, (e as u64) << 32);
+                for x in by_edge[k..].iter().take_while(|x| (*x >> 32) as u32 == e) {
+                    if (x & 1 != 0) == d { same += 1 } else { opp += 1 }
                 }
             }
             if same == 0 || opp > 0 {

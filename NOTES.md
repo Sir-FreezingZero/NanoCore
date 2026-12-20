@@ -1455,12 +1455,11 @@ kind 4).
   on others from 100 tol; a hit on a face's boundary counts (a line exactly behind an
   edge is hidden, as in OCCT), a ray tangent to the surface there does not (a face seen
   edge-on hides nothing). Switches by bisection to tol.
-- Speed: a coarse mesh (1e-3 of the size) in view coordinates on a 64 x 64 grid with each
-  face's outline (sides used by one triangle). Inside a triangle not seen edge-on, in
-  front by the margin and farther than the margin from its face's outline in front: a
-  hit, no exact test. Otherwise the exact search runs only over the depths the face's
-  nearby triangles leave its surface, with 12 samples, and not at all where no triangle
-  of the face comes near. Tried and dropped: samples where curves cross mesh outlines
+- Speed: a coarse mesh (1e-3 of the size) in view coordinates on a 64 x 64 grid. The
+  exact search runs only over the depths the face's nearby triangles leave its surface,
+  with 12 samples, and not at all where no triangle of the face comes near. (A shortcut
+  that called a point hidden without an exact test, inside a front triangle away from its
+  face's mesh outline, was removed in the size pass: no measurable speed, 3 KB.) Tried and dropped: samples where curves cross mesh outlines
   (principled, but no faster here and 1.3 KB).
 - Results on OCCT's STEP exports of the 118 parts, 3 views each, rasterised at 400 px:
   visible lines agree with OCCT's exact HLRBRep to 99% on 294 of 354 views (95%: 335);
@@ -1483,3 +1482,20 @@ Bugs found on the way, in code every Boolean's point classification uses:
 - `isect::line_surf` reported those jumps as roots: a root off its surface is dropped.
 - Classification on the loft is right everywhere now; tests, batteries and the 20-set
   regression unchanged.
+
+## 2026-12-20: size pass, back under 900 KB
+
+- Package 915,239 -> 899,303 bytes (gzip 390,186); wasm 885,218.
+- Sorts: three new generic `sort_unstable` instances (hlr outline sides, hlr edge-face
+  pairs, STEP `inside_out` edge uses) were 9 KB. Keys now pack into u64 and go through the
+  kernel's one `math::sort_u64`; lookups by `math::lower_bound`. -9.9 KB.
+- hlr: the mesh's "definitely hidden" shortcut and its outline segments removed; the
+  depth-window restriction of the exact search stays. All 118 parts x 3 views 118 s
+  before and after; drawings match the previous ones to 99.3% or better. -3 KB.
+- Build: `wasm-opt ... --converge --flatten --rereloop -Oz --converge` (rebuilding the
+  control flow once from a flat form, then shrinking again) -3.1 KB on the wasm. Tried:
+  `--merge-similar-functions`, `--local-cse`, `--dae-optimizing`, `--inlining-optimizing`,
+  `--precompute-propagate`, `--simplify-globals-optimizing`: no change; `--gufa-optimizing`
+  larger. Speed on the everyday, blends and realistic batteries unchanged (within noise);
+  20-set regression the same.
+

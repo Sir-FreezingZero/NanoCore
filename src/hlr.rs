@@ -41,17 +41,13 @@ struct View<'a> {
     /// and on the point's own faces from this far (a ray grazing its own face at a
     /// silhouette meets it again within about sqrt(2 R tol))
     own_eps: f64,
-    /// a coarse mesh of the faces in the view, to settle most tests without the exact
-    /// geometry: triangles (x, y, depth at each corner), their face, a grid over the view
-    /// (origin, cell, cells a side, triangles per cell), its margin, and the faces it
-    /// lacks (always tested exactly)
+    /// a coarse mesh of the faces in the view, narrowing the exact tests to the faces
+    /// near the point and the depths they can have there: triangles (x, y, depth at each
+    /// corner), their face, a grid over the view (origin, cell, cells a side, triangles per
+    /// cell), its margin, and the faces it lacks (always tested exactly)
     tris: Vec<[f64; 9]>,
     tface: Vec<usize>,
-    /// each face's outline in the view: its mesh sides used by one triangle only (x, y,
-    /// depth at each end)
-    segs: Vec<[f64; 6]>,
-    sface: Vec<usize>,
-    grid: (V2, f64, usize, Vec<Vec<u32>>, Vec<Vec<u32>>),
+    grid: (V2, f64, usize, Vec<Vec<u32>>),
     margin: f64,
     bare: Vec<usize>,
 }
@@ -73,84 +69,37 @@ impl<'a> View<'a> {
         let m = self.margin;
         let mut amb: Vec<usize> = self.bare.clone();
         let mut rng: Vec<(usize, f64, f64)> = Vec::new();
-        let (o, cell, n, cells, scells) = &self.grid;
+        let (o, cell, n, cells) = &self.grid;
         let (ci, cj) = (((q[0] - o[0]) / cell) as isize, ((q[1] - o[1]) / cell) as isize);
         if ci >= 0 && cj >= 0 && (ci as usize) < *n && (cj as usize) < *n {
             let c0 = ci as usize * n + cj as usize;
-            // faces q lies inside of, well in front of p, through a triangle not seen edge-on;
-            // and for each face, the depths its surface can have at q (its triangles within
-            // the margin of q, widened by it)
-            let mut front: Vec<usize> = Vec::new();
+            // for each face, the depths its surface can have at q: its triangles within the
+            // margin of q, widened by it (a face with none does not reach q)
             for &ti in &cells[c0] {
                 let t = &self.tris[ti as usize];
                 let k = self.tface[ti as usize];
-                let e0 = if own.contains(&k) { self.own_eps } else { self.eps };
                 let c = [[t[0], t[1]], [t[3], t[4]], [t[6], t[7]]];
                 let area = (c[1][0] - c[0][0]) * (c[2][1] - c[0][1]) - (c[2][0] - c[0][0]) * (c[1][1] - c[0][1]);
-                let mut w = [0.0; 3];
                 let mut dmin = INF;
                 for i in 0..3 {
                     let (a, b) = (c[(i + 1) % 3], c[(i + 2) % 3]);
                     let cr = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
-                    w[i] = cr / area;
                     let l = dist2(a, b);
                     dmin = dmin.min(if l > 0.0 { cr * area.signum() / l } else { -dist2(q, a) });
                 }
-                if dmin >= -m {
-                    let (lo, hi) = (t[2].min(t[5]).min(t[8]) - m, t[2].max(t[5]).max(t[8]) + m);
-                    match rng.iter_mut().find(|r| r.0 == k) {
-                        Some(r) => {
-                            r.1 = r.1.min(lo);
-                            r.2 = r.2.max(hi);
-                        }
-                        None => rng.push((k, lo, hi)),
-                    }
-                }
-                if !(abs(area) > 0.0) || w.iter().any(|&x| x < 0.0) {
-                    continue; // edge-on (its face's outline decides), or q not inside
-                }
-                let zt = w[0] * t[2] + w[1] * t[5] + w[2] * t[8];
-                // on p's own face, within the margin of p it is the surface p lies on
-                let band = if own.contains(&k) { -m } else { m };
-                if zt > z - e0 + band {
-                    continue; // behind p
-                }
-                let nz = cross(sub([t[3], t[4], t[5]], [t[0], t[1], t[2]]), sub([t[6], t[7], t[8]], [t[0], t[1], t[2]]));
-                if zt < z - e0 - m && abs(nz[2]) > 0.1 * len(nz) {
-                    if !front.contains(&k) {
-                        front.push(k);
-                    }
-                } else if !amb.contains(&k) {
-                    amb.push(k);
-                }
-            }
-            // faces whose outline passes within the margin of q in front of p: not settled
-            // by the mesh (an outline behind p, as p's own edge, leaves its face behind p
-            // there: the mesh's faces are not steeper than 10 to the view)
-            let mut near: Vec<usize> = Vec::new();
-            for &si in &scells[c0] {
-                let g = &self.segs[si as usize];
-                let k = self.sface[si as usize];
-                if near.contains(&k) {
+                let (lo, hi) = (t[2].min(t[5]).min(t[8]) - m, t[2].max(t[5]).max(t[8]) + m);
+                if dmin < -m || lo > z {
                     continue;
                 }
-                let (a, ab) = ([g[0], g[1]], [g[3] - g[0], g[4] - g[1]]);
-                let l2 = ab[0] * ab[0] + ab[1] * ab[1];
-                let tt = if l2 > 0.0 { (((q[0] - a[0]) * ab[0] + (q[1] - a[1]) * ab[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
-                let e0 = if own.contains(&k) { self.own_eps } else { self.eps };
-                if dist2(q, [a[0] + ab[0] * tt, a[1] + ab[1] * tt]) <= m && g[2] + (g[5] - g[2]) * tt < z - e0 + 10.0 * m {
-                    near.push(k);
-                }
-            }
-            for &k in &front {
-                if !near.contains(&k) {
-                    return true;
-                }
-            }
-            // near an outline: the exact test (unless the face lies wholly behind p)
-            for k in near.into_iter().chain(front) {
-                if self.pb[k][4] < z - self.eps && !amb.contains(&k) {
-                    amb.push(k);
+                match rng.iter_mut().find(|r| r.0 == k) {
+                    Some(r) => {
+                        r.1 = r.1.min(lo);
+                        r.2 = r.2.max(hi);
+                    }
+                    None => {
+                        rng.push((k, lo, hi));
+                        amb.push(k);
+                    }
                 }
             }
         } else {
@@ -277,7 +226,6 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
     let md = 1e-3 * size;
     let margin = 2.0 * md + 1e-6 * size;
     let (mut tris, mut tface): (Vec<[f64; 9]>, Vec<usize>) = (Vec::new(), Vec::new());
-    let (mut segs, mut sface): (Vec<[f64; 6]>, Vec<usize>) = (Vec::new(), Vec::new());
     let bare: Vec<usize>;
     match crate::mesh::tessellate(st, s, md, 0.5) {
         Ok(me) => {
@@ -299,37 +247,6 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
                 }
             }
             bare = (0..faces.len()).filter(|&k| !has[k]).collect();
-            // outline sides: used once within their face
-            for fr in &me.faces {
-                let Some(k) = faces.iter().position(|f| f.idx() == S(fr[0]).idx()) else { continue };
-                let mut es: Vec<(u32, u32)> = Vec::new();
-                for ti in fr[1]..fr[1] + fr[2] {
-                    for c in 0..3 {
-                        let (a, b) = (me.tri[3 * ti as usize + c], me.tri[3 * ti as usize + (c + 1) % 3]);
-                        es.push((a.min(b), a.max(b)));
-                    }
-                }
-                es.sort_unstable();
-                let pt = |vi: u32| {
-                    let vi = vi as usize;
-                    let p = [me.pos[3 * vi] as f64, me.pos[3 * vi + 1] as f64, me.pos[3 * vi + 2] as f64];
-                    [dot(p, x), dot(p, y), dot(p, d)]
-                };
-                let mut i = 0;
-                while i < es.len() {
-                    let mut j = i + 1;
-                    while j < es.len() && es[j] == es[i] {
-                        j += 1;
-                    }
-                    if j - i == 1 {
-                        let (a, b) = (pt(es[i].0), pt(es[i].1));
-                        segs.push([a[0], a[1], a[2], b[0], b[1], b[2]]);
-                        sface.push(k);
-                    }
-                    i = j;
-                }
-            }
-
         }
         Err(_) => bare = (0..faces.len()).collect(),
     }
@@ -344,8 +261,7 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
     const NG: usize = 64;
     let cell = ((hi[0] - lo[0]).max(hi[1] - lo[1]) + 2.0 * margin) / NG as f64 + 1e-300;
     let o = [lo[0] - margin, lo[1] - margin];
-    // (triangles and outline sides into every cell their box, widened by the margin,
-    // touches)
+    // (triangles into every cell their box, widened by the margin, touches)
     let bucket = |pts: &[V2], i: usize, cs: &mut Vec<Vec<u32>>| {
         let (mut a, mut b) = ([INF, INF], [-INF, -INF]);
         for p in pts {
@@ -363,10 +279,6 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
     for (i, t) in tris.iter().enumerate() {
         bucket(&[[t[0], t[1]], [t[3], t[4]], [t[6], t[7]]], i, &mut cells);
     }
-    let mut scells: Vec<Vec<u32>> = alloc::vec![Vec::new(); NG * NG];
-    for (i, g) in segs.iter().enumerate() {
-        bucket(&[[g[0], g[1]], [g[3], g[4]]], i, &mut scells);
-    }
     let vw = View {
         st,
         fis,
@@ -379,9 +291,7 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
         own_eps: 2.0 * sqrt(size * tol).max(100.0 * tol),
         tris,
         tface,
-        segs,
-        sface,
-        grid: (o, cell, NG, cells, scells),
+        grid: (o, cell, NG, cells),
         margin,
         bare,
     };
@@ -393,13 +303,15 @@ pub fn hlr(st: &Store, s: S, dir: V3, up: V3, defl: f64) -> R<Vec<Line>> {
 
     // edges: sharp or smooth by their faces' normals; seams and degenerate edges are not
     // drawn
-    let mut ef: Vec<(u32, S)> = Vec::new();
+    // (edge, face) packed as (edge << 32) | face, for the kernel's one sort
+    let mut ef: Vec<u64> = Vec::new();
     for &f in &faces {
         for e in st.explore(f, Kind::Edge) {
-            ef.push((e.idx(), f));
+            ef.push(((e.idx() as u64) << 32) | f.0 as u64);
         }
     }
-    ef.sort_unstable_by_key(|x| x.0);
+    sort_u64(&mut ef);
+    let ef: Vec<(u32, S)> = ef.iter().map(|&x| ((x >> 32) as u32, S(x as u32))).collect();
     // the drawn edges of each face (a silhouette along one is that edge)
     let mut drawn: Vec<Vec<(u32, [f64; 2])>> = alloc::vec![Vec::new(); faces.len()];
     let mut i = 0;

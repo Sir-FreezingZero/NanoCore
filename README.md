@@ -2,7 +2,7 @@
 
 A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
 WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
-declarations, is **915 KB** (396 KB gzipped). It runs in any browser or in Node, with no
+declarations, is **899 KB** (390 KB gzipped). It runs in any browser or in Node, with no
 dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
 chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
 mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
@@ -163,8 +163,8 @@ traced where the normal is square to the view and refined onto that contour. Eac
 split where it passes behind the part: a point is hidden when the ray from it towards the
 viewer meets a face (at its boundary too, so a line exactly behind an edge is hidden;
 grazing a face seen edge-on is not), and each switch is placed by bisection. A coarse mesh
-of the faces settles the clear cases and narrows the exact search to the depths where a
-face can be.
+of the faces narrows the exact search to the faces near the point and the depths where
+each can be.
 
 ### STEP (`src/step/`)
 
@@ -185,7 +185,7 @@ emits AP214 (or AP203) with one product per assembly node.
   256 MB, settable with `setMemoryCap`). An operation that would exceed it fails cleanly
   with `OutOfMemory`.
 - The kernel is `no_std` with no crate dependencies, built at `opt-level = "z"` with LTO
-  and `wasm-opt`. Error messages live in the JavaScript glue, so the wasm contains no
+  and `wasm-opt` (`-Oz`, then once more after `--flatten --rereloop`). Error messages live in the JavaScript glue, so the wasm contains no
   strings. `tools/size.py` tracks every module against a budget in `tools/budget.json`;
   the hard limit is 1,000,000 bytes, the target 900,000.
 
