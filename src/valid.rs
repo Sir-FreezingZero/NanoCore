@@ -51,7 +51,7 @@ pub fn check(st: &Store, root: S) -> Report {
         }
         let mut l = 0.0;
         let mut prev = eval::curve_pt(g, ed.c, ed.t[0]);
-        for i in 1..=8 {
+        for i in 1..8 + 1 {
             let p = eval::curve_pt(g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0);
             l += dist(p, prev);
             prev = p;
@@ -89,7 +89,7 @@ pub fn check(st: &Store, root: S) -> Report {
                 // a degenerate edge is its vertex: within the vertex's tolerance
                 tol += st.tol.eff(st.v[ed.v[0] as usize].tol);
             }
-            for k in 0..=4 {
+            for k in 0..4 + 1 {
                 let t = u.t0 + (u.t1 - u.t0) * k as f64 / 4.0;
                 let uv = eval::curve2_pt(g, u.c2, t);
                 let ps = eval::point(g, fs, uv[0], uv[1]);
@@ -146,7 +146,7 @@ pub fn crossings_n(st: &Store, f: S, us: &[mass::Use], dens: usize) -> Vec<(V3, 
         let n = mass::nseg(g, u, stp) * dens;
         let mut prev = eval::curve2_pt(g, u.c2, u.t0);
         ends.push(prev);
-        for i in 1..=n {
+        for i in 1..n + 1 {
             let q = eval::curve2_pt(g, u.c2, u.t0 + (u.t1 - u.t0) * i as f64 / n as f64);
             segs.push((k, prev, q));
             spar.push((u.t0 + (u.t1 - u.t0) * (i - 1) as f64 / n as f64, u.t0 + (u.t1 - u.t0) * i as f64 / n as f64));
@@ -175,8 +175,8 @@ pub fn crossings_n(st: &Store, f: S, us: &[mass::Use], dens: usize) -> Vec<(V3, 
     let mut start = alloc::vec![0u32; m * m + 1];
     for sg in &segs {
         let (x0, x1, y0, y1) = span_of(sg);
-        for cx in x0..=x1 {
-            for cy in y0..=y1 {
+        for cx in x0..x1 + 1 {
+            for cy in y0..y1 + 1 {
                 start[cx * m + cy + 1] += 1;
             }
         }
@@ -188,8 +188,8 @@ pub fn crossings_n(st: &Store, f: S, us: &[mass::Use], dens: usize) -> Vec<(V3, 
     let mut idx = alloc::vec![0u32; start[m * m] as usize];
     for (i, sg) in segs.iter().enumerate() {
         let (x0, x1, y0, y1) = span_of(sg);
-        for cx in x0..=x1 {
-            for cy in y0..=y1 {
+        for cx in x0..x1 + 1 {
+            for cy in y0..y1 + 1 {
                 let c = cx * m + cy;
                 idx[fill[c] as usize] = i as u32;
                 fill[c] += 1;
@@ -306,7 +306,7 @@ fn coincide(st: &Store, a: &mass::Use, ta: f64, b: &mass::Use, tb: f64) -> bool 
     let tol = 4.0 * (st.tol.eff(ea.tol) + st.tol.eff(eb.tol) + st.tol.eff(st.v[v as usize].tol));
     let g = &st.g;
     let (blo, bhi) = (b0.min(tb), b0.max(tb));
-    for k in 1..=8 {
+    for k in 1..8 + 1 {
         let t = a0 + (ta - a0) * k as f64 / 8.0;
         let p = eval::curve_pt(g, ea.c, t);
         let (_, d) = eval::project_curve(g, eb.c, blo, bhi, p);

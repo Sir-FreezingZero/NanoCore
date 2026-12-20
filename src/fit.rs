@@ -60,7 +60,7 @@ pub fn collocate(kn: &[f64], p: usize, t: &[f64], pts: &[f64], dim: usize) -> R<
     for i in 0..n {
         let s = eval::span(kn, n, p, t[i]);
         eval::basis(kn, s, p, t[i], 0, &mut bs);
-        for r in 0..=p {
+        for r in 0..p + 1 {
             let off = (s - p + r) as isize - i as isize + p as isize;
             if off < 0 || off >= w as isize {
                 if bs[0][r].abs() > 1e-14 {
@@ -111,7 +111,7 @@ pub fn value(kn: &[f64], p: usize, c: &[f64], dim: usize, t: f64, out: &mut [f64
     let mut bs = [[0.0; eval::MAXP]; 3];
     eval::basis(kn, s, p, t, 0, &mut bs);
     out[..dim].fill(0.0);
-    for r in 0..=p {
+    for r in 0..p + 1 {
         for d in 0..dim {
             out[d] += bs[0][r] * c[(s - p + r) * dim + d];
         }
@@ -171,7 +171,7 @@ pub fn lsq(t: &[f64], pts: &[f64], dim: usize, p: usize, n: usize) -> R<(Vec<f64
             for d in 0..dim {
                 r[d] = pts[k * dim + d];
             }
-            for q in 0..=p {
+            for q in 0..p + 1 {
                 let j = s - p + q;
                 if j == 0 || j == n - 1 {
                     for d in 0..dim {
@@ -179,7 +179,7 @@ pub fn lsq(t: &[f64], pts: &[f64], dim: usize, p: usize, n: usize) -> R<(Vec<f64
                     }
                 }
             }
-            for q in 0..=p {
+            for q in 0..p + 1 {
                 let j = s - p + q;
                 if j == 0 || j == n - 1 {
                     continue;
@@ -187,7 +187,7 @@ pub fn lsq(t: &[f64], pts: &[f64], dim: usize, p: usize, n: usize) -> R<(Vec<f64
                 for d in 0..dim {
                     rhs[(j - 1) * dim + d] += bs[0][q] * r[d];
                 }
-                for q2 in 0..=q {
+                for q2 in 0..q + 1 {
                     let j2 = s - p + q2;
                     if j2 == 0 {
                         continue;
@@ -577,7 +577,7 @@ mod fit_tests {
         let h = Hc { p: 3, kn: alloc::vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0], cw };
         for (a, b) in [(0.1, 0.5 + 1e-11), (0.5 + 1e-11, 0.1), (0.5 - 1e-11, 0.9)] {
             let t = h.trim(a, b).unwrap();
-            for k in 0..=10 {
+            for k in 0..10 + 1 {
                 let s = k as f64 / 10.0;
                 assert!(dist(t.point(s), h.point(a + (b - a) * s)) < 1e-9);
             }
@@ -594,7 +594,7 @@ mod fit_tests {
         let c = g.conic(f, 3.0, 2.0).unwrap();
         let h = to_hc(&g, c, 0.3, 4.9).unwrap();
         let mut worst: f64 = 0.0;
-        for i in 0..=200 {
+        for i in 0..200 + 1 {
             let p = h.point(i as f64 / 200.0);
             let q = f.to_local(p);
             worst = worst.max(abs((q[0] - 0.0) * (q[0]) / 9.0 + q[1] * q[1] / 4.0 - 1.0)).max(abs(q[2]));
@@ -610,7 +610,7 @@ mod fit_tests {
         assert!(cs.iter().all(|c| c.p == 3 && c.kn == cs[0].kn));
         let mut w2: f64 = 0.0;
         for (a, b) in before.iter().zip(&cs) {
-            for i in 0..=100 {
+            for i in 0..100 + 1 {
                 let t = i as f64 / 100.0;
                 w2 = w2.max(dist(a.point(t), b.point(t)));
             }
@@ -619,7 +619,7 @@ mod fit_tests {
         // trimmed NURBS matches the original on the sub-range
         let tr = &before[2];
         let mut w3: f64 = 0.0;
-        for i in 0..=50 {
+        for i in 0..50 + 1 {
             let t = i as f64 / 50.0;
             w3 = w3.max(dist(tr.point(t), eval::curve_pt(&g, poly, 0.2 + 0.5 * t)));
         }
@@ -635,7 +635,7 @@ mod fit_tests {
         let (kn, c) = interpolate(&t, &pts, 3, 3).unwrap();
         let mut e: f64 = 0.0;
         let mut q = [0.0; 3];
-        for i in 0..=300 {
+        for i in 0..300 + 1 {
             let s = i as f64 / 300.0;
             value(&kn, 3, &c, 3, s, &mut q);
             e = e.max(dist(q, cubic(s)));

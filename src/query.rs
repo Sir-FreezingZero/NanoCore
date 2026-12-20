@@ -80,8 +80,8 @@ impl Ent {
             Ent::F(_, b) => {
                 const N: usize = 14;
                 let mut o = Vec::new();
-                for i in 0..=N {
-                    for j in 0..=N {
+                for i in 0..N + 1 {
+                    for j in 0..N + 1 {
                         let q = [b[0] + (b[1] - b[0]) * (i as f64 + 0.5) / (N + 1) as f64, b[2] + (b[3] - b[2]) * (j as f64 + 0.5) / (N + 1) as f64];
                         if fi.map_or(true, |f| mass::inside_uv(&f.loops, q)) {
                             o.push(q);

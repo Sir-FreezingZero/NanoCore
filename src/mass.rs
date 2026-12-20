@@ -293,7 +293,7 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
                 let mut o = alloc::vec![k[0]];
                 for x in k.windows(2).filter(|x| x[1] > x[0]) {
                     let m = if r { ceil((x[1] - x[0]) / step - 1e-9).max(1.0) as usize } else { (deg as usize + 3) / 4 };
-                    for i in 1..=m {
+                    for i in 1..m + 1 {
                         o.push(x[0] + (x[1] - x[0]) * i as f64 / m as f64);
                     }
                 }
@@ -537,7 +537,7 @@ pub fn face(st: &Store, f: S, c0: V3, acc: &mut Acc, fast: bool) -> R<()> {
                 let at = |t: f64| eval::curve2_pt(g, u.c2, t)[dir];
                 let mut ta = lo;
                 let mut xa = at(lo);
-                for i in 1..=ns {
+                for i in 1..ns + 1 {
                     let tb = lo + (hi - lo) * i as f64 / ns as f64;
                     let xb = at(tb);
                     let (mn, mx) = (xa.min(xb), xa.max(xb));
@@ -770,7 +770,7 @@ pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
             let y = f.y();
             for k in 0..3 {
                 let base = atan2(bb * y[k], a * f.x[k]);
-                for j in -4..=4 {
+                for j in -4..4 + 1 {
                     let t = base + PI * j as f64;
                     if t > t0 && t < t1 {
                         grow(b, eval::curve_pt(g, ed.c, t));
@@ -782,7 +782,7 @@ pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
             let n = 64;
             for k in 0..3 {
                 let mut prev = eval::curve(g, ed.c, t0).d1[k];
-                for i in 1..=n {
+                for i in 1..n + 1 {
                     let t = t0 + (t1 - t0) * i as f64 / n as f64;
                     let d = eval::curve(g, ed.c, t).d1[k];
                     if d == 0.0 {

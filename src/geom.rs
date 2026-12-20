@@ -114,7 +114,7 @@ fn check_knots(k: &[f64], n: usize, deg: usize) -> R<()> {
     }
     // runs of equal knots: end runs may reach deg+1, interior runs at most deg
     let mut s = 0usize;
-    for i in 1..=k.len() {
+    for i in 1..(k.len()) + 1 {
         if i < k.len() {
             if !k[i].is_finite() || k[i] < k[i - 1] {
                 return fail(Code::InvalidArg, NONE, i as f64);
@@ -220,7 +220,7 @@ impl Geo {
             let (a, b) = if d == 0 { (du, dv) } else { (dv, du) };
             let mut size: f64 = 0.0;
             let mut gap: f64 = 0.0;
-            for k in 0..=8 {
+            for k in 0..8 + 1 {
                 let t = b[0] + (b[1] - b[0]) * k as f64 / 8.0;
                 let (p, q) = if d == 0 { (crate::eval::nurbs_surf(self, &h, a[0], t).p, crate::eval::nurbs_surf(self, &h, a[1], t).p) } else { (crate::eval::nurbs_surf(self, &h, t, a[0]).p, crate::eval::nurbs_surf(self, &h, t, a[1]).p) };
                 gap = gap.max(dist(p, q));

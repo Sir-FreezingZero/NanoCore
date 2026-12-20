@@ -64,7 +64,7 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
     // division a term)
     let mut rows = [[0.0f64; MAXP]; 3];
     rows[0][0] = 1.0;
-    for d in 1..=p {
+    for d in 1..p + 1 {
         let (c, q) = (d % 3, (d - 1) % 3);
         let mut saved = 0.0;
         for r in 0..d {
@@ -78,12 +78,12 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
     let row = |d: usize| -> &[f64; MAXP] { &rows[d % 3] };
     // derivatives from the lower-degree rows: N' and N'' by the standard recurrences,
     // with 0/0 = 0 for repeated knots
-    for r in 0..=p {
+    for r in 0..p + 1 {
         out[0][r] = row(p)[r];
     }
     if nd == 0 || p == 0 {
-        for k in 1..=nd {
-            for r in 0..=p {
+        for k in 1..nd + 1 {
+            for r in 0..p + 1 {
                 out[k][r] = 0.0;
             }
         }
@@ -93,18 +93,18 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
     let pf = p as f64;
     let n1 = |m: isize| -> f64 { if m < 0 || m > (p - 1) as isize { 0.0 } else { row(p - 1)[m as usize] } };
     let mut a1 = [0.0f64; MAXP + 1];
-    for m in 0..=p {
+    for m in 0..p + 1 {
         let j = i + m - p;
         a1[m] = qdiv(n1(m as isize - 1), u[j + p] - u[j]);
     }
     // N'_{j,p} = p (N_{j,p-1}/(U_{j+p}-U_j) - N_{j+1,p-1}/(U_{j+p+1}-U_{j+1}))
     // with N_{j,p-1} at row offset m-1 (degree p-1 row is indexed from i-p+1)
-    for r in 0..=p {
+    for r in 0..p + 1 {
         out[1][r] = pf * (a1[r] - if r + 1 <= p { a1[r + 1] } else { 0.0 });
     }
     if nd >= 2 {
         if p < 2 {
-            for r in 0..=p {
+            for r in 0..p + 1 {
                 out[2][r] = 0.0;
             }
         } else {
@@ -118,7 +118,7 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
                 let y = qdiv(n2(q as isize), u[j + p] - u[j + 1]);
                 d1[q] = q1 * (x - y);
             }
-            for r in 0..=p {
+            for r in 0..p + 1 {
                 let j = i + r - p;
                 let left = if r >= 1 { qdiv(d1[r - 1], u[j + p] - u[j]) } else { 0.0 };
                 let right = if r < p { qdiv(d1[r], u[j + p + 1] - u[j + 1]) } else { 0.0 };
@@ -142,10 +142,10 @@ fn nurbs_curve(g: &Geo, h: &Nurbs, t: f64, nd: usize) -> [[f64; 3]; 3] {
     let cp = h.cps();
     let wo = h.weights();
     let mut a = [[0.0f64; 4]; 3]; // homogeneous derivs
-    for r in 0..=p {
+    for r in 0..p + 1 {
         let j = i - p + r;
         let w = if h.rational { g.reals[wo + j] } else { 1.0 };
-        for k in 0..=nd {
+        for k in 0..nd + 1 {
             let bk = b[k][r] * w;
             for c in 0..dim {
                 a[k][c] += bk * g.reals[cp + j * dim + c];
@@ -249,9 +249,9 @@ fn nurbs_surf_n(g: &Geo, h: &Nurbs, u: f64, v: f64, nd: usize) -> SD {
     const ORD: [(usize, usize); 6] = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)];
     let no = if nd < 2 { 3 } else { 6 };
     let mut a = [[0.0f64; 4]; 6];
-    for r in 0..=pu {
+    for r in 0..pu + 1 {
         let i = iu - pu + r;
-        for s in 0..=pv {
+        for s in 0..pv + 1 {
             let j = iv - pv + s;
             let k = i * nv + j;
             let w = if h.rational { g.reals[wo + k] } else { 1.0 };
@@ -312,8 +312,8 @@ pub fn point(g: &Geo, s: u32, u: f64, v: f64) -> V3 {
             basis(kv, iv, pv, v, 0, &mut bv);
             let (cp, wo) = (h.cps(), h.weights());
             let mut a = [0.0f64; 4];
-            for r in 0..=pu {
-                for t in 0..=pv {
+            for r in 0..pu + 1 {
+                for t in 0..pv + 1 {
                     let k = (iu - pu + r) * nv + iv - pv + t;
                     let w = if h.rational { g.reals[wo + k] } else { 1.0 };
                     let b = bu[0][r] * bv[0][t] * w;
@@ -564,7 +564,7 @@ pub fn invert(g: &Geo, s: u32, p: V3, hint: Option<V2>, box_: [f64; 4]) -> (f64,
             let target = hr(p);
             let f = |t: f64| -> f64 { let z = hr(curve_pt(g, *c, t)); (z[0] - target[0]) * (z[0] - target[0]) + (z[1] - target[1]) * (z[1] - target[1]) };
             let mut best = (dm[0], f64::MAX);
-            for i in 0..=64 {
+            for i in 0..64 + 1 {
                 let t = dm[0] + (dm[1] - dm[0]) * i as f64 / 64.0;
                 let v = f(t);
                 if v < best.1 {
@@ -674,6 +674,19 @@ pub fn newton_uv_ext(g: &Geo, s: u32, uv: V2, q: V3, ext: f64) -> (f64, f64) {
             }
             (fu / gg, fv / gg)
         };
+        // projected Newton: a parameter the step would take past a side of a bounded
+        // domain stays at that side, and the other is solved alone (1D Newton); the
+        // nearest point is then on the side, where the step taken goes to zero
+        let (u0, v0) = (u, v);
+        let (mut du, mut dv) = (du, dv);
+        if let Some(l) = lim {
+            let out = |x: f64, k: usize| per[k] == 0.0 && (x < l[k][0] || x > l[k][1]);
+            match (out(u - du, 0), out(v - dv, 1)) {
+                (true, false) if c > 0.0 => dv = fv / c,
+                (false, true) if a > 0.0 => du = fu / a,
+                _ => {}
+            }
+        }
         u -= du;
         v -= dv;
         if let Some(l) = lim {
@@ -684,7 +697,7 @@ pub fn newton_uv_ext(g: &Geo, s: u32, uv: V2, q: V3, ext: f64) -> (f64, f64) {
                 v = clamp(v, l[1][0], l[1][1]);
             }
         }
-        if abs(du) + abs(dv) < 1e-13 * (1.0 + abs(u) + abs(v)) {
+        if abs(u - u0) + abs(v - v0) < 1e-13 * (1.0 + abs(u) + abs(v)) {
             break;
         }
     }
@@ -739,7 +752,7 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
     // other curves: the nearest of 32 samples, polished by Newton
     let n_ = 32;
     let (mut bt, mut bd) = (t0, f64::MAX);
-    for i in 0..=n_ {
+    for i in 0..n_ + 1 {
         let t = t0 + (t1 - t0) * i as f64 / n_ as f64;
         let d = dist(curve_pt(g, c, t), q);
         if d < bd {
@@ -782,7 +795,7 @@ pub fn curve_hull(g: &Geo, c: u32, t0: f64, t1: f64) -> Option<[f64; 6]> {
             let y = f.y();
             for k in 0..3 {
                 let base = atan2(bb * y[k], a * f.x[k]);
-                for j in -4..=4 {
+                for j in -4..4 + 1 {
                     let t = base + PI * j as f64;
                     if t > t0 && t < t1 {
                         grow(&curve_pt(g, c, t));
@@ -850,8 +863,8 @@ pub fn project_surf_n(g: &Geo, s: u32, r: [f64; 4], q: V3, cap: usize) -> (f64, 
         _ => (12, 12),
     };
     let mut seeds: [(f64, f64, f64); 4] = [(0.0, 0.0, f64::MAX); 4];
-    for i in 0..=nu {
-        for j in 0..=nv {
+    for i in 0..nu + 1 {
+        for j in 0..nv + 1 {
             let u = r[0] + (r[1] - r[0]) * i as f64 / nu as f64;
             let v = r[2] + (r[3] - r[2]) * j as f64 / nv as f64;
             let d = dist(point(g, s, u, v), q);

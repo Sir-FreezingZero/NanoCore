@@ -154,7 +154,7 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
     // valleys of |h| without a sign change (end samples too: a contact can lie before
     // the second sample): golden-section on h towards zero (signed: a valley dipping
     // through zero between two samples is two simple crossings)
-    for i in 0..=n {
+    for i in 0..n + 1 {
         let (il, ir) = (i.saturating_sub(1), (i + 1).min(n));
         if hs[i] == 0.0 || abs(hs[i]) > abs(hs[il]) || abs(hs[i]) > abs(hs[ir]) || hs[il] * hs[i] <= 0.0 || hs[ir] * hs[i] <= 0.0 {
             continue;
@@ -716,7 +716,7 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
         best.0
     };
     let mut ds: Vec<(f64, f64, f64)> = Vec::with_capacity(N + 1);
-    for i in 0..=N {
+    for i in 0..N + 1 {
         let ta = ra[0] + (ra[1] - ra[0]) * i as f64 / N as f64;
         let q = a(ta).0;
         let tb = proj(q, seed_b(q));
@@ -1325,8 +1325,8 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
         let grid: Vec<f64> = (0..=nu).flat_map(|i| (0..=nv).map(move |j| (i, j))).map(|(i, j)| gv(bp[0] + hu * i as f64, bp[2] + hv * j as f64, hint).0).collect();
         let at = |i: usize, j: usize| grid[i * (nv + 1) + j];
         let mut seeds: Vec<V2> = Vec::new();
-        for i in 0..=nu {
-            for j in 0..=nv {
+        for i in 0..nu + 1 {
+            for j in 0..nv + 1 {
                 for (di, dj) in [(1usize, 0usize), (0, 1)] {
                     let (i2, j2) = (i + di, j + dj);
                     if i2 > nu || j2 > nv {
@@ -1677,7 +1677,7 @@ pub fn restart_closed(g: &mut Geo, br: &Branch, t: f64, s1: u32, s2: u32, tol: f
     };
     let mut pts: Vec<V3> = Vec::with_capacity(n + 1);
     let (mut h1, mut h2) = (None, None);
-    for k in 0..=n {
+    for k in 0..n + 1 {
         let mut u = t + per * k as f64 / n as f64;
         if u > br.t[1] {
             u -= per;
@@ -1786,7 +1786,7 @@ fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, targ
     {
         let gr = &*g;
         let (mut h1, mut h2) = (None, None);
-        for i in 0..=nd {
+        for i in 0..nd + 1 {
             let p = eval::curve_pt(gr, c, dom[0] + (dom[1] - dom[0]) * i as f64 / nd as f64);
             let (n1, n2) = (fval(gr, s1, p, &mut h1).1, fval(gr, s2, p, &mut h2).1);
             let (l1, l2) = (len(n1), len(n2));
@@ -1800,7 +1800,7 @@ fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, targ
         let gr = &*g;
         let (mut h1, mut h2) = (None, None);
         let mut pts: Vec<V3> = Vec::with_capacity(m + 1);
-        for i in 0..=m {
+        for i in 0..m + 1 {
             let p = eval::curve_pt(gr, c, dom[0] + (dom[1] - dom[0]) * i as f64 / m as f64);
             let e = if i == 0 || i == m { p } else { onto_both(gr, s1, s2, p, &mut h1, &mut h2) };
             if !e.iter().all(|v| v.is_finite()) || dist(e, p) > 1e-6 * (1.0 + len(p)) {
@@ -1809,7 +1809,7 @@ fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, targ
             pts.push(e);
         }
         let mut t = alloc::vec![0.0];
-        for i in 1..=m {
+        for i in 1..m + 1 {
             t.push(t[i - 1] + dist(pts[i], pts[i - 1]).max(1e-12));
         }
         let flat: Vec<f64> = pts.iter().flat_map(|x| *x).collect();
@@ -1840,7 +1840,7 @@ fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, targ
 pub fn deviation(g: &Geo, c: u32, t: [f64; 2], s1: u32, s2: u32) -> f64 {
     let mut m: f64 = 0.0;
     let (mut h1, mut h2) = (None, None);
-    for i in 0..=64 {
+    for i in 0..64 + 1 {
         let p = eval::curve_pt(g, c, t[0] + (t[1] - t[0]) * (i as f64 + 0.5) / 65.0);
         m = m.max(abs(fval(g, s1, p, &mut h1).0)).max(abs(fval(g, s2, p, &mut h2).0));
     }

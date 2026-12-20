@@ -29,7 +29,7 @@ pub fn settle_tol(st: &mut Store, root: S) {
             let n2 = match &st.g.curves2[u.c2 as usize] { crate::geom::Curve2::Nurbs(h) => Some(h.n[0]), _ => None };
             let n = (4 * spans(n3).max(spans(n2))).max(16);
             let mut gap: f64 = 0.0;
-            for k in 0..=n {
+            for k in 0..n + 1 {
                 let t = u.t0 + (u.t1 - u.t0) * k as f64 / n as f64;
                 let q = eval::curve2_pt(&st.g, u.c2, t);
                 gap = gap.max(dist(eval::point(&st.g, s, q[0], q[1]), eval::curve_pt(&st.g, ed.c, t)));
@@ -102,7 +102,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
             if let Some(c2) = c2 {
                 let g = &st.g;
                 let mut gap: f64 = 0.0;
-                for i in 0..=8 {
+                for i in 0..8 + 1 {
                     let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0;
                     let q = eval::curve2_pt(g, c2, t);
                     gap = gap.max(dist(eval::point(g, s, q[0], q[1]), eval::curve_pt(g, ed.c, t)));
@@ -143,7 +143,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
             // next one is not unwrapped against it there
             let poles = matches!(g.surfs[s as usize], Surf::Sphere { .. } | Surf::Cone { .. } | Surf::Revolution { .. } | Surf::Nurbs(_));
             let mut lost = [false; 2];
-            for i in 0..=n {
+            for i in 0..n + 1 {
                 let t = t0 + (t1 - t0) * i as f64 / n as f64;
                 let q = eval::curve_pt(g, ed.c, t);
                 let (mut u, mut v, _) = eval::invert(g, s, q, prev.or(seed), [-1e5, 1e5, -1e5, 1e5]);
@@ -188,7 +188,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                         if let Some(&(tp, uvp, _)) = out.last() {
                             for m in [16usize, 128] {
                                 let mut w = uvp;
-                                for j in 1..=m {
+                                for j in 1..m + 1 {
                                     let tj = tp + (t - tp) * j as f64 / m as f64;
                                     let (a, b, _) = eval::invert(g, s, eval::curve_pt(g, ed.c, tj), Some(w), [-1e5, 1e5, -1e5, 1e5]);
                                     w = [a, b];
@@ -413,7 +413,7 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
         _ => 32,
     };
     let mut sgap: f64 = 0.0;
-    for i in 0..=n {
+    for i in 0..n + 1 {
         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
         sgap = sgap.max(dist(on(g, t).p, eval::curve_pt(g, ed.c, t)));
     }
@@ -438,8 +438,8 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
             // closest point in uv to the point's parameters (any periodic branch)
             let (u, v, _) = eval::invert(g, s, q, None, sbox);
             let mut best = (0.0, f64::MAX);
-            for ku in -1..=1 {
-                for kv in -1..=1 {
+            for ku in -1..1 + 1 {
+                for kv in -1..1 + 1 {
                     let w = [u + ku as f64 * per[0] - o[0], v + kv as f64 * per[1] - o[1]];
                     if (ku != 0 && per[0] == 0.0) || (kv != 0 && per[1] == 0.0) {
                         continue;
@@ -455,7 +455,7 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
         }
         let (lo, hi) = (dom[0], dom[1]);
         let mut best = (lo, f64::MAX);
-        for i in 0..=64 {
+        for i in 0..64 + 1 {
             let x = lo + (hi - lo) * i as f64 / 64.0;
             let d = dist(on(g, x).p, q);
             if d < best.1 {
@@ -491,7 +491,7 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
         let mut uv = Vec::with_capacity(2 * (m + 1));
         let mut gap: f64 = 0.0;
         let mut sp = s0;
-        for i in 0..=m {
+        for i in 0..m + 1 {
             let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / m as f64;
             let q = eval::curve_pt(g, ed.c, t);
             let x = if i == 0 { s0 } else if i == m { s1 } else { proj(g, q, sp + (s1 - s0) / m as f64, dom[0].min(s0.min(s1)), dom[1].max(s0.max(s1))) };

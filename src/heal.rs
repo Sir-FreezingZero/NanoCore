@@ -301,7 +301,7 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                     if c == NONE {
                         continue;
                     }
-                    for k in 0..=16 {
+                    for k in 0..16 + 1 {
                         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 16.0;
                         let q = eval::curve2_pt(&st.g, c, t);
                         // a degenerate edge stays at its vertex
@@ -408,7 +408,7 @@ fn carry(st: &mut Store, ne: S, s: u32, l: u32, o: S, same: bool, tol: f64) -> R
         let mut uv = Vec::with_capacity(2 * m + 2);
         let mut gap: f64 = 0.0;
         let mut prev = if same { od.t[0] } else { od.t[1] };
-        for i in 0..=m {
+        for i in 0..m + 1 {
             let t = nd.t[0] + (nd.t[1] - nd.t[0]) * i as f64 / m as f64;
             let q = eval::curve_pt(g, nd.c, t);
             // (o's parameter: Newton from the last sample's, a search of o's whole range
@@ -849,7 +849,7 @@ fn lift_missing(st: &mut Store, lp: &[S], s: u32, per: [f64; 2]) -> R<()> {
         Some(eval::curve2_pt(&st.g, c2, t))
     };
     let start = (0..n).find(|&k| !fresh[k]).unwrap_or(n - 1);
-    for j in 1..=n {
+    for j in 1..n + 1 {
         let k = (start + j) % n;
         if !fresh[k] {
             continue;

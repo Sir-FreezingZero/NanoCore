@@ -460,7 +460,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         loop {
             let mut t = Vec::with_capacity(m + 1);
             let mut secs: Vec<Section> = Vec::with_capacity(m + 1);
-            for k in 0..=m {
+            for k in 0..m + 1 {
                 let sk = s0 + (s1 - s0) * k as f64 / m as f64;
                 t.push(sk);
                 if k == 0 {

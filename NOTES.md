@@ -1574,3 +1574,26 @@ The program is for 3D modelling only, so engineering drawings left the core.
   21-33 s, OCCT 14 s): silhouette tracing calls surfaceEval ~280k times on the pipe tee.
   Not worked on further while drawings are parked.
 
+## 2026-12-20: faster large STEP imports
+
+Parity check first: with drawings and IGES out of the core's scope, everyday and regular
+modelling covers 32.5 of 33 features (98%; repair of messy imports partial). So: the
+one compute measure where OCCT still led, large imports in WebAssembly.
+- Profile (robot arm, native): 70% computing pcurves (the file has none), nearly all
+  point inversion on B-splines; a third of `newton_uv_ext` calls hit the 16-step cap.
+  They were points whose nearest surface point is on a side of the domain: Newton
+  stepped out, the clamp pulled back, and the unclamped step never fell below the
+  test. Now projected Newton: a parameter the step would take past a side stays there
+  and the other is solved alone (1D Newton); convergence on the step actually taken.
+  Native 1.89 -> 1.46 s. (Shared by every projection; regression unchanged.)
+- WebAssembly: 8% in a non-inlined `RangeInclusive::next` (`a..=b` loops are not inlined
+  at opt-level z and carry an end flag). All 84 `for x in a..=b` loops in src became
+  `a..b + 1` (no bound is a type's maximum): -1.8 KB.
+- Tried, no gain, reverted: reusing the previous round's samples in pcurve refinement
+  (few edges take a second round); seeding each sample's Newton by extrapolating the
+  last two (it already converges in 2-3 steps).
+- Results (wasm): robot arm 7.7 -> 4.1 s (OCCT 3.8 s); suspension 9.0 -> 5.2 s (OCCT
+  8.7 s). Exact mass of all solids 15.8 -> 11.5 s and 22.6 -> 14.5 s (OCCT 11 / 30 s).
+  Core 897,528 -> 895,756 bytes.
+- Remaining on the robot arm: B-spline basis and surface evaluation, half the time.
+

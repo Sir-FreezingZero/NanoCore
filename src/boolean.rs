@@ -224,8 +224,8 @@ fn in_poly(fi: &FInfo, uv: V2) -> bool {
         (true, false) => 0,
         (false, true) => 1,
         _ => {
-            for ku in -2i32..=2 {
-                for kv in -2i32..=2 {
+            for ku in -2i32..2 + 1 {
+                for kv in -2i32..2 + 1 {
                     if (ku != 0 && fi.per[0] == 0.0) || (kv != 0 && fi.per[1] == 0.0) {
                         continue;
                     }
@@ -252,7 +252,7 @@ fn in_poly(fi: &FInfo, uv: V2) -> bool {
         a[k] = acc;
         a[j] = l[0][j];
         let mut first = true;
-        for i in 0..=l.len() {
+        for i in 0..(l.len()) + 1 {
             let c = l[i % l.len()];
             if first {
                 first = false;

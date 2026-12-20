@@ -1077,8 +1077,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 let held = |d: [f64; 2]| polys[i].iter().filter(|q| crate::mass::winding_uv(&ring, [q[0] + d[0], q[1] + d[1]]) != 0).count();
                 let mut best = ([0.0, 0.0], held([0.0, 0.0]));
-                for a in -span(0)..=span(0) {
-                    for b in -span(1)..=span(1) {
+                for a in -span(0)..(span(0)) + 1 {
+                    for b in -span(1)..(span(1)) + 1 {
                         let d = [a as f64 * per[0], b as f64 * per[1]];
                         let n = held(d);
                         if n > best.1 {
@@ -1190,7 +1190,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             let n = 64;
             let mut prev = (ed.t[0], d(u, ed.t[0]));
-            for i in 1..=n {
+            for i in 1..n + 1 {
                 let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
                 let x = d(u, t);
                 let span = ed.t[1] - ed.t[0];
@@ -1271,7 +1271,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             for &e in self.st.kids(*w) {
                 let c = self.st.pcurve(e, s)?[0];
                 let ed = &self.st.e[e.i()];
-                for k in 0..=8 {
+                for k in 0..8 + 1 {
                     let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 8.0;
                     let q = eval::curve2_pt(&self.st.g, c, t);
                     let d = eval::surf(&self.st.g, s, q[0], q[1]);
@@ -1379,7 +1379,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 let mut ws = Vec::with_capacity(m);
                 for j in 0..m {
                     let mut acc = [0.0; 4];
-                    for r in 0..=p {
+                    for r in 0..p + 1 {
                         let ii = i - p + r;
                         let idx = if dirk == 0 { ii * nv + j } else { j * nv + ii };
                         let w = if h.rational { g.reals[wo + idx] } else { 1.0 };
@@ -1467,7 +1467,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     if i.map_or(false, |x| x != *li) {
                         continue;
                     }
-                    for j in -2..=2 {
+                    for j in -2..2 + 1 {
                         let u = uc + j as f64 * pk;
                         for q in 0..poly.len() {
                             let (a, b) = (poly[q], poly[(q + 1) % poly.len()]);
@@ -1623,7 +1623,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             let ed = self.st.e[u.e.i()];
                             let n = 64;
                             let mut prev: Option<V2> = None;
-                            for i in 0..=n {
+                            for i in 0..n + 1 {
                                 let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
                                 let mut q = eval::curve2_pt(&self.st.g, u.c2, t);
                                 q = [q[0] + u.sh[0], q[1] + u.sh[1]];
@@ -1786,7 +1786,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                         l.rotate_left(ic);
                         let poly = self.loop_poly(&l);
                         let p0 = self.ends(&l[0])[0];
-                        for j in 0..=48 {
+                        for j in 0..48 + 1 {
                             let u1 = p0[0] + per[0] * (j as f64 / 48.0 - 0.5);
                             let q = [u1, vp];
                             let len2 = (q[0] - p0[0]) * (q[0] - p0[0]) + (q[1] - p0[1]) * (q[1] - p0[1]);
@@ -1805,7 +1805,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                                     }
                                 }
                                 for h in &holes {
-                                    for jj in -2..=2 {
+                                    for jj in -2..2 + 1 {
                                         let o = jj as f64 * per[0];
                                         for i in 0..h.len() {
                                             let (c, d) = ([h[i][0] + o, h[i][1]], [h[(i + 1) % h.len()][0] + o, h[(i + 1) % h.len()][1]]);
@@ -2659,7 +2659,7 @@ pub(crate) fn rough_box(st: &Store, s: S) -> [f64; 6] {
         if ed.c == NONE {
             continue;
         }
-        for i in 0..=8 {
+        for i in 0..8 + 1 {
             add(eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0));
         }
     }

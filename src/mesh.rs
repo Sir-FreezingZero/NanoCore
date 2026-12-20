@@ -636,7 +636,7 @@ fn untangle(st: &Store, root: S, eslot: &crate::build::M, ets: &mut [Vec<f64>]) 
     }
     // the last round only records the samples of the final edges
     const ROUNDS: usize = 12;
-    for round in 0..=ROUNDS {
+    for round in 0..ROUNDS + 1 {
         let mut req: Vec<u64> = Vec::new();
         // (face, use, sample, new (u, v)) for crossings within tolerance
         let mut nudge: Vec<(u32, u32, u32, V2)> = Vec::new();
@@ -966,7 +966,7 @@ pub fn tessellate(st: &Store, root: S, defl: f64, ang: f64) -> R<Mesh> {
             if j1 < 1.0 || nvr == 0 {
                 continue;
             }
-            for j in j0..=j1 as usize {
+            for j in j0..(j1 as usize) + 1 {
                 rows[j].push(k as u32);
             }
         }

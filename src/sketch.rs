@@ -57,7 +57,7 @@ impl Seg {
     fn len(&self, g: &Geo) -> f64 {
         let mut l = 0.0;
         let mut q = self.p0(g);
-        for i in 1..=32 {
+        for i in 1..32 + 1 {
             let p = self.at(g, i as f64 / 32.0).0;
             l += dist(p, q);
             q = p;
@@ -533,7 +533,7 @@ fn at_length(g: &Geo, s: &Seg, l: f64, back: bool) -> Option<f64> {
     let k = 512;
     let mut acc = alloc::vec![0.0; k + 1];
     let mut q = s.p0(g);
-    for i in 1..=k {
+    for i in 1..k + 1 {
         let p = s.at(g, i as f64 / k as f64).0;
         acc[i] = acc[i - 1] + dist(p, q);
         q = p;

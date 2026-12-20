@@ -16,9 +16,9 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 898 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 896 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 390 KB against 17.9 MB.
+  downloads it: 389 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
   loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
@@ -59,11 +59,11 @@ number here can be measured again.
 
 ## Where Nano is worse
 
-- **Large imported STEP files are slower** in the WebAssembly build: a 4,121-face robot
-  arm imports in 6.5 s against OCCT's 3.8 s, a 10,504-face suspension in 9.3 s against
-  8.7 s. Native Nano takes 1.7 s and 2.4 s; the shipped build is compiled for size
-  first, and B-spline evaluation dominates these files. Exact mass properties of all the
-  robot arm's solids take 17 s against OCCT's 11 s (its default mode: 0.9 s).
+- **One large imported STEP file is a little slower** in the WebAssembly build: a
+  4,121-face robot arm imports in 4.1 s against OCCT's 3.8 s (a 10,504-face suspension:
+  5.2 s against 8.7 s, faster). Native Nano takes 1.5 s and 2.1 s; B-spline evaluation
+  dominates these files. Exact mass properties of all the robot arm's solids take 12 s
+  against OCCT's 11 s (its default mode: 0.9 s).
 - **Mass properties against OCCT's default mode:** close at the median (0.82 against
   0.75 ms) and slower on 60 of 118 parts. Where a part carries long fitted curves or the
   offset of a rolling-ball fillet, Nano integrates them exactly, span by span: a shelled
@@ -120,10 +120,10 @@ meshing it and 3.4× faster on an 8-groove cut (43 ms against 146 ms).
 | | Robot arm (4,121 faces) | | Suspension (10,504 faces) | |
 |---|---|---|---|---|
 | | Nano | OCCT | Nano | OCCT |
-| Import | 6.5 s | 3.8 s | 9.3 s | 8.7 s |
+| Import | 4.1 s | 3.8 s | 5.2 s | 8.7 s |
 | Valid solids | 60 of 60 | 61 of 61 | 211 of 211 | 202 of 211 |
-| Check all solids | 0.8 s | 1.4 s | 2.3 s | 5.1 s |
-| Exact mass, all solids | 17 s | 11 s | 21 s | 30 s |
+| Check all solids | 0.8 s | 1.4 s | 1.4 s | 5.1 s |
+| Exact mass, all solids | 12 s | 11 s | 14 s | 30 s |
 | Process memory, peak | 163 MB | 366 MB | 210 MB | 397 MB |
 | Kernel memory, peak | 59 MB | not separable | 125 MB | not separable |
 
@@ -190,8 +190,8 @@ Nano.
 
 | What | OCCT | Nano |
 |---|---|---|
-| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 898 KB |
-| Same, gzipped | 17.9 MB | 390 KB |
+| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 896 KB |
+| Same, gzipped | 17.9 MB | 389 KB |
 | STEP files, 118 parts | 7.90 MB | 7.00 MB (74% of OCCT's at the median, smaller on 99) |
 | Native files, 118 parts, geometry only | 2.85 MB text, 2.36 MB binary | 2.17 MB (75% of OCCT's binary at the median, smaller on 98) |
 
@@ -246,9 +246,9 @@ cases.
 
 ## What would close the gaps
 
-1. Faster large STEP imports in WebAssembly (B-spline basis evaluation is still a third
-   of the time; samples are taken again in each refinement round), and faster exact mass
-   properties on faces bounded by long fitted pcurves (the robot arm's remaining 17 s).
+1. Faster large STEP imports in WebAssembly (B-spline basis and surface evaluation are
+   half of the time), and faster exact mass properties on faces bounded by long fitted
+   pcurves (the robot arm's 12 s).
 2. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
 3. STEP curves written to the model's tolerance, for smaller files.
 4. Broader repair of messy imported files.
