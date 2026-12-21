@@ -258,10 +258,21 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     // the chain in order: (edge, forward?) with vertices between; an open chain starts at
     // one of its ends (a vertex of one chain edge)
     let n = chain.len();
-    let ends: Vec<(usize, bool)> = (0..n).flat_map(|k| [(k, true), (k, false)]).filter(|&(k, f)| {
-        let v = st.e[chain[k].i()].v[if f { 0 } else { 1 }];
-        chain.iter().map(|c| st.e[c.i()].v.iter().filter(|&&x| x == v).count()).sum::<usize>() == 1
-    }).collect();
+    let mut ends: Vec<(usize, bool)> = Vec::new();
+    for k in 0..n {
+        for f in [true, false] {
+            let v = st.e[chain[k].i()].v[if f { 0 } else { 1 }];
+            let mut uses = 0;
+            for c in chain {
+                for &x in &st.e[c.i()].v {
+                    uses += (x == v) as usize;
+                }
+            }
+            if uses == 1 {
+                ends.push((k, f));
+            }
+        }
+    }
     let open = !ends.is_empty();
     if open && ends.len() != 2 {
         return Err(unsup(chain[0].0, 10.0));
@@ -401,10 +412,8 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     }
     let total = sb[n];
     let at = |s_: f64| -> (S, f64) {
-        let mut x = if open { s_.clamp(0.0, total) } else { s_ % total };
-        if x < 0.0 {
-            x += total;
-        }
+        // a closed chain wraps into [0, total]
+        let x = if open { s_.clamp(0.0, total) } else { s_ - crate::math::floor(s_ / total) * total };
         let i = (0..n).find(|&i| x <= sb[i + 1]).unwrap_or(n - 1);
         let (e, f) = ord[i];
         let ed = st.e[e.i()];

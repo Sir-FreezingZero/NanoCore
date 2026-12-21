@@ -429,10 +429,14 @@ pub fn line_surf_n(g: &Geo, o: V3, d: V3, t0: f64, t1: f64, s: u32, tol: f64, n:
     let rs = roots(&mut |t| fval(g, s, madd(o, d, t), &mut hint).0, t0, t1, n, tol);
     // a root off the surface is where the distance to a bounded surface jumps sign (its
     // nearest point leaving a side), not a crossing
-    rs.into_iter()
-        .map(|(t, tg)| hit_at(g, s, madd(o, d, t), t, tg))
-        .filter(|h| dist(eval::point(g, s, h.uv[0], h.uv[1]), h.p) <= (100.0 * tol).max(1e-9 * (1.0 + len(h.p))))
-        .collect()
+    let mut out = Vec::new();
+    for (t, tg) in rs {
+        let h = hit_at(g, s, madd(o, d, t), t, tg);
+        if dist(eval::point(g, s, h.uv[0], h.uv[1]), h.p) <= (100.0 * tol).max(1e-9 * (1.0 + len(h.p))) {
+            out.push(h);
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ curve / curve

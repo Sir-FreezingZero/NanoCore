@@ -81,7 +81,7 @@ pub fn polygon(st: &mut Store, pts: &[V3], closed: bool) -> R<S> {
     if pts.len() < 2 {
         return fail(Code::InvalidArg, NONE, pts.len() as f64);
     }
-    let vs: Vec<S> = pts.iter().map(|p| st.vertex(*p, 0.0)).collect::<R<_>>()?;
+    let vs = st.vertices(pts)?;
     let n = if closed { vs.len() } else { vs.len() - 1 };
     let mut es = Vec::with_capacity(n);
     for i in 0..n {

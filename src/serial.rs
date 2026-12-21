@@ -358,7 +358,11 @@ impl Rd<'_> {
         if n > (self.b.len() - self.i) / 8 {
             return fail(Code::Parse, NONE, self.i as f64);
         }
-        (0..n).map(|_| self.f()).collect()
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            v.push(self.f()?);
+        }
+        Ok(v)
     }
     fn frame(&mut self) -> R<Frame> {
         let o = self.fs::<3>()?;

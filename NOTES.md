@@ -1714,3 +1714,27 @@ tools/brep_view.py, B-rep renders before and after).
   1e-3 on 440), none lost; all 918 cases 338 s (was 1,099 s), median 8 ms, slowest 53 s
   (a failing branch-pipe case; two pipe-wall holes that heal take 44-46 s).
 
+
+## 2026-12-21: size pass back under 900 KB
+
+Package 915,879 -> 898,211 bytes (nano.wasm 900,873 -> 883,205; gzip 396,735 -> 389,637);
+no behaviour change.
+- wasm-opt `--low-memory-unused` (-6.0 KB): the stack takes the first 1 MB and data
+  follows it, so addresses below 1024 are only reached by a stack overflow, which is
+  already fatal; constant pointer offsets fold into load/store offsets.
+- A float `%` (closed-chain wrap in rollball) pulled in libm's exact fmod with 128-bit
+  integer helpers (-2.1 KB): replaced by `x - floor(x / total) * total`; the chain lookup
+  takes x in [0, total].
+- `math::sort_by` applies the order in place by following the permutation (no gathered
+  copy per element type).
+- Result-collecting iterators (`collect::<R<Vec<_>>>`, a try_process + GenericShunt
+  instance each) became loops with `?`; `Store::vertices` for the four vertex lists.
+- A few large filter/map/flat_map chains became loops (rollball chain ends, STEP
+  close_wraps hole spans and loop polygons, line_surf_n hits); the section reversal in
+  loft is one closure. Sharing closures in `query::distance` made it larger (inlined
+  twice) and was not kept. opt-level "s" was tried: 1,054,817 bytes, not kept.
+- Measured and kept as they are: `blend::direct` (in-place fillets, 78.5 KB incl. what it
+  inlines) is the fillet speed advantage; removing it would leave 822 KB but every
+  fillet would go through the Boolean.
+- Tests: test_all as before (the same two large-assembly volume tolerances as the last
+  report), regression 20/20 same, JS 12/12, defeature hand tests unchanged.

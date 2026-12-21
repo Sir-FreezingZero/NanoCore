@@ -339,7 +339,10 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
             }
         }
         th.push(th[0] + sg * TAU);
-        secs[i] = (0..k).map(|j| fit::to_hc(&st.g, ed.c, th[j], th[j + 1])).collect::<R<Vec<_>>>()?;
+        secs[i].clear();
+        for j in 0..k {
+            secs[i].push(fit::to_hc(&st.g, ed.c, th[j], th[j + 1])?);
+        }
         tags[i] = alloc::vec![ed.tag; k];
     }
     if secs.iter().any(|s| s.len() != k) {
@@ -351,8 +354,10 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
             let (c0, c1) = (centroid(&secs[i - 1]), centroid(&secs[i]));
             let p0: Vec<V3> = secs[i - 1].iter().map(|h| sub(h.point(0.0), c0)).collect();
             let mut best = (f64::MAX, 0usize, false);
+            // the section run the other way: curves in reverse order, each reversed
+            let back = |v: &[Hc]| -> Vec<Hc> { v.iter().rev().map(|h| h.rev()).collect() };
             for rev in [false, true] {
-                let cand: Vec<Hc> = if rev { secs[i].iter().rev().map(|h| h.rev()).collect() } else { secs[i].clone() };
+                let cand: Vec<Hc> = if rev { back(&secs[i]) } else { secs[i].clone() };
                 for r in 0..k {
                     let d: f64 = (0..k).map(|j| dist(p0[j], sub(cand[(j + r) % k].point(0.0), c1))).sum();
                     if d < best.0 - 1e-12 {
@@ -362,7 +367,7 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
             }
             let (_, r, rev) = best;
             if rev {
-                secs[i] = secs[i].iter().rev().map(|h| h.rev()).collect();
+                secs[i] = back(&secs[i]);
                 tags[i].reverse();
             }
             secs[i].rotate_left(r);

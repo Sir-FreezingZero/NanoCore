@@ -303,6 +303,15 @@ impl Store {
 
     // ------------------------------------------------------------ builders
 
+    /// A vertex at each point (tolerance 0).
+    pub fn vertices(&mut self, ps: &[V3]) -> R<Vec<S>> {
+        let mut out = Vec::with_capacity(ps.len());
+        for &p in ps {
+            out.push(self.vertex(p, 0.0)?);
+        }
+        Ok(out)
+    }
+
     pub fn vertex(&mut self, p: V3, tol: f64) -> R<S> {
         if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) || !(tol >= 0.0) || !tol.is_finite() {
             return fail(Code::InvalidArg, NONE, 0.0);

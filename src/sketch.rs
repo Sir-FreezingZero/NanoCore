@@ -433,7 +433,10 @@ pub fn offset2d(st: &mut Store, s: S, d: f64, join: Join, normal: Option<V3>) ->
         if loops.is_empty() {
             return fail(Code::Degenerate, s.0, d);
         }
-        let wires: Vec<S> = loops.iter().map(|l| make_wire(st, l, tol)).collect::<R<_>>()?;
+        let mut wires: Vec<S> = Vec::new();
+        for l in &loops {
+            wires.push(make_wire(st, l, tol)?);
+        }
         if !is_face {
             return if wires.len() == 1 { Ok(wires[0]) } else { st.compound(&wires) };
         }

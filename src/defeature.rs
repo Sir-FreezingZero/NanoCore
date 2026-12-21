@@ -147,7 +147,10 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     let bsurf: Vec<u32> = st.explore(bx, Kind::Face).iter().map(|f| st.f[f.i()].s).collect();
     let fsurf: Vec<u32> = feat.iter().map(|f| st.f[f.i()].s).collect();
     // the neighbours as they are, to tell their own pieces from their extensions
-    let ninfo: Vec<boolean::FInfo> = nbrs.iter().map(|&a| boolean::finfo(st, a, 0, tol)).collect::<R<_>>()?;
+    let mut ninfo: Vec<boolean::FInfo> = Vec::new();
+    for &a in nbrs {
+        ninfo.push(boolean::finfo(st, a, 0, tol)?);
+    }
     let mut found = false;
     for c in st.explore(cells, Kind::Solid) {
         let uses = mass::face_uses(st, c);

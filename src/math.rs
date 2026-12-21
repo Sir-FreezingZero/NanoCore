@@ -367,8 +367,15 @@ pub fn sort_by<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool) {
         return;
     }
     let ix = order(v.len(), &|a, b| less(&v[a], &v[b]));
-    let s: alloc::vec::Vec<T> = ix.iter().map(|&i| v[i as usize]).collect();
-    v.copy_from_slice(&s);
+    // apply in place: position k takes the element first at ix[k]; elements already
+    // placed were swapped away, so follow the permutation until an unplaced position
+    for k in 0..ix.len() {
+        let mut j = ix[k] as usize;
+        while j < k {
+            j = ix[j] as usize;
+        }
+        v.swap(k, j);
+    }
 }
 
 /// Sort then remove duplicates.

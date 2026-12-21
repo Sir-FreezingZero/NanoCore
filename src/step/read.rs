@@ -1448,18 +1448,27 @@ impl<'a, 'b> Reader<'a, 'b> {
             let (lb, nb) = (wrap[1].0, wrap[1].2);
             // parameter intervals of the other loops (holes): a seam through one would
             // cross it
-            let holes: Vec<(f64, f64)> = (0..uses.len())
-                .filter(|&i| i != la && i != lb && !uses[i].is_empty())
-                .map(|i| {
-                    let poly = self.loop_poly(&uses[i]);
-                    (poly.iter().map(|q| q[k]).fold(f64::INFINITY, min), poly.iter().map(|q| q[k]).fold(-f64::INFINITY, max))
-                })
-                .collect();
+            let mut holes: Vec<(f64, f64)> = Vec::new();
+            for (i, u) in uses.iter().enumerate() {
+                if i != la && i != lb && !u.is_empty() {
+                    let (mut lo, mut hi) = (f64::INFINITY, -f64::INFINITY);
+                    for q in self.loop_poly(u) {
+                        lo = min(lo, q[k]);
+                        hi = max(hi, q[k]);
+                    }
+                    holes.push((lo, hi));
+                }
+            }
             let pk = per[k];
             let _ = &holes;
             // every loop's polyline: an iso seam must not cross any of them between its
             // ends (loops need not be monotone in the periodic parameter)
-            let polys: Vec<(usize, Vec<V2>)> = (0..uses.len()).filter(|&i| !uses[i].is_empty()).map(|i| (i, self.loop_poly(&uses[i]))).collect();
+            let mut polys: Vec<(usize, Vec<V2>)> = Vec::new();
+            for (i, u) in uses.iter().enumerate() {
+                if !u.is_empty() {
+                    polys.push((i, self.loop_poly(u)));
+                }
+            }
             // values of the other parameter where loop i crosses iso line `uc`
             let cuts = |i: Option<usize>, uc: f64| -> Vec<f64> {
                 let mut out = Vec::new();
@@ -2022,7 +2031,10 @@ impl<'a, 'b> Reader<'a, 'b> {
         if groups.len() == 1 && shells.len() == 1 {
             return Ok(shells.to_vec());
         }
-        let pieces: Vec<S> = groups.iter().map(|g| self.st.shell(&g.1)).collect::<R<_>>()?;
+        let mut pieces: Vec<S> = Vec::new();
+        for g in &groups {
+            pieces.push(self.st.shell(&g.1)?);
+        }
         // depth: how many other pieces hold this one (ray parity, whatever their
         // orientation). A piece may touch another (a cavity's wall on the body's face, its
         // vertices on the body's edges, a cap flush with a face round an opening): its

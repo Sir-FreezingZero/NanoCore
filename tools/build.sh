@@ -12,7 +12,7 @@ export RUSTC_BOOTSTRAP=1
 cargo build --profile wasm --target wasm32-unknown-unknown -Zbuild-std=core,alloc -Zbuild-std-features=optimize_for_size --lib -q
 RAW=target/wasm32-unknown-unknown/wasm/nano_kernel.wasm
 mkdir -p dist
-OPT="-Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --converge --flatten --rereloop -Oz --converge"
+OPT="-Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --low-memory-unused --converge --flatten --rereloop -Oz --converge"
 wasm-opt $OPT --debuginfo "$RAW" -o dist/nano.names.wasm
 wasm-opt $OPT --strip-debug --strip-producers --strip-target-features "$RAW" -o dist/nano.wasm
 if command -v npx >/dev/null && [ -d tools/node_modules/terser ]; then

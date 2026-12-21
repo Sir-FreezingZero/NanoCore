@@ -370,7 +370,7 @@ fn profile(sec: &Sec, b: Blend, e: S) -> R<Vec<(V2, Option<V2>)>> {
 
 /// Planar face from a 2D profile mapped into 3D by `map`.
 fn profile_face(st: &mut Store, prof: &[(V2, Option<V2>)], lines: &[bool], map: &dyn Fn(V2) -> V3) -> R<S> {
-    let vs: Vec<S> = prof.iter().map(|(p, _)| st.vertex(map(*p), 0.0)).collect::<R<Vec<S>>>()?;
+    let vs = st.vertices(&prof.iter().map(|(p, _)| map(*p)).collect::<Vec<V3>>())?;
     let mut es = Vec::new();
     for k in 0..prof.len() {
         let (a, b) = (vs[k], vs[(k + 1) % vs.len()]);
@@ -408,7 +408,7 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
     if pts.len() < 4 {
         return fail(Code::Degenerate, NONE, pts.len() as f64);
     }
-    let vs: Vec<S> = pts.iter().map(|p| st.vertex(*p, 0.0)).collect::<R<Vec<S>>>()?;
+    let vs = st.vertices(&pts)?;
     let mut edges: Vec<((usize, usize), S)> = Vec::new();
     let mut faces = Vec::new();
     for (nrm, h) in planes {
@@ -3113,7 +3113,10 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
             let sect = crate::boolean::boolean(st, crate::boolean::Op::Section, &[solid, tool], 0.0);
             if let Ok(sect) = sect {
                 let tol = st.tol.lin;
-                let infos: Vec<crate::boolean::FInfo> = ends.iter().map(|f| crate::boolean::finfo(st, *f, 0, tol)).collect::<R<Vec<_>>>()?;
+                let mut infos: Vec<crate::boolean::FInfo> = Vec::new();
+                for &f in &ends {
+                    infos.push(crate::boolean::finfo(st, f, 0, tol)?);
+                }
                 for x in st.explore(sect, Kind::Edge) {
                     let xd = st.e[x.i()];
                     if xd.c == NONE {
