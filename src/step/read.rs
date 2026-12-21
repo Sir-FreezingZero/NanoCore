@@ -48,6 +48,11 @@ pub struct Reader<'a, 'b> {
     pieces: Vec<Vec<S>>,
     /// the file's distance uncertainty (mm), 0 if none
     uncert: f64,
+    /// placement the geometry being read is put in as it is read (points, directions and
+    /// lengths): an assembly's parts are built where they go, not built and copied
+    tr: Tr,
+    /// items read so far: (item id, its shape, the placement it was read in)
+    placed: Vec<(u32, S, Tr)>,
     /// edge splits a face's assembly asked for (edge, parameter), applied before it is
     /// assembled again
     want_split: Vec<(S, f64)>,
@@ -82,7 +87,7 @@ fn perr(id: u32) -> Error {
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -183,13 +188,17 @@ impl<'a, 'b> Reader<'a, 'b> {
         if c.len() < 2 {
             return fail(Code::Parse, id, 1.0);
         }
-        Ok([c[0] * self.len, c[1] * self.len, c.get(2).copied().unwrap_or(0.0) * self.len])
+        Ok(self.tr.pt([c[0] * self.len, c[1] * self.len, c.get(2).copied().unwrap_or(0.0) * self.len]))
+    }
+    /// The length unit in the placement read in (mm per file unit).
+    fn lu(&self) -> f64 {
+        self.len * self.tr.factor()
     }
     fn dir(&self, id: u32) -> R<V3> {
         let a = self.args(id)?;
         let c = self.nums(&a[1]);
         let d = [c[0], c.get(1).copied().unwrap_or(0.0), c.get(2).copied().unwrap_or(0.0)];
-        unit(d, 0.0).ok_or(Error::new(Code::Degenerate, id, 0.0))
+        unit(d, 0.0).map(|d| self.tr.udir(d)).ok_or(Error::new(Code::Degenerate, id, 0.0))
     }
     fn ax3(&self, id: u32) -> R<Frame> {
         let a = self.args(id)?;
@@ -223,7 +232,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let e = self.ent(id)?;
         let p = self.p;
         let a = p.args(e);
-        let g_len = self.len;
+        let g_len = self.lu();
         let c = match p.name(e) {
             b"LINE" => {
                 let o = self.pt(p.rf(&a[1]))?;
@@ -288,7 +297,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let e = self.ent(id)?;
         let p = self.p;
         let a = p.args(e);
-        let l = self.len;
+        let l = self.lu();
         let s = match p.name(e) {
             b"PLANE" => {
                 let f = self.ax3(p.rf(&a[1]))?;
@@ -561,7 +570,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let Some(slot) = self.fpc_map.get(e.idx()) else { return Ok(None) };
         let Some(sid) = self.face_sid.get(s) else { return Ok(None) };
         let unit_scale = match self.st.g.surfs[s as usize] {
-            Surf::Plane { .. } => self.len,
+            Surf::Plane { .. } => self.lu(),
             Surf::Nurbs(_) => 1.0,
             _ => return Ok(None),
         };
@@ -693,10 +702,11 @@ impl<'a, 'b> Reader<'a, 'b> {
         let f = self.st.face(s, &wires, 0.0)?;
         // wires crossing in (u, v) within the file's uncertainty of a vertex (dirty
         // trims): the vertex tolerance grows to cover the crossing, as shape healing does
-        if self.uncert > 0.0 {
+        let uncert = self.uncert * self.tr.factor();
+        if uncert > 0.0 {
             if let Ok(us) = crate::mass::uses(self.st, f) {
                 for (_, v, d, _) in crate::valid::crossings_n(self.st, f, &us, 2) {
-                    if v != NONE && d <= self.uncert {
+                    if v != NONE && d <= uncert {
                         self.raise_vtol(S::new(Kind::Vertex, v), d * 1.01);
                     }
                 }
@@ -1996,7 +2006,10 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// as it is.
     pub(crate) fn nested(&mut self, shells: &[S]) -> R<Vec<S>> {
         // connected pieces: faces sharing an edge (union-find over face indices)
-        let faces: Vec<S> = shells.iter().flat_map(|sh| self.st.kids(*sh).to_vec()).collect();
+        let mut faces: Vec<S> = Vec::new();
+        for sh in shells {
+            faces.extend_from_slice(self.st.kids(*sh));
+        }
         let n = faces.len();
         let mut up: Vec<usize> = (0..n).collect();
         fn root(up: &mut [usize], mut i: usize) -> usize {
@@ -2503,6 +2516,27 @@ impl<'a, 'b> Reader<'a, 'b> {
         self.finish(out)
     }
 
+    /// Item iid placed by tr. The first placement reads it in place; a later one copies
+    /// the first. A mirroring placement reads it as given and copies it mirrored (a
+    /// reflection turns surfaces inside out, which the copy deals with).
+    fn item_at(&mut self, iid: u32, tr: &Tr) -> R<Option<S>> {
+        if let Some(&(_, s, t0)) = self.placed.iter().find(|x| x.0 == iid) {
+            return Ok(Some(if t0 == *tr { s } else { xform::shape(self.st, s, &compose(tr, &inverse(&t0)))? }));
+        }
+        let direct = !tr.improper();
+        let rt = if direct { *tr } else { Tr::ID };
+        if rt != self.tr {
+            // entities read so far are in another placement: none is reused in this one
+            self.tr = rt;
+            self.cache = IdMap::new(64);
+        }
+        let Some(s) = self.item(iid)? else { return Ok(None) };
+        self.paint()?;
+        let s = if direct { s } else { xform::shape(self.st, s, tr)? };
+        self.placed.push((iid, s, *tr));
+        Ok(Some(s))
+    }
+
     /// The shapes of representation group g placed by tr: its own items and its child
     /// products, as one node (a compound unless it is a single item), named after its
     /// product.
@@ -2548,10 +2582,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                     }
                     continue;
                 }
-                if let Some(s) = self.item(iid)? {
-                    self.paint()?;
-                    let placed = if tr == Tr::ID { s } else { xform::shape(self.st, s, &tr)? };
-                    items.push(placed);
+                if let Some(s) = self.item_at(iid, &tr)? {
+                    items.push(s);
                 }
             }
         }
@@ -2735,6 +2767,19 @@ pub fn frames_tr(a: &Frame, b: &Frame) -> Tr {
 }
 
 /// a after b: x -> a(b(x)).
+/// The inverse of a similarity.
+fn inverse(a: &Tr) -> Tr {
+    let k2 = dot(a.m[0], a.m[0]);
+    let mut m = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = a.m[j][i] / k2;
+        }
+    }
+    let r = Tr { m, t: [0.0; 3] };
+    Tr { m, t: scale(r.dir(a.t), -1.0) }
+}
+
 pub fn compose(a: &Tr, b: &Tr) -> Tr {
     let mut m = [[0.0; 3]; 3];
     for i in 0..3 {

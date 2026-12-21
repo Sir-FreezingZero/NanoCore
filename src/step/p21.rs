@@ -295,7 +295,15 @@ impl<'a> P21<'a> {
             Some(k) => k + 5,
             None => return fail(Code::Parse, NONE, 0.0),
         };
-        let mut p = P21 { src, vals: Vec::new(), ents: Vec::new(), map: IdMap::new(src.len() / 64) };
+        // sized once: every value ends at a ',' or ')' (a typed one takes a second slot,
+        // a sixteenth more covers those) and every instance at a ';'. Grown by doubling,
+        // the arena would be copied at each step and end up to twice the size it needs.
+        let (mut nv, mut ne) = (0usize, 0usize);
+        for &b in &src[data..] {
+            nv += (b == b',' || b == b')') as usize;
+            ne += (b == b';') as usize;
+        }
+        let mut p = P21 { src, vals: Vec::with_capacity(nv + nv / 16 + 16), ents: Vec::with_capacity(ne + 16), map: IdMap::new(ne) };
         let mut lx = Lx { s: src, i: data };
         let mut stack: Vec<V> = Vec::new();
         loop {

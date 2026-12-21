@@ -116,6 +116,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     }
                     return Ok(c2);
                 }
+                st.g.pop_c2(c2);
             }
         }
         let g = &st.g;
@@ -352,8 +353,11 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                 err = err.max(dist(eval::point(g, s, uv[0], uv[1]), eval::curve_pt(g, ed.c, t)));
             }
             let err = err.max(sgap);
-            if best.map_or(true, |b| err < b.1) {
-                best = Some((c2, err));
+            // only the best trial is kept: the others leave no geometry behind
+            match best {
+                Some(b) if err >= b.1 => st.g.pop_c2(c2),
+                Some(b) => best = Some((st.g.supersede_c2(b.0, c2), err)),
+                None => best = Some((c2, err)),
             }
             if err <= etol.max(1.5 * sgap) || n > 2048 {
                 break;

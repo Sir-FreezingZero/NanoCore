@@ -23,8 +23,8 @@ number here can be measured again.
   loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
   Nano's own working memory peaked at 3.5 MB on the heaviest test part (0.4 MB on a
-  typical one). On the two large STEP files the whole process peaked at 163 and 210 MB,
-  against OCCT's 366 and 397 MB.
+  typical one). On the two large STEP files the whole process peaked at 154 and 182 MB,
+  against OCCT's 362 and 396 MB (re-run 21 December 2026).
 - **More parts built:** of 127 test parts, Nano built 126 valid solids and OCCT 118. OCCT
   failed on 8 parts that Nano built (invalid on 4, crashed on 2). Nano built every part
   that OCCT built.
@@ -61,8 +61,8 @@ number here can be measured again.
 ## Where Nano is worse
 
 - **One large imported STEP file is a little slower** in the WebAssembly build: a
-  4,121-face robot arm imports in 4.1-5.6 s (runs vary on this machine) against OCCT's
-  3.8 s (a 10,504-face suspension: 5.2-5.5 s against 8.7 s, faster). Native Nano takes 1.5 s and 2.1 s; B-spline evaluation
+  4,121-face robot arm imports in 3.5 s against OCCT's 3.3 s, both measured on 21
+  December 2026 (a 10,504-face suspension: 4.8 s against 7.2 s, faster). Native Nano takes 1.5 s and 2.1 s; B-spline evaluation
   dominates these files. Exact mass properties of all the robot arm's solids take 12 s
   against OCCT's 11 s (its default mode: 0.9 s).
 - **Mass properties against OCCT's default mode:** close at the median (0.82 against
@@ -121,12 +121,15 @@ meshing it and 3.4× faster on an 8-groove cut (43 ms against 146 ms).
 | | Robot arm (4,121 faces) | | Suspension (10,504 faces) | |
 |---|---|---|---|---|
 | | Nano | OCCT | Nano | OCCT |
-| Import | 4.1-5.6 s | 3.8 s | 5.2-5.5 s | 8.7 s |
+| Import | 3.5 s | 3.3 s | 4.8 s | 7.2 s |
 | Valid solids | 60 of 60 | 61 of 61 | 211 of 211 | 202 of 211 |
-| Check all solids | 0.8 s | 1.4 s | 1.4 s | 5.1 s |
-| Exact mass, all solids | 10-12 s | 11 s | 14-19 s | 30 s |
-| Process memory, peak | 163 MB | 366 MB | 210 MB | 397 MB |
-| Kernel memory, peak | 59 MB | not separable | 125 MB | not separable |
+| Check all solids | 0.6 s | 1.2 s | 1.3 s | 4.1 s |
+| Exact mass, all solids | 9.0 s | 10.7 s | 13.3 s | 26.9 s |
+| Process memory, peak | 154 MB | 362 MB | 182 MB | 396 MB |
+| Kernel memory, peak | 60 MB | not separable | 82 MB | not separable |
+
+(Both kernels re-run on 21 December 2026, one after the other, after the import memory
+work; earlier runs on this machine were up to 1.5 times slower for both.)
 
 OCCT's robot arm has one solid more: a shell in the file lists the same 10 faces twice,
 and OCCT's healing makes a second solid of it.

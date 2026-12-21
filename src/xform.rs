@@ -54,9 +54,12 @@ impl Tr {
         let r = Tr { m, t: [0.0; 3] };
         Tr { m, t: sub(o, r.dir(o)) }
     }
-    /// Scale factor of a similarity.
+    /// Scale factor of a similarity: exactly 1 for a rotation, whose rows computed in
+    /// floating point are of length 1 only to a few ulps (no copy then rescales lengths,
+    /// parameters and 2D curves by 1 + 1e-16).
     pub fn factor(&self) -> f64 {
-        len(self.m[0])
+        let k = len(self.m[0]);
+        if abs(k - 1.0) <= 1e-12 { 1.0 } else { k }
     }
     /// True for a reflection (negative determinant).
     pub fn improper(&self) -> bool {
@@ -70,7 +73,7 @@ impl Tr {
             && self.t.iter().all(|x| x.is_finite())
     }
     /// Unit direction of a transformed unit vector (scale removed).
-    fn udir(&self, v: V3) -> V3 {
+    pub fn udir(&self, v: V3) -> V3 {
         scale(self.dir(v), 1.0 / self.factor())
     }
     #[inline]

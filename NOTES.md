@@ -1757,3 +1757,39 @@ no behaviour change.
 - What remains in the slowest (b14, 2-3 s, refused or NotClosed) is ordinary
   B-spline/B-spline tracing, mostly closest-point inversion on the other surface.
 - Tests: test_all identical to the previous run apart from timings, regression 20/20 same.
+
+## 2026-12-21: STEP import memory
+
+Measured with a counting allocator around the import (native) and with `k.memory()` (wasm).
+The kernel's peak was the parsed file (values arena and entity table) plus the store,
+plus an array doubling at the end; a third to two fifths of the store's reals were dead.
+
+- **Pcurve trials:** `pcurve::compute` refines its fit in up to six rounds and stored a
+  curve each round. Rejected trials are now popped (`Geo::pop_c2`), and a better trial is
+  moved down over the one it replaces (`Geo::supersede_c2`): the same curves, no garbage.
+  This was all of the dead 2D-curve data (robot arm: 400k of 1.22M reals).
+- **Assemblies read in place:** a placed part was read in its own coordinates and copied
+  into place (`xform::shape`), leaving the original as garbage. The reader now applies the
+  placement as it reads (`pt`, `dir`, lengths via `lu()`; its entity cache starts afresh
+  for each placement), so parts are built where they go. A second placement of the same
+  part copies the first; a mirroring placement still reads, then copies (a reflection
+  turns B-spline surfaces inside out, which the copy handles).
+- **`Tr::factor` is exactly 1 for rotations** (within 1e-12): row lengths of 1 + 1e-16 made
+  every copy rescale its 2D curves into new ones instead of sharing them.
+- **Parse arena sized once:** values counted from the ',' and ')' bytes (plus 1/16 for
+  typed values), instances from ';'. No doubling copies, and the arena is about 1.06
+  times what it holds instead of up to 2 times.
+- Tried and dropped: growing `reals` by half instead of doubling. The peak moved with
+  where the last growth fell and was higher on the robot arm.
+
+| wasm | robot arm before | after | suspension before | after |
+|---|---|---|---|---|
+| store after import | 16.8 MB | 16.8 MB | 56.3 MB | 31.7 MB |
+| kernel peak (import) | 56.7 MB | 56.9 MB | 118.8 MB | 78.5 MB |
+| footprint (wasm memory) | 65.2 MB | 62.9 MB | 127.6 MB | 86.8 MB |
+| process peak, whole bench | 159.5 MB | 153.5 MB | 207.7 MB | 182.4 MB |
+
+The robot arm's peak is still its last `reals` doubling (5 -> 10 MB), with the parsed
+file alive. Import time is unchanged under the same conditions (3.50 s, 4.83 s).
+Results: regression 20/20 same, defeaturing sweep 1,117 of 1,117 same, test_all the same
+statuses (volumes of rotated and assembly parts differ in the last digits, about 1e-16).

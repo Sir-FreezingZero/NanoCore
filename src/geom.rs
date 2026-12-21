@@ -138,6 +138,40 @@ fn check_knots(k: &[f64], n: usize, deg: usize) -> R<()> {
 }
 
 impl Geo {
+    /// Removes 2D curve c when it is the newest (a trial that was not kept), with its
+    /// reals when they are the last ones.
+    pub fn pop_c2(&mut self, c: u32) {
+        if c as usize + 1 != self.curves2.len() {
+            return;
+        }
+        if let Curve2::Nurbs(h) = self.curves2[c as usize] {
+            if h.off as usize + h.len() == self.reals.len() {
+                self.reals.truncate(h.off as usize);
+            }
+        }
+        self.curves2.pop();
+    }
+
+    /// 2D curve `new`, the newest, takes the place of `old`, the one before it (a trial it
+    /// supersedes), reals included; returns the index `new` then has.
+    pub fn supersede_c2(&mut self, old: u32, new: u32) -> u32 {
+        let n = self.curves2.len();
+        if old as usize + 2 != n || new as usize + 1 != n {
+            return new;
+        }
+        let (Curve2::Nurbs(ho), Curve2::Nurbs(mut hn)) = (self.curves2[old as usize], self.curves2[new as usize]) else { return new };
+        let (oo, no, nl) = (ho.off as usize, hn.off as usize, hn.len());
+        if oo + ho.len() != no || no + nl != self.reals.len() {
+            return new;
+        }
+        self.reals.copy_within(no..no + nl, oo);
+        self.reals.truncate(oo + nl);
+        hn.off = oo as u32;
+        self.curves2[old as usize] = Curve2::Nurbs(hn);
+        self.curves2.pop();
+        old
+    }
+
     fn push_nurbs(&mut self, deg: [u32; 2], n: [u32; 2], dim: u8, cps: &[f64], w: Option<&[f64]>, ku: &[f64], kv: &[f64]) -> R<Nurbs> {
         for d in 0..2 {
             if n[d] == 1 && d == 1 {
