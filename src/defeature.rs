@@ -74,9 +74,20 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         }
     }
     for g in gs {
-        let feat: Vec<S> = (0..rm.len()).filter(|&i| group[i] == g).map(|i| rm[i]).collect();
-        let fedges: Vec<u32> = feat.iter().flat_map(|&f| fe[at(f)].clone()).collect();
-        let nbrs: Vec<S> = all.iter().enumerate().filter(|(i, f)| !feat.iter().any(|x| id(*x) == id(**f)) && fe[*i].iter().any(|e| fedges.contains(e))).map(|(_, f)| *f).collect();
+        let mut feat: Vec<S> = Vec::new();
+        let mut fedges: Vec<u32> = Vec::new();
+        for i in 0..rm.len() {
+            if group[i] == g {
+                feat.push(rm[i]);
+                fedges.extend_from_slice(&fe[at(rm[i])]);
+            }
+        }
+        let mut nbrs: Vec<S> = Vec::new();
+        for (i, f) in all.iter().enumerate() {
+            if !feat.iter().any(|x| id(*x) == id(*f)) && fe[i].iter().any(|e| fedges.contains(e)) {
+                nbrs.push(*f);
+            }
+        }
         if nbrs.is_empty() {
             return fail(Code::Unsupported, feat[0].0, 0.0);
         }
@@ -107,7 +118,13 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
     // (a surface the kept faces also lie on is no sign: a bore split in two by a keyway,
     // one piece removed, is healed by the other piece's surface)
     let same = |st: &Store, a: u32, b: u32| a == b || st.g.surfs[a as usize] == st.g.surfs[b as usize];
-    let gone: Vec<u32> = rm.iter().map(|f| st.f[f.i()].s).filter(|x| !all.iter().any(|g| !rm.iter().any(|f| id(*f) == id(*g)) && same(st, st.f[g.i()].s, *x))).collect();
+    let mut gone: Vec<u32> = Vec::new();
+    for f in &rm {
+        let x = st.f[f.i()].s;
+        if !all.iter().any(|g| !rm.iter().any(|f| id(*f) == id(*g)) && same(st, st.f[g.i()].s, x)) {
+            gone.push(x);
+        }
+    }
     for g in st.explore(r, Kind::Face) {
         if gone.iter().any(|x| same(st, *x, st.f[g.i()].s)) {
             return fail(Code::Unsupported, g.0, 2.0);
