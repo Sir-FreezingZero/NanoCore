@@ -284,6 +284,9 @@ mostly corner patches between fillets, whose healed shape is not unique, and cou
 (OCCT continues the cone through its apex, leaving an hourglass hole; Nano closes it at
 the apex). Nano does not yet extend B-spline neighbours.
 
+Time (wasm, today's STEP files, 914 of these cases): 56 s in all, median 5 ms, slowest 3.4 s
+(before the trace fix of 21 Dec: 825 s, slowest 162 s), with the same result in every case.
+
 ## Hidden-line views
 
 Drawings are an optional add-on (`nanodraw.js`), outside the core. Both kernels read OCCT's STEP exports of the 118 parts and drew front, top and isometric

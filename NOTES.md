@@ -1738,3 +1738,22 @@ no behaviour change.
   fillet would go through the Boolean.
 - Tests: test_all as before (the same two large-assembly volume tolerances as the last
   report), regression 20/20 same, JS 12/12, defeature hand tests unchanged.
+
+## 2026-12-21: intersection traces stop where the surfaces only touch
+
+- The slowest defeaturing cases (drilled block with filleted hole edges: 116-162 s each)
+  spent 97% of their time in `isect::trace`. Seeds lay where a B-spline fillet and the
+  hole's cylinder are tangent to 1e-7 rad. There the march step fell to 1e-23 and the leg
+  still ran its 20,000 steps of up to 30 halvings each: about 3 million surface
+  evaluations a leg, 198 million in one removal, to end where it started.
+- A leg now ends once its step is below 1e-3 of the tolerance. Points that close are one
+  point, so the march no longer follows a curve there. Such legs end at the same place
+  as before, without the wasted evaluations.
+- Defeaturing sweep over /tmp/kr/stp (124 files, 1,117 cases): every result the same
+  (volumes to 1e-6); total 829 s -> 60 s, slowest 162 s -> 3.4 s. On the 914 cases of the
+  earlier comparison: 825 s -> 56 s, median 5 ms. (The 338 s recorded on 20 Dec was
+  measured differently: the same build now takes 825 s on today's files, mostly in five
+  b14 cases.)
+- What remains in the slowest (b14, 2-3 s, refused or NotClosed) is ordinary
+  B-spline/B-spline tracing, mostly closest-point inversion on the other surface.
+- Tests: test_all identical to the previous run apart from timings, regression 20/20 same.

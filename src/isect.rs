@@ -1449,6 +1449,11 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
             let mut prev_t: Option<V3> = None;
             let mut sdir = dir;
             for step in 0..20000 {
+                // a step far below the tolerance no longer follows a curve (points that
+                // close are one point): the surfaces only touch here, and the leg ends
+                if h3 < 1e-3 * tol {
+                    break;
+                }
                 let (_, gg, e) = gv(x[0], x[1], &mut hint);
                 let gl = sqrt(gg[0] * gg[0] + gg[1] * gg[1]);
                 if gl < 1e-300 {
