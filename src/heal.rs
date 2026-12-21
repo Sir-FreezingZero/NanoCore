@@ -769,7 +769,13 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         // a merge the surface cannot carry in one piece (pcurves of another surface's
         // faces wrapping its period) leaves the faces as they are
         let nf = match st.face(s, &wl, st.f[rf.i()].tol) {
-            Ok(nf) if st.check(nf).ok() => nf,
+            // (and only if it covers what its pieces did: a merged boundary that went
+            // wrong in (u, v) would still pass the topological check)
+            Ok(nf) if st.check(nf).ok() && {
+                let area = |st: &Store, f: S| mass::props(st, f).map_or(f64::NAN, |m| m.area);
+                let (a, b) = (area(st, nf), grp.iter().map(|&k| area(st, faces[k])).sum::<f64>());
+                abs(a - b) <= 1e-7 * b
+            } => nf,
             _ => continue,
         };
         for &k in &grp {

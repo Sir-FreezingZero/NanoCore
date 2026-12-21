@@ -1637,3 +1637,25 @@ BRepAlgoAPI_Defeaturing:
   all cases 685 s, the slowest 51 s (was 275 s).
 - Size +10 KB (core 907,709 bytes): over the 900 KB aim again.
 
+## 2026-12-20: defeaturing, second stage (corrected comparison, unify guard)
+
+- OCCT's "successes" include no-ops: BRepAlgoAPI_Defeaturing reports done and returns
+  the shape unchanged when it cannot heal (all 26 faces of a box rounded on every edge
+  still there after removing one fillet). Counting a removal only when the volume
+  changes, on the 918 single curved faces: both remove 419, only OCCT 96, only Nano 27,
+  neither 337 (OCCT returned the input unchanged 340 times; Nano refuses those).
+- Volume disagreements traced: two were Nano's (convex end fillets on cylinders lost
+  volume): the cell was right, `unify` then merged the cylinder side with its extension
+  wrongly in (u, v) (a seam lifted from the helper primitive's surface got both uses on
+  one side of the period) and the topological check passed. unify now keeps a merge only
+  if the merged face covers the area its pieces did; otherwise the pieces stay (the
+  cylinder side stays two faces). Carrying the extension onto the neighbour's own surface
+  instead (pcurves shifted by the axial offset) made the Boolean lose the feature face:
+  not pursued.
+- Now: where both remove the face, volumes agree to 1e-6 on 305 of 419 (was 259) and to
+  1e-3 on 410 (was 375). The rest: corner patches between fillets, whose healed shape is
+  not unique (Nano extends the direct neighbours only), and one ill-posed removal (a
+  shaft's main face: both kernels grow the part several times).
+- Left: the 96 OCCT heals and Nano does not (B-spline and corner-patch neighbours), and
+  slow failures (up to 53 s, tee parts).
+

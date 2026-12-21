@@ -266,6 +266,23 @@ Kept as future options, not planned (decided 20 December 2026):
   already 3.7x faster and kernel memory small; the cost is GPU load, STL size and app-side
   memory on very large assemblies. Revisit if those become a problem.
 
+## Defeaturing
+
+Each curved face of the 118 parts removed on its own (918 cases), from OCCT's STEP files.
+OCCT reports success on 855, but on 340 of them it returns the part unchanged; counting
+only removals that change the part:
+
+| | Cases |
+|---|---|
+| Both heal | 419 |
+| Only OCCT heals | 96 |
+| Only Nano heals | 27 |
+| Neither (Nano refuses; OCCT returns the input) | 337 |
+
+Where both heal, the volumes agree to 1e-3 on 410 of 419 and to 1e-6 on 305; the rest are
+mostly corner patches between fillets, whose healed shape is not unique. Nano is about 3
+times faster at the median. Nano does not yet extend B-spline or corner-patch neighbours.
+
 ## Hidden-line views
 
 Drawings are an optional add-on (`nanodraw.js`), outside the core. Both kernels read OCCT's STEP exports of the 118 parts and drew front, top and isometric
