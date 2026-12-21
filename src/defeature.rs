@@ -100,7 +100,20 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         a.extend_from_slice(&cuts);
         r = boolean::boolean(st, Op::Cut, &a, 0.0)?;
     }
-    crate::heal::unify(st, r)
+    let r = crate::heal::unify(st, r)?;
+    // the removed faces are gone: no face of the result lies on a removed face's surface
+    // (pieces keep their face's surface through the Booleans). A heal that left a face,
+    // or a strip of it, in place and added cells beside it is no heal.
+    // (a surface the kept faces also lie on is no sign: a bore split in two by a keyway,
+    // one piece removed, is healed by the other piece's surface)
+    let same = |st: &Store, a: u32, b: u32| a == b || st.g.surfs[a as usize] == st.g.surfs[b as usize];
+    let gone: Vec<u32> = rm.iter().map(|f| st.f[f.i()].s).filter(|x| !all.iter().any(|g| !rm.iter().any(|f| id(*f) == id(*g)) && same(st, st.f[g.i()].s, *x))).collect();
+    for g in st.explore(r, Kind::Face) {
+        if gone.iter().any(|x| same(st, *x, st.f[g.i()].s)) {
+            return fail(Code::Unsupported, g.0, 2.0);
+        }
+    }
+    Ok(r)
 }
 
 /// The cells of one feature to add and to cut (curved neighbours grown a little across
@@ -384,7 +397,9 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
         Ok(Some(build::arc_edge(st, fr, rad, b[0], b[1], va, vb)?))
     };
     let along_v = |st: &mut Store, u: f64, va: S, vb: S| -> R<Option<S>> {
-        if va == vb {
+        // ends at one vertex: a side of no length, except a torus's meridian all the way
+        // round (a closed circle, the seam of a patch that is whole in v)
+        if va == vb && !(matches!(sv, Surf::Torus { .. }) && b[3] - b[2] >= TAU * (1.0 - 1e-12)) {
             return Ok(None);
         }
         let (o, z) = match sv {
@@ -410,15 +425,16 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
     // v runs over the arc's angle u; one along v at u over v (the arc's angle, or the
     // line's length from v0)
     let mut es: Vec<S> = Vec::new();
+    let line_v = matches!(sv, Surf::Cyl { .. } | Surf::Cone { .. });
     let side = |st: &mut Store, es: &mut Vec<S>, e: Option<S>, rev: bool, at: f64, along_u_dir: bool, from: f64| -> R<()> {
         let Some(e) = e else { return Ok(()) };
         let t0 = st.e[e.i()].t[0];
-        let c2 = if along_u_dir { st.g.line2([0.0, at], [1.0, 0.0])? } else { st.g.line2([at, from - t0], [0.0, 1.0])? };
+        // (along v: a line's length runs from v0, an arc's angle is v itself)
+        let c2 = if along_u_dir { st.g.line2([0.0, at], [1.0, 0.0])? } else { st.g.line2([at, if line_v { from - t0 } else { 0.0 }], [0.0, 1.0])? };
         st.add_pcurve(e, s, [c2, crate::err::NONE])?;
         es.push(e.xor(rev));
         Ok(())
     };
-    let line_v = matches!(sv, Surf::Cyl { .. } | Surf::Cone { .. });
     let vfrom = if line_v { b[2] } else { 0.0 };
     // a direction spanning a whole period closes on a seam: its two sides are one edge,
     // used both ways, with a pcurve for each side
@@ -438,7 +454,8 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
     if whole(0) {
         if let Some(e) = e1 {
             let t0 = st.e[e.i()].t[0];
-            let (p1, p0) = (st.g.line2([b[1], vfrom - t0], [0.0, 1.0])?, st.g.line2([b[0], vfrom - t0], [0.0, 1.0])?);
+            let o = if line_v { vfrom - t0 } else { 0.0 };
+            let (p1, p0) = (st.g.line2([b[1], o], [0.0, 1.0])?, st.g.line2([b[0], o], [0.0, 1.0])?);
             st.add_pcurve(e, s, [p1, p0])?;
             es.push(e);
         }

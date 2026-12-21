@@ -1793,3 +1793,40 @@ The robot arm's peak is still its last `reals` doubling (5 -> 10 MB), with the p
 file alive. Import time is unchanged under the same conditions (3.50 s, 4.83 s).
 Results: regression 20/20 same, defeaturing sweep 1,117 of 1,117 same, test_all the same
 statuses (volumes of rotated and assembly parts differ in the last digits, about 1e-16).
+
+## 2026-12-21: defeaturing: two patch bugs, removed faces must be gone
+
+Compared again with OCCT on 1,117 removals (124 parts, OCCT re-run against today's sweep
+so the faces line up). Grouping the cases only OCCT healed by the removed face and its
+neighbours pointed at two bugs in `defeature::patch`, the extended neighbour faces:
+- **Arc sides on the wrong branch:** a sphere's or torus's side along v is an arc whose
+  parameter is the angle v itself, but its pcurve was offset as a cylinder line's is
+  (v = t - t0), a quarter or half turn from the rest of the loop. Every limited sphere or
+  torus patch not starting at v = 0 had a broken loop, so those features fell back to the
+  cruder full extension or failed with Topology errors.
+- **Whole-turn torus without its meridian seam:** a side whose two ends are one vertex was
+  dropped as having no length, which on a torus whole in v is the closed meridian. The
+  face then had one seam pair only, and splitting it found no outer loop.
+
+Checking the healed results showed a worse problem. A fillet ending in corner blends
+was "healed" by adding the small cells at its ends while the fillet itself stayed in
+place: valid, and wrong (pocket rim +2.6 mm^3 against OCCT's +37). So `remove_faces` now
+refuses any result with a face on a removed face's surface (compared by geometry: a bore
+split by a keyway, one piece removed, is healed by the other piece's identical surface).
+41 earlier "successes" were of this kind and are now refused.
+
+Also tried: tracing the tangent (feature, neighbour) pairs `boolean_skip` leaves out
+(they can also cross away from their shared edge). It heals some corner-blend cases but
+loses tee cases that match OCCT, so the skip stays.
+
+- Sweep: Nano heals 541 (was 579 counted, 41 of them wrong), OCCT 556; both 439, only
+  OCCT 117, only Nano 102, neither 459. Volumes where both heal agree to 1e-3 on 413 of 439
+  (94%, was 431 of 477). Gained: two w12 counterbore-corner tori (equal to OCCT's to 1e-11)
+  and r16's chamfer tangent to a bore fillet (equal to the analytic 0.0294569 mm^3 by
+  Pappus; OCCT adds 234 mm^3).
+- New committed test tests/js/m14_defeature.test.mjs: 11 hand-made features with exact
+  volumes, 5 STEP parts (tests/models/defeature/) against OCCT or the analytic value,
+  including two removals that must be refused. The build before these changes fails 3.
+- Next: fillets ending in corner blends (the cell between the fillet and the extended
+  blends does not close: the blend's extension crosses the fillet, a crossing the skip
+  hides) and B-spline neighbours (saddle fillets of tees and cross holes).

@@ -211,7 +211,7 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
 | Regular (14) | 12, plus one in part: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views; repair (partial) | IGES |
-| Occasional (4) | defeaturing in part | text, projecting wires, filling surfaces |
+| Occasional (4) | defeaturing in part (541 of 1,117 test removals; OCCT 556) | text, projecting wires, filling surfaces |
 
 Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
 of scope.
@@ -271,24 +271,31 @@ Kept as future options, not planned (decided 20 December 2026):
 
 ## Defeaturing
 
-Each curved face of the 118 parts removed on its own (918 cases), from OCCT's STEP files.
-OCCT reports success on 855, but on 340 of them it returns the part unchanged; counting
-only removals that change the part:
+Each curved face of 124 parts removed on its own (1,117 cases), from OCCT's STEP exports
+of the battery parts (21 December 2026). A removal counts for OCCT only when it changes the
+part (BRepAlgoAPI_Defeaturing often reports success and returns the input unchanged), and
+for Nano only when the result is valid and none of the removed faces is left in it:
 
 | | Cases |
 |---|---|
-| Both heal | 465 |
-| Only OCCT heals | 50 |
-| Only Nano heals | 30 |
-| Neither (Nano refuses; OCCT returns the input) | 334 |
+| Both heal | 439 |
+| Only OCCT heals | 117 |
+| Only Nano heals | 102 |
+| Neither | 459 |
 
-Where both heal, the volumes agree to 1e-3 on 440 of 465 and to 1e-6 on 359; the rest are
-mostly corner patches between fillets, whose healed shape is not unique, and countersinks
-(OCCT continues the cone through its apex, leaving an hourglass hole; Nano closes it at
-the apex). Nano does not yet extend B-spline neighbours.
+Nano heals 541, OCCT 556. Where both heal, the volumes agree to 1e-3 on 413 of 439 and to
+1e-6 on 381. Of the 102 only Nano heals, OCCT returns 12 unchanged and fails or gives an
+invalid shape on 90. Disagreements are mostly corner patches between fillets, whose healed
+shape is not unique, and countersinks (OCCT continues the cone through its apex, leaving
+an hourglass hole; Nano closes it at the apex). On one chamfer tangent to a bore fillet
+Nano's result equals the analytic volume and OCCT adds 234 mm^3.
 
-Time (wasm, today's STEP files, 914 of these cases): 56 s in all, median 5 ms, slowest 3.4 s
-(before the trace fix of 21 Dec: 825 s, slowest 162 s), with the same result in every case.
+Until 21 December Nano counted 41 removals as healed that had kept the fillet and added
+only the cells at its ends; these are now refused. Most of OCCT's lead is there: fillets
+that end in corner blends, and tees and cross holes whose neighbours are B-spline saddle
+fillets (Nano does not yet extend B-spline neighbours).
+
+Time (wasm, 1,117 cases): 64 s in all, median 6 ms, slowest 3.2 s.
 
 ## Hidden-line views
 
