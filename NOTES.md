@@ -1702,3 +1702,15 @@ tools/brep_view.py, B-rep renders before and after).
   take a shared edge along which two faces are tangent as their intersection there,
   instead of tracing it.
 
+## 2026-12-20: defeaturing fails fast (tangent pairs not traced)
+
+- `boolean_skip`: the Boolean can be told argument pairs whose faces are not intersected
+  surface with surface. Defeaturing passes each (feature face, neighbour extension) pair
+  that is tangent all along the edges they share (normals within 1e-4 rad at samples:
+  fillets read from STEP files are B-spline approximations, tangent only to ~1e-5). That
+  shared edge is their intersection and is imprinted by the edge/face stage; tracing a
+  tangential contact was 96% of the slow cases' time.
+- Sweep: identical results (both heal 465, only OCCT 50, only Nano 30; volumes agree to
+  1e-3 on 440), none lost; all 918 cases 338 s (was 1,099 s), median 8 ms, slowest 53 s
+  (a failing branch-pipe case; two pipe-wall holes that heal take 44-46 s).
+

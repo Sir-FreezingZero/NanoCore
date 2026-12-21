@@ -131,7 +131,18 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     }
     let mut args = alloc::vec![bx];
     args.extend_from_slice(&tools);
-    let cells = boolean::boolean(st, Op::Cells, &args, 0.0)?;
+    // a feature face tangent to a neighbour all along the edges they share (a fillet's
+    // border) meets its extension there only: that pair is not traced surface with
+    // surface (tangential contact is where tracing is slowest and least sure)
+    let mut skip: Vec<(usize, usize)> = Vec::new();
+    for (i, &f) in feat.iter().enumerate() {
+        for (k, &a) in nbrs.iter().enumerate() {
+            if tangent_along(st, f, a, tol)? {
+                skip.push((1 + i, 1 + feat.len() + k));
+            }
+        }
+    }
+    let cells = boolean::boolean_skip(st, Op::Cells, &args, 0.0, &skip)?;
     // the box's and the feature's surfaces tell the cells apart
     let bsurf: Vec<u32> = st.explore(bx, Kind::Face).iter().map(|f| st.f[f.i()].s).collect();
     let fsurf: Vec<u32> = feat.iter().map(|f| st.f[f.i()].s).collect();
@@ -449,5 +460,35 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
     }
     let w = st.wire(&es)?;
     st.face(s, &[w], 0.0)
+}
+
+/// Faces f and a share at least one edge, and their surfaces are tangent all along the
+/// edges they share (normals parallel at sample points).
+fn tangent_along(st: &Store, f: S, a: S, tol: f64) -> R<bool> {
+    let ea: Vec<u32> = st.explore(a, Kind::Edge).iter().map(|e| e.idx()).collect();
+    let (sf, sa) = (st.f[f.i()].s, st.f[a.i()].s);
+    let mut any = false;
+    for e in st.explore(f, Kind::Edge) {
+        if !ea.contains(&e.idx()) || st.e[e.i()].c == crate::err::NONE {
+            continue;
+        }
+        any = true;
+        let ed = st.e[e.i()];
+        for x in [0.2, 0.5, 0.8] {
+            let p = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * x);
+            let n = |s: u32| {
+                let (u, v, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
+                unit(eval::normal(&eval::surf(&st.g, s, u, v)), 1e-300)
+            };
+            match (n(sf), n(sa)) {
+                // (to 1e-4 rad: fillets read from files are B-spline approximations,
+                // tangent only to about 1e-5)
+                (Some(x), Some(y)) if len(cross(x, y)) <= 1e-4 => {}
+                _ => return Ok(false),
+            }
+        }
+    }
+    let _ = tol;
+    Ok(any)
 }
 

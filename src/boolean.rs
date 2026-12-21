@@ -554,6 +554,10 @@ struct B<'a> {
     /// section pieces with the face pair that generated them
     sections: Vec<(u32, u32, u32)>,
     op: u32,
+    /// argument pairs whose faces are not intersected surface with surface (they meet
+    /// only along edges they share, where they are tangent: those edges are their
+    /// intersection, imprinted by the edge/face stage)
+    skip: Vec<(usize, usize)>,
 }
 
 impl<'a> B<'a> {
@@ -959,6 +963,10 @@ impl<'a> B<'a> {
         for a in 0..n {
             for b in a + 1..n {
                 if self.faces[a].owner == self.faces[b].owner || !boxes_meet(&self.faces[a].b3, &self.faces[b].b3) {
+                    continue;
+                }
+                let (oa, ob) = (self.faces[a].owner as usize, self.faces[b].owner as usize);
+                if self.skip.iter().any(|&(x, y)| (x, y) == (oa, ob) || (y, x) == (oa, ob)) {
                     continue;
                 }
                 let (fa, fb) = (&self.faces[a], &self.faces[b]);
@@ -2371,6 +2379,12 @@ fn rem(x: f64, p: f64) -> f64 {
 /// Run a Boolean-family operation on `args` (argument 0 = object, the rest = tools).
 /// `fuzzy` widens the tolerance for this operation only.
 pub fn boolean(st: &mut Store, op: Op, args: &[S], fuzzy: f64) -> R<S> {
+    boolean_skip(st, op, args, fuzzy, &[])
+}
+
+/// `boolean`, the faces of the argument pairs in `skip` not intersected surface with
+/// surface (see B::skip).
+pub fn boolean_skip(st: &mut Store, op: Op, args: &[S], fuzzy: f64, skip: &[(usize, usize)]) -> R<S> {
     if args.len() < 2 {
         return fail(Code::InvalidArg, NONE, args.len() as f64);
     }
@@ -2402,6 +2416,7 @@ pub fn boolean(st: &mut Store, op: Op, args: &[S], fuzzy: f64) -> R<S> {
         inner: Vec::new(),
         sections: Vec::new(),
         op: opn,
+        skip: skip.to_vec(),
     };
     // a result whose shells are not closed (free, non-manifold or misoriented edges) is
     // never handed out: the operation fails cleanly instead
