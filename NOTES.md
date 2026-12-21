@@ -1687,3 +1687,18 @@ tools/brep_view.py, B-rep renders before and after).
   No case healed before is lost. Time: all 918 in 1,099 s, slowest 72 s (the fallback
   doubles the work on hard failures). Core 914,320 bytes (+6.6 KB): 14 KB over the 900 KB aim.
 
+## 2026-12-20: defeaturing, extensions on the neighbour's own surface
+
+- Full extensions of cylinders, cones and tori are now `patch` faces on the neighbour's
+  own surface (a whole period in u closing on a seam edge used both ways with its pcurve
+  pair; a side collapsing at an apex a degenerate edge with its pcurve), not faces of
+  primitives on new surfaces. Merges after the Booleans no longer re-host edges: the
+  countersink's cone and its extension merge (7 faces, as OCCT's count). A whole sphere
+  stays the sphere primitive's face (a pole-to-pole patch broke the face rebuild).
+- Sweep: unchanged within two cases (both heal 463-465, only OCCT 50-52, only Nano 30).
+- Slow failures profiled (ff2_boss_on_shaft, 27 s native): 96% in surface/surface
+  tracing between a B-spline saddle fillet and its neighbours' extensions, which it
+  touches tangentially along the edges it shares with them. Next: the Boolean should
+  take a shared edge along which two faces are tangent as their intersection there,
+  instead of tracing it.
+

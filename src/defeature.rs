@@ -219,14 +219,6 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
 /// the side of a cylinder or cone, a whole sphere or torus; any other surface as the face.
 fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bool) -> R<S> {
     let s = st.f[a.i()].s;
-    let lateral = |st: &mut Store, solid: S, want: fn(&Surf) -> bool| -> Option<S> {
-        st.explore(solid, Kind::Face).into_iter().find(|f| want(&st.g.surfs[st.f[f.i()].s as usize]))
-    };
-    // the axial range a frame's axis covers within reach of c
-    let span = |f: &Frame| -> (f64, f64) {
-        let z = dot(sub(c, f.o), f.z);
-        (z - reach, z + reach)
-    };
     let sv = st.g.surfs[s as usize].clone();
     let out = match sv {
         Surf::Plane { f } => {
@@ -300,37 +292,33 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bo
             }
             Some(patch(st, s, b)?)
         }
-        Surf::Cyl { f, r } => {
-            let (z0, z1) = span(&f);
-            let fr = Frame::new(madd(f.o, f.z, z0), f.z, Some(f.x)).unwrap();
-            let b = build::cylinder(st, fr, r, z1 - z0)?;
-            lateral(st, b, |x| matches!(x, Surf::Cyl { .. }))
-        }
-        Surf::Cone { f, r, a: ang } => {
-            // radius r + z tan a at height z; up to the apex on the face's side (closed
-            // there: a countersink extended down closes off the hole it widened)
-            let (mut z0, mut z1) = span(&f);
-            let t = tan(ang);
-            if abs(t) > 1e-12 {
-                let apex = -r / t;
-                if t > 0.0 {
-                    z0 = z0.max(apex);
-                } else {
-                    z1 = z1.min(apex);
-                }
-            }
-            let rad = |z: f64| (r + z * t).max(0.0);
-            let fr = Frame::new(madd(f.o, f.z, z0), f.z, Some(f.x)).unwrap();
-            let b = build::cone(st, fr, rad(z0), rad(z1), z1 - z0)?;
-            lateral(st, b, |x| matches!(x, Surf::Cone { .. }))
-        }
+        // all the way round (u a whole period), along the length within reach of c (a
+        // cone up to its apex); a whole sphere or torus
+        // (a whole sphere as the primitive's one face: a patch from pole to pole would hang
+        // two degenerate edges and a seam on it)
         Surf::Sphere { f, r } => {
             let b = build::sphere(st, f, r)?;
-            lateral(st, b, |x| matches!(x, Surf::Sphere { .. }))
+            st.explore(b, Kind::Face).first().copied()
         }
-        Surf::Torus { f, big, r } => {
-            let b = build::torus(st, f, big, r)?;
-            lateral(st, b, |x| matches!(x, Surf::Torus { .. }))
+        Surf::Cyl { f, .. } | Surf::Cone { f, .. } | Surf::Torus { f, .. } => {
+            let fi = boolean::finfo(st, a, 0, 0.0)?;
+            let z = dot(sub(c, f.o), f.z);
+            let mut b = [fi.uvb[0], fi.uvb[0] + TAU, z - reach, z + reach];
+            match sv {
+                Surf::Cone { r, a: ang, .. } => {
+                    b[2] /= cos(ang);
+                    b[3] /= cos(ang);
+                    let apex = -r / sin(ang);
+                    if apex <= fi.uvb[2] {
+                        b[2] = b[2].max(apex);
+                    } else {
+                        b[3] = b[3].min(apex);
+                    }
+                }
+                Surf::Torus { .. } => (b[2], b[3]) = (fi.uvb[2], fi.uvb[2] + TAU),
+                _ => {}
+            }
+            Some(patch(st, s, b)?)
         }
         _ => None,
     };
@@ -374,8 +362,10 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
             Surf::Torus { f, big, r } => (Frame { o: madd(f.o, f.z, r * sin(v)), x: f.x, z: f.z }, big + r * cos(v)),
             _ => return fail(Code::Unsupported, s, 0.0),
         };
+        // (a side that collapses to a pole or apex: a degenerate edge there, its pcurve
+        // closing the loop in (u, v))
         if rad <= tol {
-            return Ok(None);
+            return Ok(Some(st.edge(crate::err::NONE, b[0], b[1], va, vb, 0.0)?));
         }
         Ok(Some(build::arc_edge(st, fr, rad, b[0], b[1], va, vb)?))
     };
@@ -406,7 +396,7 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
     // v runs over the arc's angle u; one along v at u over v (the arc's angle, or the
     // line's length from v0)
     let mut es: Vec<S> = Vec::new();
-    let mut side = |st: &mut Store, e: Option<S>, rev: bool, at: f64, along_u_dir: bool, from: f64| -> R<()> {
+    let side = |st: &mut Store, es: &mut Vec<S>, e: Option<S>, rev: bool, at: f64, along_u_dir: bool, from: f64| -> R<()> {
         let Some(e) = e else { return Ok(()) };
         let t0 = st.e[e.i()].t[0];
         let c2 = if along_u_dir { st.g.line2([0.0, at], [1.0, 0.0])? } else { st.g.line2([at, from - t0], [0.0, 1.0])? };
@@ -415,14 +405,48 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
         Ok(())
     };
     let line_v = matches!(sv, Surf::Cyl { .. } | Surf::Cone { .. });
-    let e = along_u(st, b[2], c[0], c[1])?;
-    side(st, e, false, b[2], true, 0.0)?;
-    let e = along_v(st, b[1], c[1], c[2])?;
-    side(st, e, false, b[1], false, if line_v { b[2] } else { 0.0 })?;
-    let e = along_u(st, b[3], c[3], c[2])?;
-    side(st, e, true, b[3], true, 0.0)?;
-    let e = along_v(st, b[0], c[0], c[3])?;
-    side(st, e, true, b[0], false, if line_v { b[2] } else { 0.0 })?;
+    let vfrom = if line_v { b[2] } else { 0.0 };
+    // a direction spanning a whole period closes on a seam: its two sides are one edge,
+    // used both ways, with a pcurve for each side
+    let per = eval::periods(&st.g, s);
+    let whole = |k: usize| per[k] > 0.0 && b[2 * k + 1] - b[2 * k] >= per[k] * (1.0 - 1e-12);
+    let e0 = along_u(st, b[2], c[0], c[1])?;
+    if whole(1) {
+        if let Some(e) = e0 {
+            let (p0, p1) = (st.g.line2([0.0, b[2]], [1.0, 0.0])?, st.g.line2([0.0, b[3]], [1.0, 0.0])?);
+            st.add_pcurve(e, s, [p0, p1])?;
+            es.push(e);
+        }
+    } else {
+        side(st, &mut es, e0, false, b[2], true, 0.0)?;
+    }
+    let e1 = along_v(st, b[1], c[1], c[2])?;
+    if whole(0) {
+        if let Some(e) = e1 {
+            let t0 = st.e[e.i()].t[0];
+            let (p1, p0) = (st.g.line2([b[1], vfrom - t0], [0.0, 1.0])?, st.g.line2([b[0], vfrom - t0], [0.0, 1.0])?);
+            st.add_pcurve(e, s, [p1, p0])?;
+            es.push(e);
+        }
+    } else {
+        side(st, &mut es, e1, false, b[1], false, vfrom)?;
+    }
+    if whole(1) {
+        if let Some(e) = e0 {
+            es.push(e.xor(true));
+        }
+    } else {
+        let e = along_u(st, b[3], c[3], c[2])?;
+        side(st, &mut es, e, true, b[3], true, 0.0)?;
+    }
+    if whole(0) {
+        if let Some(e) = e1 {
+            es.push(e.xor(true));
+        }
+    } else {
+        let e = along_v(st, b[0], c[0], c[3])?;
+        side(st, &mut es, e, true, b[0], false, vfrom)?;
+    }
     let w = st.wire(&es)?;
     st.face(s, &[w], 0.0)
 }
