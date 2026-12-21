@@ -763,6 +763,11 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
             }
             ws.push((a, st.wire(&lp)?));
         }
+        // one outer loop (counter-clockwise), the rest holes: a boundary that pinches at a
+        // vertex traces as two outer loops, which no face can carry
+        if ws.iter().filter(|x| x.0 > 0.0).count() != 1 {
+            continue;
+        }
         let oi = (0..ws.len()).fold(0, |b, k| if ws[k].0 > ws[b].0 { k } else { b });
         ws.swap(0, oi);
         let wl: Vec<S> = ws.iter().map(|x| x.1).collect();

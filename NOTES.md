@@ -1659,3 +1659,31 @@ BRepAlgoAPI_Defeaturing:
 - Left: the 96 OCCT heals and Nano does not (B-spline and corner-patch neighbours), and
   slow failures (up to 53 s, tee parts).
 
+## 2026-12-20: defeaturing, third stage (cones, limited extensions, unify loop guard)
+
+Of the 96 single-face removals only OCCT healed, few had B-spline neighbours (6); most
+were chamfered or countersunk holes (cone neighbours) and fillets meeting equal-radius
+neighbours (non-manifold cells). Checked visually (tools/bench/dfx_view.mjs and
+tools/brep_view.py, B-rep renders before and after).
+- Cones are extended exactly to the apex (they stopped 1e-6 of the reach short: a pinhole
+  through which the filled region leaked). A countersink whose hole is removed now closes
+  at its apex. OCCT instead continues the cone through its apex into the second nappe,
+  leaving an hourglass hole through the plate (rendered): the volumes differ there, and
+  Nano's is the natural reading.
+- Curved neighbours that are not (nearly) all the way round are first extended as
+  patches on their own surface (`patch`: sides are exact iso-curves - circles, lines,
+  meridians - with exact pcurves on the rectangle's own branch), a quarter turn and along
+  their length, and only across the sides of their (u, v) box the gap's edges run along
+  (a pocket-corner torus tangent to the top face would otherwise wrap over it). Full
+  turns met equal-radius neighbours in singular (Steinmetz) intersections and built
+  non-manifold cells.
+- If the limited extension closes no cell (corner patches between three fillets need the
+  full surfaces), the feature is tried again with the neighbours extended all the way
+  round; the cell rules (closed, an extension piece, orientation-consistent) judge both.
+- unify: a merged face must have exactly one outer loop (a boundary pinched at a vertex
+  traced as two outer loops: a pocket-corner torus merged with its extension).
+- Result on the 918 single curved faces: both heal 465, only OCCT 50, only Nano 30
+  (Nano heals 495, OCCT 515); where both heal, volumes agree to 1e-6 on 359, 1e-3 on 440.
+  No case healed before is lost. Time: all 918 in 1,099 s, slowest 72 s (the fallback
+  doubles the work on hard failures). Core 914,320 bytes (+6.6 KB): 14 KB over the 900 KB aim.
+

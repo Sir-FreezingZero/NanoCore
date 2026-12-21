@@ -274,14 +274,15 @@ only removals that change the part:
 
 | | Cases |
 |---|---|
-| Both heal | 419 |
-| Only OCCT heals | 96 |
-| Only Nano heals | 27 |
-| Neither (Nano refuses; OCCT returns the input) | 337 |
+| Both heal | 465 |
+| Only OCCT heals | 50 |
+| Only Nano heals | 30 |
+| Neither (Nano refuses; OCCT returns the input) | 334 |
 
-Where both heal, the volumes agree to 1e-3 on 410 of 419 and to 1e-6 on 305; the rest are
-mostly corner patches between fillets, whose healed shape is not unique. Nano is about 3
-times faster at the median. Nano does not yet extend B-spline or corner-patch neighbours.
+Where both heal, the volumes agree to 1e-3 on 440 of 465 and to 1e-6 on 359; the rest are
+mostly corner patches between fillets, whose healed shape is not unique, and countersinks
+(OCCT continues the cone through its apex, leaving an hourglass hole; Nano closes it at
+the apex). Nano does not yet extend B-spline neighbours.
 
 ## Hidden-line views
 

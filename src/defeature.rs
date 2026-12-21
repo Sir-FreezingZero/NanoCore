@@ -80,110 +80,14 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         if nbrs.is_empty() {
             return fail(Code::Unsupported, feat[0].0, 0.0);
         }
-        // the box around the feature: its own box widened by its size (the corner a
-        // fillet rounded off, a hole's plug, lie within its box)
-        let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
-        for &f in &feat {
-            let fb = mass::bbox(st, f)?;
-            for k in 0..3 {
-                b[k] = b[k].min(fb[k]);
-                b[k + 3] = b[k + 3].max(fb[k + 3]);
-            }
-        }
-        let w = dist([b[0], b[1], b[2]], [b[3], b[4], b[5]]).max(1e-3 * size) + 100.0 * tol;
-        let lo = [b[0] - w, b[1] - w, b[2] - w];
-        let dx = [b[3] - b[0] + 2.0 * w, b[4] - b[1] + 2.0 * w, b[5] - b[2] + 2.0 * w];
-        let fr = Frame::new(lo, [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).unwrap();
-        let bx = build::make_box(st, fr, dx[0], dx[1], dx[2])?;
-        let center = [lo[0] + 0.5 * dx[0], lo[1] + 0.5 * dx[1], lo[2] + 0.5 * dx[2]];
-        let reach = len(dx);
-        let mut tools: Vec<S> = feat.clone();
-        for &a in &nbrs {
-            tools.push(extended(st, a, center, reach)?);
-        }
-        let mut args = alloc::vec![bx];
-        args.extend_from_slice(&tools);
-        let cells = boolean::boolean(st, Op::Cells, &args, 0.0)?;
-        // the box's and the feature's surfaces tell the cells apart
-        let bsurf: Vec<u32> = st.explore(bx, Kind::Face).iter().map(|f| st.f[f.i()].s).collect();
-        let fsurf: Vec<u32> = feat.iter().map(|f| st.f[f.i()].s).collect();
-        // the neighbours as they are, to tell their own pieces from their extensions
-        let ninfo: Vec<boolean::FInfo> = nbrs.iter().map(|&a| boolean::finfo(st, a, 0, tol)).collect::<R<_>>()?;
-        let mut found = false;
-        for c in st.explore(cells, Kind::Solid) {
-            let uses = mass::face_uses(st, c);
-            if uses.iter().any(|f| bsurf.contains(&st.f[f.i()].s)) {
-                continue;
-            }
-            let Some(&ff) = uses.iter().find(|f| fsurf.contains(&st.f[f.i()].s)) else { continue };
-            // a point just inside the cell, off a feature face: in the solid or not
-            let fi = boolean::finfo(st, ff, 0, tol)?;
-            let uv = boolean::interior_uvs(&fi, false).first().map(|x| x.1).ok_or(crate::err::Error::new(Code::Topology, ff.0, 0.0))?;
-            let e = eval::surf(&st.g, fi.s, uv[0], uv[1]);
-            let n = scale(unit(eval::normal(&e), 1e-300).unwrap_or([0.0, 0.0, 1.0]), if ff.rev() { -1.0 } else { 1.0 });
-            let mut side = 2;
-            let mut eps = 1e-5 * w;
-            for _ in 0..4 {
-                side = boolean::classify(st, s, madd(e.p, n, -eps), tol)?;
-                if side != 2 {
-                    break;
-                }
-                eps *= 10.0;
-            }
-            if side == 2 {
-                return fail(Code::Unsupported, ff.0, 1.0);
-            }
-            let add = side == 0;
-            // the healed boundary continues each neighbour outwards as it was. On each of
-            // the cell's pieces on a neighbour's surface, the cell's outward normal agrees
-            // with the neighbour's where the piece becomes boundary (an extension of a cell
-            // added, a piece of the face itself of a cell cut away) and is opposite where
-            // it is shared and vanishes. A cell that breaks this (a cylinder's extension
-            // wrapping back through the solid) is not the feature's; the feature's volume
-            // also reaches past the neighbours as they are (some piece is an extension),
-            // where the inside of a part whose every edge is rounded does not.
-            let mut ext_any = false;
-            let mut fits = true;
-            for &f in &uses {
-                if fsurf.contains(&st.f[f.i()].s) {
-                    continue;
-                }
-                let pi = boolean::finfo(st, f, 0, tol)?;
-                let Some(&(_, uv)) = boolean::interior_uvs(&pi, false).first() else { continue };
-                let pe = eval::surf(&st.g, pi.s, uv[0], uv[1]);
-                let np = scale(unit(eval::normal(&pe), 1e-300).unwrap_or([0.0; 3]), if f.rev() { -1.0 } else { 1.0 });
-                let mut on: Option<(bool, f64)> = None;
-                for ni in &ninfo {
-                    let (u, v, d) = eval::invert(&st.g, ni.s, pe.p, None, [-1e9, 1e9, -1e9, 1e9]);
-                    if d > 10.0 * tol {
-                        continue;
-                    }
-                    let ne = eval::surf(&st.g, ni.s, u, v);
-                    let na = scale(unit(eval::normal(&ne), 1e-300).unwrap_or([0.0; 3]), if ni.f.rev() { -1.0 } else { 1.0 });
-                    let own = boolean::in_face(st, ni, [u, v], pe.p, tol) == 1;
-                    if on.is_none() || own {
-                        on = Some((!own, dot(np, na)));
-                    }
-                }
-                let Some((ext, c)) = on else { continue };
-                ext_any |= ext;
-                if (c > 0.0) != (add == ext) {
-                    fits = false;
-                }
-            }
-            if !ext_any || !fits {
-                continue;
-            }
-            found = true;
-            if add {
-                adds.push(c);
-            } else {
-                cuts.push(c);
-            }
-        }
-        if !found {
-            return fail(Code::Unsupported, feat[0].0, 0.0);
-        }
+        // grown a little first (curved neighbours a quarter turn across the gap), then,
+        // if that closes no cell, all the way round
+        let (a, c) = match feature(st, s, &feat, &nbrs, &fedges, tol, size, true) {
+            Ok(x) => x,
+            Err(_) => feature(st, s, &feat, &nbrs, &fedges, tol, size, false)?,
+        };
+        adds.extend(a);
+        cuts.extend(c);
     }
     let mut r = s;
     if !adds.is_empty() {
@@ -199,9 +103,121 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
     crate::heal::unify(st, r)
 }
 
+/// The cells of one feature to add and to cut (curved neighbours grown a little across
+/// the gap when `limited`, else all the way round); Unsupported when none closes.
+#[allow(clippy::too_many_arguments)]
+fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f64, size: f64, limited: bool) -> R<(Vec<S>, Vec<S>)> {
+    let (mut adds, mut cuts): (Vec<S>, Vec<S>) = (Vec::new(), Vec::new());
+    // the box around the feature: its own box widened by its size (the corner a
+    // fillet rounded off, a hole's plug, lie within its box)
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+    for &f in feat {
+        let fb = mass::bbox(st, f)?;
+        for k in 0..3 {
+            b[k] = b[k].min(fb[k]);
+            b[k + 3] = b[k + 3].max(fb[k + 3]);
+        }
+    }
+    let w = dist([b[0], b[1], b[2]], [b[3], b[4], b[5]]).max(1e-3 * size) + 100.0 * tol;
+    let lo = [b[0] - w, b[1] - w, b[2] - w];
+    let dx = [b[3] - b[0] + 2.0 * w, b[4] - b[1] + 2.0 * w, b[5] - b[2] + 2.0 * w];
+    let fr = Frame::new(lo, [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).unwrap();
+    let bx = build::make_box(st, fr, dx[0], dx[1], dx[2])?;
+    let center = [lo[0] + 0.5 * dx[0], lo[1] + 0.5 * dx[1], lo[2] + 0.5 * dx[2]];
+    let reach = len(dx);
+    let mut tools: Vec<S> = feat.to_vec();
+    for &a in nbrs {
+        tools.push(extended(st, a, center, reach, fedges, limited)?);
+    }
+    let mut args = alloc::vec![bx];
+    args.extend_from_slice(&tools);
+    let cells = boolean::boolean(st, Op::Cells, &args, 0.0)?;
+    // the box's and the feature's surfaces tell the cells apart
+    let bsurf: Vec<u32> = st.explore(bx, Kind::Face).iter().map(|f| st.f[f.i()].s).collect();
+    let fsurf: Vec<u32> = feat.iter().map(|f| st.f[f.i()].s).collect();
+    // the neighbours as they are, to tell their own pieces from their extensions
+    let ninfo: Vec<boolean::FInfo> = nbrs.iter().map(|&a| boolean::finfo(st, a, 0, tol)).collect::<R<_>>()?;
+    let mut found = false;
+    for c in st.explore(cells, Kind::Solid) {
+        let uses = mass::face_uses(st, c);
+        if uses.iter().any(|f| bsurf.contains(&st.f[f.i()].s)) {
+            continue;
+        }
+        let Some(&ff) = uses.iter().find(|f| fsurf.contains(&st.f[f.i()].s)) else { continue };
+        // a point just inside the cell, off a feature face: in the solid or not
+        let fi = boolean::finfo(st, ff, 0, tol)?;
+        let uv = boolean::interior_uvs(&fi, false).first().map(|x| x.1).ok_or(crate::err::Error::new(Code::Topology, ff.0, 0.0))?;
+        let e = eval::surf(&st.g, fi.s, uv[0], uv[1]);
+        let n = scale(unit(eval::normal(&e), 1e-300).unwrap_or([0.0, 0.0, 1.0]), if ff.rev() { -1.0 } else { 1.0 });
+        let mut side = 2;
+        let mut eps = 1e-5 * w;
+        for _ in 0..4 {
+            side = boolean::classify(st, s, madd(e.p, n, -eps), tol)?;
+            if side != 2 {
+                break;
+            }
+            eps *= 10.0;
+        }
+        if side == 2 {
+            return fail(Code::Unsupported, ff.0, 1.0);
+        }
+        let add = side == 0;
+        // the healed boundary continues each neighbour outwards as it was. On each of
+        // the cell's pieces on a neighbour's surface, the cell's outward normal agrees
+        // with the neighbour's where the piece becomes boundary (an extension of a cell
+        // added, a piece of the face itself of a cell cut away) and is opposite where
+        // it is shared and vanishes. A cell that breaks this (a cylinder's extension
+        // wrapping back through the solid) is not the feature's; the feature's volume
+        // also reaches past the neighbours as they are (some piece is an extension),
+        // where the inside of a part whose every edge is rounded does not.
+        let mut ext_any = false;
+        let mut fits = true;
+        for &f in &uses {
+            if fsurf.contains(&st.f[f.i()].s) {
+                continue;
+            }
+            let pi = boolean::finfo(st, f, 0, tol)?;
+            let Some(&(_, uv)) = boolean::interior_uvs(&pi, false).first() else { continue };
+            let pe = eval::surf(&st.g, pi.s, uv[0], uv[1]);
+            let np = scale(unit(eval::normal(&pe), 1e-300).unwrap_or([0.0; 3]), if f.rev() { -1.0 } else { 1.0 });
+            let mut on: Option<(bool, f64)> = None;
+            for ni in &ninfo {
+                let (u, v, d) = eval::invert(&st.g, ni.s, pe.p, None, [-1e9, 1e9, -1e9, 1e9]);
+                if d > 10.0 * tol {
+                    continue;
+                }
+                let ne = eval::surf(&st.g, ni.s, u, v);
+                let na = scale(unit(eval::normal(&ne), 1e-300).unwrap_or([0.0; 3]), if ni.f.rev() { -1.0 } else { 1.0 });
+                let own = boolean::in_face(st, ni, [u, v], pe.p, tol) == 1;
+                if on.is_none() || own {
+                    on = Some((!own, dot(np, na)));
+                }
+            }
+            let Some((ext, c)) = on else { continue };
+            ext_any |= ext;
+            if (c > 0.0) != (add == ext) {
+                fits = false;
+            }
+        }
+        if !ext_any || !fits {
+            continue;
+        }
+        found = true;
+        if add {
+            adds.push(c);
+        } else {
+            cuts.push(c);
+        }
+    }
+    if !found {
+        return fail(Code::Unsupported, feat[0].0, 0.0);
+    }
+    Ok((adds, cuts))
+}
+
 /// Face a's surface over enough of it to reach `reach` around `c`: a square on a plane,
 /// the side of a cylinder or cone, a whole sphere or torus; any other surface as the face.
-fn extended(st: &mut Store, a: S, c: V3, reach: f64) -> R<S> {
+fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bool) -> R<S> {
     let s = st.f[a.i()].s;
     let lateral = |st: &mut Store, solid: S, want: fn(&Surf) -> bool| -> Option<S> {
         st.explore(solid, Kind::Face).into_iter().find(|f| want(&st.g.surfs[st.f[f.i()].s as usize]))
@@ -220,6 +236,70 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64) -> R<S> {
             let w = build::polygon(st, &[q(-1.0, -1.0), q(1.0, -1.0), q(1.0, 1.0), q(-1.0, 1.0)], true)?;
             Some(build::face_auto(st, s, &[w], 0.0)?)
         }
+        // a curved face not (nearly) all the way round grows a quarter turn each way and
+        // along its length, not round the whole surface: a full turn would come back
+        // through the solid, and meet equal round faces nearby in singular curves
+        Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Torus { .. } if limited && !all_round(st, a)? => {
+            let fi = boolean::finfo(st, a, 0, 0.0)?;
+            let per = eval::periods(&st.g, s);
+            let mut b = fi.uvb;
+            // the sides of its (u, v) box the gap's edges run along: it grows across those
+            // only (a corner patch tangent to the faces on its other sides would wrap over
+            // them); a gap edge along no side lets it grow every way
+            let mut grow = [false; 4];
+            let ap = [0.1, 0.3, 0.5, 0.7, 0.9];
+            for e in st.explore(a, Kind::Edge) {
+                if !fedges.contains(&e.idx()) || st.e[e.i()].c == crate::err::NONE {
+                    continue;
+                }
+                let ed = st.e[e.i()];
+                let mut on = [true; 4];
+                for x in ap.iter() {
+                    let p = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * x);
+                    let (u, v, _) = eval::invert(&st.g, s, p, Some([0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])]), b);
+                    let q = [u, v];
+                    for k in 0..4 {
+                        let d = k / 2;
+                        let mut w = q[d] - b[k];
+                        if per[d] > 0.0 {
+                            w -= per[d] * round(w / per[d]);
+                        }
+                        on[k] &= abs(w) <= 1e-6 * (1.0 + b[2 * d + 1] - b[2 * d]);
+                    }
+                }
+                if on.iter().any(|&x| x) {
+                    for k in 0..4 {
+                        grow[k] |= on[k];
+                    }
+                } else {
+                    grow = [true; 4];
+                }
+            }
+            for k in 0..4 {
+                if grow[k] {
+                    let d = k / 2;
+                    let g = if per[d] > 0.0 { 0.25 * TAU } else { reach };
+                    b[k] += if k % 2 == 0 { -g } else { g };
+                }
+            }
+            match sv {
+                Surf::Sphere { .. } => {
+                    b[2] = b[2].max(-0.5 * PI);
+                    b[3] = b[3].min(0.5 * PI);
+                }
+                Surf::Cone { r, a: ang, .. } => {
+                    // not past the apex (v = -r / sin a)
+                    let apex = -r / sin(ang);
+                    if apex <= fi.uvb[2] {
+                        b[2] = b[2].max(apex);
+                    } else {
+                        b[3] = b[3].min(apex);
+                    }
+                }
+                _ => {}
+            }
+            Some(patch(st, s, b)?)
+        }
         Surf::Cyl { f, r } => {
             let (z0, z1) = span(&f);
             let fr = Frame::new(madd(f.o, f.z, z0), f.z, Some(f.x)).unwrap();
@@ -227,20 +307,21 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64) -> R<S> {
             lateral(st, b, |x| matches!(x, Surf::Cyl { .. }))
         }
         Surf::Cone { f, r, a: ang } => {
-            // radius r + z tan a at height z; up to (not past) the apex, on the face's side
+            // radius r + z tan a at height z; up to the apex on the face's side (closed
+            // there: a countersink extended down closes off the hole it widened)
             let (mut z0, mut z1) = span(&f);
             let t = tan(ang);
             if abs(t) > 1e-12 {
                 let apex = -r / t;
-                let gap = 1e-6 * reach;
                 if t > 0.0 {
-                    z0 = z0.max(apex + gap);
+                    z0 = z0.max(apex);
                 } else {
-                    z1 = z1.min(apex - gap);
+                    z1 = z1.min(apex);
                 }
             }
+            let rad = |z: f64| (r + z * t).max(0.0);
             let fr = Frame::new(madd(f.o, f.z, z0), f.z, Some(f.x)).unwrap();
-            let b = build::cone(st, fr, r + z0 * t, r + z1 * t, z1 - z0)?;
+            let b = build::cone(st, fr, rad(z0), rad(z1), z1 - z0)?;
             lateral(st, b, |x| matches!(x, Surf::Cone { .. }))
         }
         Surf::Sphere { f, r } => {
@@ -255,3 +336,94 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64) -> R<S> {
     };
     Ok(out.unwrap_or(a))
 }
+
+/// Face a goes (nearly) all the way round its surface: its (u, v) box spans more than
+/// three quarters of a period in a periodic direction.
+fn all_round(st: &Store, a: S) -> R<bool> {
+    let s = st.f[a.i()].s;
+    let per = eval::periods(&st.g, s);
+    let b = boolean::finfo(st, a, 0, 0.0)?.uvb;
+    Ok((0..2).any(|k| per[k] > 0.0 && b[2 * k + 1] - b[2 * k] > 0.75 * per[k]))
+}
+
+/// A face on analytic surface s over the parameter rectangle b (u0, u1, v0, v1): its
+/// sides exact iso-curves (circles and lines), a side that collapses (a pole, an apex)
+/// left out.
+fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
+    let sv = st.g.surfs[s as usize].clone();
+    let tol = st.tol.lin;
+    let pt = |st: &Store, u: f64, v: f64| eval::point(&st.g, s, u, v);
+    // corners, one vertex where two coincide
+    let mut vs: Vec<(V3, S)> = Vec::new();
+    let mut corner = |st: &mut Store, u: f64, v: f64| -> R<S> {
+        let p = pt(st, u, v);
+        if let Some(x) = vs.iter().find(|x| dist(x.0, p) <= tol) {
+            return Ok(x.1);
+        }
+        let x = st.vertex(p, 0.0)?;
+        vs.push((p, x));
+        Ok(x)
+    };
+    let c = [corner(st, b[0], b[2])?, corner(st, b[1], b[2])?, corner(st, b[1], b[3])?, corner(st, b[0], b[3])?];
+    // the circle through the points of v = const (u from u0 to u1), or of u = const
+    let along_u = |st: &mut Store, v: f64, va: S, vb: S| -> R<Option<S>> {
+        let (fr, rad) = match sv {
+            Surf::Cyl { f, r } => (Frame { o: madd(f.o, f.z, v), x: f.x, z: f.z }, r),
+            Surf::Cone { f, r, a } => (Frame { o: madd(f.o, f.z, v * cos(a)), x: f.x, z: f.z }, r + v * sin(a)),
+            Surf::Sphere { f, r } => (Frame { o: madd(f.o, f.z, r * sin(v)), x: f.x, z: f.z }, r * cos(v)),
+            Surf::Torus { f, big, r } => (Frame { o: madd(f.o, f.z, r * sin(v)), x: f.x, z: f.z }, big + r * cos(v)),
+            _ => return fail(Code::Unsupported, s, 0.0),
+        };
+        if rad <= tol {
+            return Ok(None);
+        }
+        Ok(Some(build::arc_edge(st, fr, rad, b[0], b[1], va, vb)?))
+    };
+    let along_v = |st: &mut Store, u: f64, va: S, vb: S| -> R<Option<S>> {
+        if va == vb {
+            return Ok(None);
+        }
+        let (o, z) = match sv {
+            Surf::Cyl { .. } | Surf::Cone { .. } => return Ok(Some(build::line_edge(st, va, vb)?)),
+            Surf::Sphere { f, .. } | Surf::Torus { f, .. } => (f.o, f.z),
+            _ => return fail(Code::Unsupported, s, 0.0),
+        };
+        let (fx, fy) = match sv {
+            Surf::Sphere { f, .. } | Surf::Torus { f, .. } => (f.x, f.y()),
+            _ => unreachable!(),
+        };
+        let dir = add(scale(fx, cos(u)), scale(fy, sin(u)));
+        let (o, rad) = match sv {
+            Surf::Sphere { r, .. } => (o, r),
+            Surf::Torus { big, r, .. } => (madd(o, dir, big), r),
+            _ => unreachable!(),
+        };
+        // a circle in the plane of dir and the axis, its angle v measured from dir
+        let fr = Frame { o, x: dir, z: cross(dir, z) };
+        Ok(Some(build::arc_edge(st, fr, rad, b[2], b[3], va, vb)?))
+    };
+    // each side with its exact pcurve, on the rectangle's own branch: a side along u at
+    // v runs over the arc's angle u; one along v at u over v (the arc's angle, or the
+    // line's length from v0)
+    let mut es: Vec<S> = Vec::new();
+    let mut side = |st: &mut Store, e: Option<S>, rev: bool, at: f64, along_u_dir: bool, from: f64| -> R<()> {
+        let Some(e) = e else { return Ok(()) };
+        let t0 = st.e[e.i()].t[0];
+        let c2 = if along_u_dir { st.g.line2([0.0, at], [1.0, 0.0])? } else { st.g.line2([at, from - t0], [0.0, 1.0])? };
+        st.add_pcurve(e, s, [c2, crate::err::NONE])?;
+        es.push(e.xor(rev));
+        Ok(())
+    };
+    let line_v = matches!(sv, Surf::Cyl { .. } | Surf::Cone { .. });
+    let e = along_u(st, b[2], c[0], c[1])?;
+    side(st, e, false, b[2], true, 0.0)?;
+    let e = along_v(st, b[1], c[1], c[2])?;
+    side(st, e, false, b[1], false, if line_v { b[2] } else { 0.0 })?;
+    let e = along_u(st, b[3], c[3], c[2])?;
+    side(st, e, true, b[3], true, 0.0)?;
+    let e = along_v(st, b[0], c[0], c[3])?;
+    side(st, e, true, b[0], false, if line_v { b[2] } else { 0.0 })?;
+    let w = st.wire(&es)?;
+    st.face(s, &[w], 0.0)
+}
+
