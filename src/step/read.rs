@@ -294,7 +294,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let q = self.pt(p.rf(r))?;
             pts.push(q);
         }
-        self.st.g.nurbs_curve(deg as u32, &pts, w.as_deref(), &kn).map_err(|x| Error::new(x.code, id, x.info))
+        self.st.g.nurbs_curve(deg as u32, &pts, w.as_deref(), &kn).map_err(|x| Error::new(x.code(), id, x.info()))
     }
 
     fn surface(&mut self, id: u32) -> R<u32> {
@@ -378,7 +378,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 pts.push(self.pt(p.rf(q))?);
             }
         }
-        self.st.g.nurbs_surf([du as u32, dv as u32], [nu as u32, nv as u32], &pts, w.as_deref(), &ku, &kv).map_err(|x| Error::new(x.code, id, x.info))
+        self.st.g.nurbs_surf([du as u32, dv as u32], [nu as u32, nv as u32], &pts, w.as_deref(), &ku, &kv).map_err(|x| Error::new(x.code(), id, x.info()))
     }
 
     // ------------------------------------------------------------ edges
@@ -480,7 +480,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let (d0, d1) = (dist(eval::curve_pt(g, c, t0), self.st.v[v0.i()].p), dist(eval::curve_pt(g, c, t1), self.st.v[v1.i()].p));
         self.raise_vtol(v0, d0);
         self.raise_vtol(v1, d1);
-        let e = self.st.edge(c, t0, t1, v0, v1, 0.0).map_err(|x| Error::new(x.code, id, x.info))?;
+        let e = self.st.edge(c, t0, t1, v0, v1, 0.0).map_err(|x| Error::new(x.code(), id, x.info()))?;
         // the file's own pcurves (SURFACE_CURVE / SEAM_CURVE associated geometry)
         let gid = p.rf(&a[3]);
         if matches!(self.nm(gid), b"SURFACE_CURVE" | b"SEAM_CURVE") {
@@ -807,7 +807,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.st.rollback(mark)?;
                 match self.sliver(s, &loops) {
                     Some(w) => w,
-                    None => return Err(if x.entity == NONE { Error::new(x.code, id, x.info) } else { x }),
+                    None => return Err(if x.entity() == NONE { Error::new(x.code(), id, x.info()) } else { x }),
                 }
             }
         };

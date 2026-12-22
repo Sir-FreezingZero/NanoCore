@@ -135,7 +135,7 @@ fn debug_case() {
         Ok(s) => s,
         Err(e) => {
             println!("error {:?}", e);
-            let f = S(e.entity);
+            let f = S(e.entity());
             if f.kind() == Kind::Face {
                 for u in nano_kernel::mass::uses(&st, f).unwrap() {
                     let ed = st.e[u.e.i()];
@@ -268,7 +268,7 @@ fn fuzzy_section_split_general_history_determinism() {
     let c = bx(&mut st, [5.0, -1.0, -1.0], 10.0, 12.0, 12.0);
     let sp = boolean(&mut st, Op::Split, &[a, c], 0.0).map_err(|e| {
         println!("split error {:?}", e);
-        let f = S(e.entity);
+        let f = S(e.entity());
         println!("  surf {:?}", st.g.surfs[st.f[f.i()].s as usize]);
         for l in mass::uv_loops(&st, f, 1).unwrap() {
             println!("  loop {:?}", l.iter().map(|p| [(p[0] * 1000.0).round() / 1000.0, (p[1] * 1000.0).round() / 1000.0]).collect::<Vec<_>>());

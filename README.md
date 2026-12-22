@@ -70,7 +70,7 @@ Walk-through: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Every call:
 | Building | vertices, edges, wires, faces, shells, solids, compounds from exact geometry (lines, circles, ellipses, NURBS curves and surfaces, planes, cylinders, cones, spheres, tori, extrusion, revolution and offset surfaces) |
 | Fitting | interpolate or approximate curves and surfaces through points |
 | Transforms | translate, rotate, scale, mirror, linear and circular patterns; merge faces on one surface (`unify`) |
-| Healing | sewing faces into shells and solids; fixing wires (reordering, closing gaps); tolerance repair on import |
+| Healing | sewing faces into shells and solids; fixing wires (reordering, closing gaps); repair of damaged imports (`repair`); filling an opening with a face (`fill`: the plane, cylinder, sphere, cone or torus it lies on, else a smooth face tangent to its neighbours) |
 | Defeaturing | `removeFaces`: delete faces (a hole, pocket, boss, fillet, chamfer) and heal the gap by extending the faces around it (in progress: see NOTES) |
 | Queries | mass properties, bounding box, distance between shapes, closest point, ray hits (for picking), validity check, topology exploration, ancestors |
 | History | every vertex, edge and face carries a permanent tag; each operation records what was modified, generated or deleted |
@@ -200,7 +200,8 @@ emits AP214 (or AP203) with one product per assembly node.
   with `OutOfMemory`.
 - The kernel is `no_std` with no crate dependencies, built at `opt-level = "z"` with LTO
   and `wasm-opt` (`-Oz`, then once more after `--flatten --rereloop`); core and alloc
-  are built with `optimize_for_size`. Error messages live in the JavaScript glue, so the wasm contains no
+  are built with `optimize_for_size`; `tools/pool.mjs` then turns often-used constants into
+  globals and struct copies into calls. Error messages live in the JavaScript glue, so the wasm contains no
   strings. `tools/size.py` tracks every module against a budget in `tools/budget.json`;
   the hard limit is 1,000,000 bytes, the target 900,000.
 
@@ -248,6 +249,7 @@ Requirements:
 | `tools/build.sh` | Builds and writes the package to `dist/` (`nano.wasm`, `nano.js`, `nano.d.ts`, `package.json`, and `nano.names.wasm` for profiling) |
 | `tools/test_all.sh` | Runs everything: native and JS tests, OCCT comparisons, batteries, STEP round trips, mesh checks, demo views |
 | `tools/deploy_check.sh` | Checks the npm package the way an app uses it |
+| `tools/regress.sh` | Rebuilds every random and battery part with the current build and compares with recorded results |
 | `python3 tools/size.py` | Reports package and per-module sizes against the budget |
 | `RUSTC_BOOTSTRAP=1 cargo test --release` | Native tests only |
 | `node tests/js/m10.test.mjs` | One JS test file against `dist/` |
@@ -283,9 +285,9 @@ Requirements:
   shelled filleted tee 191 ms against 15 ms). One large imported STEP file is a
   little slower in WebAssembly (a 4,121-face robot arm 4.1 s against OCCT's 3.8 s; 1.5 s
   native), as are exact mass properties of its solids. See COMPARISON.md.
-- **Missing features:** IGES files, text,
-  n-sided filling surfaces; defeaturing heals 591 of the 1,117 single curved faces of the
-  test parts against OCCT's 556. Damaged imports: 2,034 of 2,128 test files give the part
+- **Missing features:** IGES files, text;
+  defeaturing heals 591 of the 1,117 single curved faces of the
+  test parts against OCCT's 556. Damaged imports: 2,106 of 2,128 test files give the part
   back, OCCT 1,660.
 - **Failures shared with OCCT:** an equal-diameter pipe cross shelled 1 mm fails in both
   kernels. Nano reports the cross's failure after

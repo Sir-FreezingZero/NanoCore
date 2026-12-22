@@ -420,7 +420,7 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
                     u.push(s);
                 }
             }
-            solve_point(st, &u, madd(p, ns[0], ds[0] * 0.0), ltol).map_err(|e| Error::new(e.code, S::new(Kind::Vertex, *v).0, e.info))?
+            solve_point(st, &u, madd(p, ns[0], ds[0] * 0.0), ltol).map_err(|e| Error::new(e.code(), S::new(Kind::Vertex, *v).0, e.info()))?
         };
         // (offset along a shared normal that is only nearly shared: the new surfaces meet
         // within d times the angle of it)
@@ -1142,9 +1142,23 @@ fn hollow_slabs(st: &mut Store, solid: S, removed: &[u32], t: f64) -> R<S> {
         let f = crate::math::Frame::new(p, [0.0, 0.0, 1.0], None).ok_or(Error::new(Code::Internal, v, 0.0))?;
         cutters.push(crate::build::sphere(st, f, t)?);
     }
+    // (the cavity does not depend on the order of the cuts, but an order can pass through
+    // a shape where two cutters only just touch: then the other way round)
+    let mark = st.mark();
+    let first = carve(st, solid, &cutters);
+    if first.is_ok() {
+        return first;
+    }
+    st.rollback(mark)?;
+    cutters.reverse();
+    carve(st, solid, &cutters).or(first)
+}
+
+/// The solid less what is left of it after the cutters, one after the other.
+fn carve(st: &mut Store, solid: S, cutters: &[S]) -> R<S> {
     let mut cav = solid;
     for c in cutters {
-        cav = boolean::boolean(st, Op::Cut, &[cav, c], 0.0)?;
+        cav = boolean::boolean(st, Op::Cut, &[cav, *c], 0.0)?;
     }
     boolean::boolean(st, Op::Cut, &[solid, cav], 0.0)
 }

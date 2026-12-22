@@ -15,6 +15,8 @@ mkdir -p dist
 OPT="-Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --low-memory-unused --converge --flatten --rereloop -Oz --converge"
 wasm-opt $OPT --debuginfo "$RAW" -o dist/nano.names.wasm
 wasm-opt $OPT --strip-debug --strip-producers --strip-target-features "$RAW" -o dist/nano.wasm
+# constants used often as globals, struct copies as calls (exact; about 5% smaller)
+node tools/pool.mjs dist/nano.wasm dist/nano.wasm
 if command -v npx >/dev/null && [ -d tools/node_modules/terser ]; then
   node tools/node_modules/terser/bin/terser js/nano.js --module --compress passes=2 --mangle --comments false -o dist/nano.js
   # optional add-on (drawings), a plain script beside the core; not part of the core's size

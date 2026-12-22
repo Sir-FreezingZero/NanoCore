@@ -110,7 +110,7 @@ fn defects_are_detected() {
     let r = st.check(s);
     println!("open box {:?}", r);
     assert_eq!(r.free_edges, 4);
-    assert_eq!(r.first.unwrap().code, Code::NotClosed);
+    assert_eq!(r.first.unwrap().code(), Code::NotClosed);
     assert!(!st.watertight(s));
 
     // flipped face -> its 4 edges are used twice in the same direction
@@ -124,7 +124,7 @@ fn defects_are_detected() {
     let r = st.check(s2);
     println!("flipped face {:?}", r);
     assert_eq!(r.bad_orientation, 4);
-    assert_eq!(r.first.unwrap().code, Code::Orientation);
+    assert_eq!(r.first.unwrap().code(), Code::Orientation);
     // the original solid is untouched (non-destructive)
     assert!(st.check(s).ok());
 
@@ -146,7 +146,7 @@ fn defects_are_detected() {
     let r = st.check(e);
     println!("tolerance {:?}", r);
     assert_eq!(r.bad_tolerance, 2);
-    assert_eq!(r.first.unwrap().code, Code::Tolerance);
+    assert_eq!(r.first.unwrap().code(), Code::Tolerance);
 }
 
 #[test]
@@ -156,30 +156,30 @@ fn builder_errors_are_structured() {
     let b = st.vertex([1.0, 0.0, 0.0], 0.0).unwrap();
     let c = st.g.line([0.0; 3], [1.0, 0.0, 0.0]).unwrap();
     // reversed range
-    assert_eq!(st.edge(c, 1.0, 0.0, a, b, 0.0).unwrap_err().code, Code::InvalidArg);
+    assert_eq!(st.edge(c, 1.0, 0.0, a, b, 0.0).unwrap_err().code(), Code::InvalidArg);
     // wrong kind
     let e = st.edge(c, 0.0, 1.0, a, b, 0.0).unwrap();
     let err = st.edge(c, 0.0, 1.0, e, b, 0.0).unwrap_err();
-    assert_eq!((err.code, err.entity), (Code::WrongKind, e.0));
+    assert_eq!((err.code(), err.entity()), (Code::WrongKind, e.0));
     // dangling handle
-    assert_eq!(st.edge(c, 0.0, 1.0, S::new(Kind::Vertex, 99), b, 0.0).unwrap_err().code, Code::InvalidHandle);
+    assert_eq!(st.edge(c, 0.0, 1.0, S::new(Kind::Vertex, 99), b, 0.0).unwrap_err().code(), Code::InvalidHandle);
     // degenerate edge needs one vertex
-    assert_eq!(st.edge(NONE, 0.0, 1.0, a, b, 0.0).unwrap_err().code, Code::Topology);
+    assert_eq!(st.edge(NONE, 0.0, 1.0, a, b, 0.0).unwrap_err().code(), Code::Topology);
     // disconnected wire
     let c2 = st.g.line([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
     let d = st.vertex([5.0, 0.0, 0.0], 0.0).unwrap();
     let f = st.vertex([6.0, 0.0, 0.0], 0.0).unwrap();
     let e2 = st.edge(c2, 5.0, 6.0, d, f, 0.0).unwrap();
     let err = st.wire(&[e, e2]).unwrap_err();
-    assert_eq!((err.code, err.entity, err.info), (Code::Topology, e2.0, 1.0));
+    assert_eq!((err.code(), err.entity(), err.info()), (Code::Topology, e2.0, 1.0));
     // open wire cannot bound a face
     let w = st.wire(&[e]).unwrap();
     let p = st.g.plane(Frame::WORLD).unwrap();
-    assert_eq!(st.face(p, &[w], 0.0).unwrap_err().code, Code::NotClosed);
+    assert_eq!(st.face(p, &[w], 0.0).unwrap_err().code(), Code::NotClosed);
     // a plane has no natural closed bounds
-    assert_eq!(st.face(p, &[], 0.0).unwrap_err().code, Code::NotClosed);
+    assert_eq!(st.face(p, &[], 0.0).unwrap_err().code(), Code::NotClosed);
     // NaN input
-    assert_eq!(st.vertex([f64::NAN, 0.0, 0.0], 0.0).unwrap_err().code, Code::InvalidArg);
+    assert_eq!(st.vertex([f64::NAN, 0.0, 0.0], 0.0).unwrap_err().code(), Code::InvalidArg);
 }
 
 /// Cylinder r=2 h=5 built like OCCT: 2 circle edges, 1 seam edge with two pcurves.
@@ -204,7 +204,7 @@ fn cylinder(st: &mut Store) -> S {
     st.add_pcurve(e0, side, [p0, NONE]).unwrap();
     st.add_pcurve(e1, side, [p1, NONE]).unwrap();
     st.add_pcurve(es, side, [ps_a, ps_b]).unwrap();
-    assert_eq!(st.add_pcurve(es, side, [ps_a, NONE]).unwrap_err().code, Code::InvalidArg);
+    assert_eq!(st.add_pcurve(es, side, [ps_a, NONE]).unwrap_err().code(), Code::InvalidArg);
     // side loop: bottom circle forward, seam up (u = 2pi), top circle reversed, seam down (u = 0)
     let ws = st.wire(&[e0, es, e1.flip(), es.flip()]).unwrap();
     let fs = st.face(side, &[ws], 0.0).unwrap();
@@ -340,7 +340,7 @@ fn lineage_records_and_queries() {
     st.op_rec(op2, H::Modified, n1, n4).unwrap();
     st.op_rec(op2, H::Modified, n2, n4).unwrap();
     // records may only be added to the newest op
-    assert_eq!(st.op_rec(op, H::Deleted, f0, 0).unwrap_err().code, Code::Internal);
+    assert_eq!(st.op_rec(op, H::Deleted, f0, 0).unwrap_err().code(), Code::Internal);
 
     assert_eq!(st.modified(op, f0), vec![n1, n2]);
     assert!(st.deleted(op, f1) && !st.deleted(op, f0));

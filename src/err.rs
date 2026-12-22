@@ -4,6 +4,8 @@
 //! Human-readable messages live in the JS glue (`js/nano.js`, ERRORS table) to keep
 //! strings out of the wasm binary. Codes are part of the stable API: never renumber.
 
+use core::num::NonZeroU64;
+
 #[repr(u16)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
@@ -46,19 +48,35 @@ pub enum Code {
     Limit = 18,
 }
 
+const CODES: [Code; 19] = [Code::Ok, Code::InvalidArg, Code::InvalidHandle, Code::WrongKind, Code::Degenerate, Code::NotClosed, Code::NotManifold, Code::SelfIntersect, Code::NoIntersection, Code::Tolerance, Code::OutOfMemory, Code::Unsupported, Code::NotConverged, Code::Parse, Code::Topology, Code::Geometry, Code::Orientation, Code::Internal, Code::Limit];
+
 pub const NONE: u32 = u32::MAX;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Error {
-    pub code: Code,
-    pub entity: u32,
-    pub info: f64,
-}
+/// An error packed in one non-zero word, so that results stay small and passing one on is
+/// one load and one store: from the top, the detail as an f32 less its 5 lowest bits (five
+/// digits; whole numbers exact to 262,144), the code (5 bits), the entity (32 bits).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Error(NonZeroU64);
 
 impl Error {
-    #[inline]
+    #[inline(never)]
     pub fn new(code: Code, entity: u32, info: f64) -> Error {
-        Error { code, entity, info }
+        let w = (((info as f32).to_bits() >> 5) as u64) << 37 | (code as u64) << 32 | entity as u64;
+        Error(NonZeroU64::new(w).unwrap_or(NonZeroU64::MIN))
+    }
+    pub fn code(self) -> Code {
+        CODES[(self.0.get() >> 32) as usize % 32 % CODES.len()]
+    }
+    pub fn entity(self) -> u32 {
+        self.0.get() as u32
+    }
+    pub fn info(self) -> f64 {
+        f32::from_bits((self.0.get() >> 37) as u32 * 32) as f64
+    }
+}
+impl core::fmt::Debug for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Error {{ code: {:?}, entity: {}, info: {} }}", self.code(), self.entity(), self.info())
     }
 }
 
@@ -71,7 +89,7 @@ pub fn fail<T>(code: Code, entity: u32, info: f64) -> Result<T, Error> {
         let l = core::panic::Location::caller();
         LOC = (l.line(), l.file().len() as u32 * 1000 + l.file().as_bytes()[4] as u32);
     }
-    Err(Error { code, entity, info })
+    Err(Error::new(code, entity, info))
 }
 
 /// Where the last `fail` was called (diagnostics, feature "debug" only).

@@ -126,16 +126,16 @@ pub struct Face {
 pub struct Store {
     pub tol: Tol,
     pub g: Geo,
-    pub v: Vec<Vertex>,
-    pub e: Vec<Edge>,
-    pub pc: Vec<Pc>,
+    pub v: Tab<Vertex>,
+    pub e: Tab<Edge>,
+    pub pc: Tab<Pc>,
     /// wires, shells, solids, compounds: child ranges in `refs`
-    pub w: Vec<Rng>,
-    pub f: Vec<Face>,
+    pub w: Tab<Rng>,
+    pub f: Tab<Face>,
     pub sh: Vec<Rng>,
     pub so: Vec<Rng>,
     pub co: Vec<Rng>,
-    pub refs: Vec<S>,
+    pub refs: Tab<S>,
     pub next_tag: u32,
     pub hist: Vec<HRec>,
     pub ops: Vec<OpRec>,
@@ -553,7 +553,7 @@ impl Store {
             self.check_shell(sh, &mut r);
             if closed_req.get(sh.idx()).is_none() && r.free_edges > before {
                 r.free_edges = before;
-                if first.is_none() && r.first.map(|e| e.code) == Some(Code::NotClosed) {
+                if first.is_none() && r.first.map(|e| e.code()) == Some(Code::NotClosed) {
                     r.first = None;
                 }
             }
@@ -859,12 +859,12 @@ impl Store {
             h.u(a.kind as u32 | a.name.off << 1);
             a.rgba.iter().for_each(|x| h.f(*x as f64));
         }
-        for v in &self.v {
+        for v in self.v.iter() {
             h.v3(v.p);
             h.f(v.tol);
             h.u(v.tag);
         }
-        for e in &self.e {
+        for e in self.e.iter() {
             h.u(e.c);
             h.f(e.t[0]);
             h.f(e.t[1]);
@@ -874,13 +874,13 @@ impl Store {
             h.u(e.tag);
             h.u(e.pc);
         }
-        for p in &self.pc {
+        for p in self.pc.iter() {
             h.u(p.s);
             h.u(p.c[0]);
             h.u(p.c[1]);
             h.u(p.next);
         }
-        for f in &self.f {
+        for f in self.f.iter() {
             h.u(f.s);
             h.u(f.k.off);
             h.u(f.k.n);
@@ -891,21 +891,21 @@ impl Store {
             h.u(r.off);
             h.u(r.n);
         }
-        for s in &self.refs {
+        for s in self.refs.iter() {
             h.u(s.0);
         }
-        for x in &self.g.reals {
+        for x in self.g.reals.iter() {
             h.f(*x);
         }
         {
             let mut put = |x: f64| h.f(x);
-            for c in &self.g.curves {
+            for c in self.g.curves.iter() {
                 c.emit(&mut put);
             }
-            for c in &self.g.curves2 {
+            for c in self.g.curves2.iter() {
                 c.emit(&mut put);
             }
-            for s in &self.g.surfs {
+            for s in self.g.surfs.iter() {
                 s.emit(&mut put);
             }
         }
@@ -997,3 +997,57 @@ impl Fnv {
         self.f(p[2]);
     }
 }
+
+/// A growable table whose indexing is one shared function rather than a bounds check and
+/// address sum at every use (they are many: it is worth several KB).
+#[derive(Clone, Debug)]
+pub struct Tab<T>(pub Vec<T>);
+impl<T> Default for Tab<T> {
+    fn default() -> Self {
+        Tab(Vec::new())
+    }
+}
+impl<T> core::ops::Deref for Tab<T> {
+    type Target = Vec<T>;
+    #[inline]
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+impl<T> core::ops::DerefMut for Tab<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        &mut self.0
+    }
+}
+impl<T> core::ops::Index<usize> for Tab<T> {
+    type Output = T;
+    #[inline(never)]
+    fn index(&self, i: usize) -> &T {
+        &self.0[i]
+    }
+}
+impl<T> core::ops::IndexMut<usize> for Tab<T> {
+    #[inline(never)]
+    fn index_mut(&mut self, i: usize) -> &mut T {
+        &mut self.0[i]
+    }
+}
+macro_rules! by_range {
+    ($($r:ty),*) => {$(
+        impl<T> core::ops::Index<$r> for Tab<T> {
+            type Output = [T];
+            #[inline]
+            fn index(&self, r: $r) -> &[T] {
+                &self.0[r]
+            }
+        }
+        impl<T> core::ops::IndexMut<$r> for Tab<T> {
+            #[inline]
+            fn index_mut(&mut self, r: $r) -> &mut [T] {
+                &mut self.0[r]
+            }
+        }
+    )*};
+}
+by_range!(core::ops::Range<usize>, core::ops::RangeFrom<usize>);

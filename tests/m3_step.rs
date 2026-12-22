@@ -24,7 +24,7 @@ pub fn run_model(rel_path: &str) -> Row {
     let t = std::time::Instant::now();
     let shape = match step::read::import(&mut st, &src) {
         Ok(s) => s,
-        Err(e) => return Row { name: rel_path.into(), status: format!("IMPORT ERROR {:?} entity #{} info {}", e.code, e.entity, e.info), pass: false, pass_tol: false },
+        Err(e) => return Row { name: rel_path.into(), status: format!("IMPORT ERROR {:?} entity #{} info {}", e.code(), e.entity(), e.info()), pass: false, pass_tol: false },
     };
     let ms = t.elapsed().as_secs_f64() * 1e3;
     let c = st.counts(shape);
@@ -36,7 +36,7 @@ pub fn run_model(rel_path: &str) -> Row {
     let occt_valid = r.0.contains("\"valid\": true");
     let m = match mass::props(&st, shape) {
         Ok(m) => m,
-        Err(e) => return Row { name: rel_path.into(), status: format!("MASS ERROR {:?} #{:x}", e.code, e.entity), pass: false, pass_tol: false },
+        Err(e) => return Row { name: rel_path.into(), status: format!("MASS ERROR {:?} #{:x}", e.code(), e.entity()), pass: false, pass_tol: false },
     };
     let (vol, area) = (r.num("volume"), r.num("area"));
     let ev = rel(m.volume, vol);

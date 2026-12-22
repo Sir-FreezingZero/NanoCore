@@ -78,7 +78,7 @@ pub fn check(st: &Store, root: S) -> Report {
             Ok(u) => u,
             Err(e) => {
                 r.bad_pcurves += 1;
-                r.note(Code::Geometry, e.entity, 0.0);
+                r.note(Code::Geometry, e.entity(), 0.0);
                 continue;
             }
         };

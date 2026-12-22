@@ -920,7 +920,7 @@ fn fillet_overflowing_a_narrow_face_is_refused() {
     let es = in_boxes(&st, a, Kind::Edge, &[[19.9, 19.4, 7.9, 20.1, 19.6, 13.1]]);
     assert_eq!(es.len(), 1);
     let e = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(1.5), &[]).unwrap_err();
-    assert_eq!(e.code, nano_kernel::err::Code::Unsupported);
+    assert_eq!(e.code(), nano_kernel::err::Code::Unsupported);
     // within the strip it is built
     assert!(nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(0.4), &[]).is_ok());
 }
@@ -938,7 +938,7 @@ fn blend_reaching_other_geometry_is_refused() {
     let e = in_boxes(&st, h, Kind::Edge, &[[-0.1, -0.1, -0.1, 0.1, 0.1, 10.1]]);
     assert_eq!(e.len(), 1);
     let err = nano_kernel::blend::blend(&mut st, h, &e, nano_kernel::blend::Blend::Fillet(2.0), &[]).unwrap_err();
-    assert_eq!(err.code, nano_kernel::err::Code::Unsupported);
+    assert_eq!(err.code(), nano_kernel::err::Code::Unsupported);
     let r = nano_kernel::blend::blend(&mut st, h, &e, nano_kernel::blend::Blend::Fillet(0.3), &[]).unwrap();
     assert!(nano_kernel::valid::check(&st, r).ok());
 }
@@ -1111,7 +1111,7 @@ fn debug_boolean_files() {
         }
         Err(e) => {
             println!("error {:?}", e);
-            let f = S(e.entity);
+            let f = S(e.entity());
             if f.kind() == Kind::Face {
                 println!("face {} surf {:?}", f.idx(), st.g.surfs[st.f[f.i()].s as usize]);
             }

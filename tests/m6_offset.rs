@@ -135,7 +135,7 @@ fn offsets() {
     check(&st, "L-block +1, intersection join", r, 22.0 * 12.0 * 12.0 + 12.0 * 12.0 * 10.0, Some(8), 1e-12, &mut fails);
     // errors: a sphere offset through its centre
     let e = offset(&mut st, sp, -5.0, Join::Arc).unwrap_err();
-    println!("sphere -5: {:?}", e.code);
+    println!("sphere -5: {:?}", e.code());
     assert!(fails.is_empty(), "{:?}", fails);
 }
 

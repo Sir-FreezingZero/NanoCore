@@ -174,7 +174,7 @@ fn lofts() {
     let sq = square(&mut st, [0.0; 3], 1.0);
     let e1 = loft(&mut st, &[sq], true, true).unwrap_err();
     let e2 = loft(&mut st, &[sq, tri], true, true).unwrap_err();
-    println!("errors: single section {:?}, square/triangle {:?}", e1.code, e2.code);
+    println!("errors: single section {:?}, square/triangle {:?}", e1.code(), e2.code());
     // determinism
     let mk = || {
         let mut s2 = Store::new();

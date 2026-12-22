@@ -2,16 +2,16 @@
 
 The list to pick from when looking for the next task. Core = 3D modelling only.
 
-## Next, in the order suggested (21 December 2026)
-1. **Filling an n-sided hole with a smooth surface** (BRepOffsetAPI_MakeFilling). Also
-   lets repair close missing curved faces: 79 of 117 test files with one still fail.
-2. **Rest of defeaturing:** pipe tees and cross holes, whose neighbouring fillets are
+## Next, in the order suggested (22 December 2026)
+1. **Rest of defeaturing:** pipe tees and cross holes, whose neighbouring fillets are
    B-spline surfaces (Nano does not extend those yet). 69 test removals only OCCT heals.
-
-3. **Size back to 900 KB** (now about 915 KB; hard limit 1,000,000).
+2. **Smooth bands:** rebuilding a missing free-form fillet between two curved loops (7 of
+   the 12 missing curved faces repair() still leaves open).
 
 ## Done
-- 22 December 2026: repair of damaged imported files (2,034 of 2,128 against OCCT's 1,660).
+- 22 December 2026: repair of damaged imported files (2,106 of 2,128 against OCCT's 1,660).
+- 22 December 2026: filling an opening with a face (`fill`), used by `repair`.
+- 22 December 2026: size from 943,908 (with filling) to 842,075 bytes.
 
 ## Last piece of the kernel (decided by the user: not before everything else)
 - **Text as geometry:** font outlines to faces, for labels and part numbers; goes on

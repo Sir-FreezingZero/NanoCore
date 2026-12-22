@@ -166,7 +166,7 @@ fn fillets_and_chamfers() {
         let sp = sphere(&mut st, at([0.0; 3]), 5.0).unwrap();
         let seam = st.explore(sp, Kind::Edge).into_iter().find(|e| st.e[e.i()].c != u32::MAX).unwrap();
         let r2 = blend(&mut st, sp, &[seam], Blend::Fillet(1.0), &[]);
-        println!("errors: negative radius {:?}, seam edge {:?}", r1.as_ref().err().map(|e| e.code), r2.as_ref().err().map(|e| e.code));
+        println!("errors: negative radius {:?}, seam edge {:?}", r1.as_ref().err().map(|e| e.code()), r2.as_ref().err().map(|e| e.code()));
         out.push(Out { name: "errors".into(), ok: r1.is_err() && r2.is_err() });
     }
     let bad: Vec<&String> = out.iter().filter(|o| !o.ok).map(|o| &o.name).collect();
@@ -251,7 +251,7 @@ fn debug_mitre() {
         }
         let rep = nano_kernel::valid::check(&st, last);
         if let Some(e) = rep.first {
-            let ent = S(e.entity);
+            let ent = S(e.entity());
             if ent.kind() == Kind::Edge {
                 let ed = st.e[ent.i()];
                 println!("bad edge {:?} {:?}->{:?} c {:?}", ent.idx(), st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p, st.g.curves[ed.c as usize]);
@@ -284,7 +284,7 @@ fn debug_11752() {
     let bytes = std::fs::read(format!("{}/tests/models/external/pythonocc__11752.stp", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let s = nano_kernel::step::read::import(&mut st, &bytes).unwrap();
     let rep = nano_kernel::valid::check(&st, s);
-    let f = S(rep.first.unwrap().entity);
+    let f = S(rep.first.unwrap().entity());
     println!("face {:?} surf {:?}", f.idx(), st.g.surfs[st.f[f.i()].s as usize]);
     for u in mass::uses(&st, f).unwrap() {
         let ed = st.e[u.e.i()];

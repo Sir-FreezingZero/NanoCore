@@ -1918,3 +1918,58 @@ the loop, and rechecked with 256 points.
   the wasm-opt result 1% larger; not used.
 - Left: curved faces missing other than cylinders and cones (needs n-sided filling), two
   sphere caps with unshared drifted edges read as the complement.
+
+## Filling openings, and the size pass (22 December 2026)
+
+**fill.rs.** `known`: axes from the boundary's lines and circles and the neighbours' axes
+(or two neighbouring planes), radii by least squares; cylinder, sphere, cone, torus in that
+order. `plate`: height field over the boundary's mean plane, bicubic B-spline, bending
+energy from 4 x 4 points a cell *inside the boundary* (over the whole rectangle the result
+was 10x farther off), conditions by the method of multipliers on one banded Cholesky factor.
+Energy weight 1e-8 of the conditions': 1e-6 left the slopes visibly unmet, 1e-4 worse.
+
+**repair().** All sewing tolerances first, then capping from the tightest: capping early
+plugged openings that a wider tolerance closes. Two coaxial circles: the arc tangent to
+both neighbours (a fillet) unless the radii are equal (a hole's wall), else a line. One of
+several openings is not filled flush with its one neighbour: that plugs a branch.
+
+**Faults found on the way, older than this work:**
+- A face with a reversed wire: `sew` failed on it, and mass integrals closed the loop in
+  the wrong order (a sphere patch of 14.14 measured 24.54). `Store::face` now lays such
+  wires out in walking order, so every loop is walked as stored.
+- `spread(a, b, n)` could end one rounding off b (a knot vector then went backwards).
+- Import: a file's seam that stopped just short of the pole was kept as a spur and the
+  sphere face vanished on sewing (the two "complement" cases noted above).
+
+**Size: 943,908 -> 842,075 bytes** (about 2.6% slower building, imports unchanged):
+| Change | Saved |
+|---|---|
+| `Error` one 64-bit word (code, entity, detail to 5 digits) instead of a 16-byte struct: `?` copied it field by field at about 1,450 places | 45 KB |
+| `tools/pool.mjs`: 150 constants as globals (2 bytes a use for 4 to 11) | 36 KB |
+| `Tab<T>`: the store's and the Boolean's tables index through one function | 14 KB |
+| `tools/pool.mjs`: struct copies as calls | 7 KB |
+A 32-bit handle into a ring of the last 256 errors was 8 KB smaller still, but a failed
+operation makes up to 40,000 errors inside and the first one's details were gone by the
+time it was reported. Not used.
+Found by counting opcodes and repeated instruction sequences in the shipped wasm, not
+functions: the waste was spread over all of them. Tried without gain: vector functions
+(`dot`, `sub`, `cross`...) kept out of line (+-1 KB), the reals array as a `Tab` (0.6 KB).
+
+## A regression that had gone unseen, and its repair (22 December 2026)
+
+The regression script tested a snapshot of the build copied on 19 December and never
+again: its "20 of 20 sets same" since then proved nothing. Now `tools/regress.sh`, which
+always runs the current dist/. It showed seven random parts whose shells had broken:
+- `fval` (19 December): beyond a B-spline's side the distance went to the surface's
+  continuation up to one whole domain away, where the polynomial is meaningless. Now 0.15
+  of the domain (0.02 is too little for one part, 1.0 breaks five).
+- `hollow_slabs`: one order of cuts can pass through a shape where two cutters only just
+  touch. Now also the reverse order. (All cutters at once as a third try healed nothing
+  more and took a failing pipe cross from 6 s to 48 s; the suite does not see such a
+  slowdown, only a timing run does.)
+- Point classification (`exact_side`): probes at 1% of the face's size both left the face
+  by a corner, and the coarse polygon decided. Now nearer probes too.
+All seven build again, and ten random parts that never had. 13 of these shells checked
+against the definition by Monte Carlo (tools/mc_hollow.mjs): no disagreement (one point in
+f11_93 is nearest to a wall only through the opened face, where the checker's definition
+does not hold).

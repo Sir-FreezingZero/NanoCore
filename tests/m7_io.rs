@@ -81,7 +81,7 @@ fn serialization_round_trip() {
     let mut errs = Vec::new();
     for bad in [bytes[..bytes.len() / 2].to_vec(), { let mut b = bytes.clone(); b[0] = b'X'; b }, { let mut b = bytes.clone(); let n = b.len(); b[n - 3] ^= 0x40; b }, { let mut b = bytes.clone(); b[40] ^= 0xff; b }, Vec::new()] {
         let e = serial::read(&mut st2, &bytes_or(&bad)).err();
-        errs.push(e.map(|e| format!("{:?}", e.code)).unwrap_or("accepted".into()));
+        errs.push(e.map(|e| format!("{:?}", e.code())).unwrap_or("accepted".into()));
     }
     let clean = st2.hash() == h0;
     println!("malformed inputs -> {:?}; store unchanged {}", errs, clean);

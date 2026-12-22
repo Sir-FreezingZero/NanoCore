@@ -85,7 +85,7 @@ pub fn fval(g: &Geo, s: u32, p: V3, hint: &mut Option<V2>) -> (f64, V3) {
     let off = |w: V3, n: V3, d: f64| len(madd(w, n, -d)) > 1e-6 * abs(d) + 1e-12 * (1.0 + len(p));
     if tg > 1e-6 * abs(d) + 1e-12 * (1.0 + len(p)) {
         if eval::param_nurbs(g, s).is_some() {
-            let (u2, v2) = eval::newton_uv_ext(g, s, [u, v], p, 1.0);
+            let (u2, v2) = eval::newton_uv_ext(g, s, [u, v], p, 0.15);
             let e2 = eval::surf(g, s, u2, v2);
             if let Some(n2) = unit(eval::normal(&e2), 1e-300) {
                 let w2 = sub(p, e2.p);

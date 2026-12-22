@@ -245,7 +245,7 @@ fn finish(st: &mut Store, op: u32, mut faces: Vec<S>, caps: &[Vec<Vec<S>>; 2], c
             for es in &caps[k] {
                 ws.push(st.wire(es)?);
             }
-            let f = planar_face(st, &ws).map_err(|e| Error::new(Code::Unsupported, e.entity, 7.0))?;
+            let f = planar_face(st, &ws).map_err(|e| Error::new(Code::Unsupported, e.entity(), 7.0))?;
             if cap_tags[k] != NONE {
                 let t = st.f[f.i()].tag;
                 st.op_rec(op, H::Generated, cap_tags[k], t)?;

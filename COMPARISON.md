@@ -1,11 +1,11 @@
 # Nano Kernel vs Open CASCADE
 
-Nano Kernel is about 1/75 the size of Open CASCADE (OCCT), starts 36× faster and uses a
+Nano Kernel is about 1/78 the size of Open CASCADE (OCCT), starts 36× faster and uses a
 fraction of its memory. It builds more of the test parts, and is faster at the median on
 every modelling operation, on meshing, checks, exact mass properties and files. Building
 the whole test set takes about a third of OCCT's time. Each kernel reads every STEP file
 the other writes. Nano is slower on large imported STEP files, and it lacks a few
-less-used OCCT features: text, wire projection and others.
+less-used OCCT features, text above all.
 
 Measured on 19 December 2026, both kernels in one run on the same machine. The scripts are in `tools/bench/` (`bench_nano.mjs`,
 `bench_occt.py`, `extra_nano.mjs`, `extra_occt.py`, `rusage.py`, `knob*.{mjs,py}`,
@@ -16,9 +16,9 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 898 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 842 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 390 KB against 17.9 MB.
+  downloads it: 387 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
   loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
@@ -78,8 +78,8 @@ number here can be measured again.
 - **Hidden-line drawings (optional add-on) are slower:** drawings are not part of the
   core; the separate `nanodraw.js` add-on draws all 354 test views in 81 s against
   OCCT's 14 s (a pipe tee seen from above 5 s against 0.08 s).
-- **Fewer features in occasional use:** no IGES (out of scope: STEP and STL only), no text,
-  no n-sided filling surfaces; defeaturing is partial (see below).
+- **Fewer features in occasional use:** no IGES (out of scope: STEP and STL only), no text;
+  defeaturing is partial (see below).
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
   WebAssembly build uses one.
 - **Maturity:** OCCT has decades of use in production. Nano's testing is broad, with 127
@@ -193,8 +193,8 @@ Nano.
 
 | What | OCCT | Nano |
 |---|---|---|
-| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 898 KB |
-| Same, gzipped | 17.9 MB | 390 KB |
+| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 842 KB |
+| Same, gzipped | 17.9 MB | 387 KB |
 | STEP files, 118 parts | 7.90 MB | 7.00 MB (74% of OCCT's at the median, smaller on 99) |
 | Native files, 118 parts, geometry only | 2.85 MB text, 2.36 MB binary | 2.17 MB (75% of OCCT's binary at the median, smaller on 98) |
 
@@ -210,7 +210,7 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
 | Regular (14) | 13: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views, repair of damaged imports | IGES |
-| Occasional (5) | projecting wires, dividing faces by curves; defeaturing in part (591 of 1,117 test removals; OCCT 556) | text, filling surfaces |
+| Occasional (5) | projecting wires, dividing faces by curves, filling surfaces; defeaturing in part (591 of 1,117 test removals; OCCT 556) | text |
 
 Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
 of scope.
@@ -254,9 +254,10 @@ cases.
    pcurves (the robot arm's 12 s).
 2. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
 3. STEP curves written to the model's tolerance, for smaller files.
-4. (done 21 December 2026) Repair of damaged imported files: see Damaged files.
+4. (done 22 December 2026) Repair of damaged imported files and filling surfaces: see
+   below.
 5. Defeaturing on the faces it still refuses (neighbours that are B-splines or corner
-   patches), then occasional features as needed: text, wire projection, filling surfaces.
+   patches), then text.
 
 Kept as future options, not planned (decided 20 December 2026):
 - **Multithreading.** Nano stays single-threaded: it is already faster than OCCT on every
@@ -271,7 +272,7 @@ Kept as future options, not planned (decided 20 December 2026):
 ## Damaged files
 
 124 parts of known volume, their STEP files damaged in 18 ways that real exporters and
-translators produce (tools/bench/damage.py; 2,128 files, 21 December 2026). A file counts
+translators produce (tools/bench/damage.py; 2,128 files, 22 December 2026). A file counts
 when one valid solid of the undamaged volume (to 0.1%) comes back. "Import" is the reader
 alone (OCCT's runs ShapeFix); "repair" adds repair() for Nano, sewing + ShapeFix_Shape +
 ShapeFix_Solid for OCCT.
@@ -283,7 +284,7 @@ ShapeFix_Solid for OCCT.
 | An edge missing from a loop | 96 | 96 | 96 | 0 | 0 |
 | Edges of a loop out of order | 124 | 122 | 122 | 123 | 123 |
 | A flat face missing | 113 | 0 | 113 | 0 | 0 |
-| A curved face missing | 117 | 0 | 38 | 0 | 0 |
+| A curved face missing | 117 | 0 | 105 | 0 | 0 |
 | A face listed twice | 124 | 124 | 124 | 102 | 117 |
 | A third of the faces flipped | 124 | 124 | 124 | 107 | 107 |
 | A third of the loop flags wrong | 124 | 124 | 124 | 110 | 110 |
@@ -292,15 +293,35 @@ ShapeFix_Solid for OCCT.
 | Coordinates rounded to 3 decimals | 124 | 123 | 123 | 121 | 121 |
 | Whole shell inside out | 124 | 124 | 124 | 106 | 106 |
 | No shared edges | 124 | 0 | 124 | 0 | 123 |
-| No shared edges, corners off by 1e-4 | 124 | 0 | 120 | 0 | 111 |
-| No shared edges, corners off by 5e-3 | 124 | 0 | 119 | 0 | 106 |
+| No shared edges, corners off by 1e-4 | 124 | 0 | 122 | 0 | 111 |
+| No shared edges, corners off by 5e-3 | 124 | 0 | 122 | 0 | 106 |
 | Tiny stray edges | 124 | 124 | 124 | 119 | 123 |
 | Vertices off their curves by 1e-3 | 124 | 124 | 124 | 88 | 88 |
-| **All** | 2128 | 1520 | 2034 | 1301 | 1660 |
+| **All** | 2128 | 1520 | 2106 | 1301 | 1660 |
 
 Neither kernel returns every failure as an error: a valid solid of the wrong volume comes
-back from Nano for 16 files (12 are missing blends closed by a plain face), from OCCT for 67.
+back from Nano for 5 files, from OCCT for 67. Those 5 openings fit more than one surface: a
+45 degree chamfer's edges are also a fillet's (3), and the inside of a free-form face is not
+in its boundary (2). The missing free-form fillets of branches and slanted holes (7 files)
+are reported as not closed rather than guessed.
 The damage is synthetic: it covers the kinds listed, not every real broken file.
+
+## Filling surfaces
+
+`fill` against BRepOffsetAPI_MakeFilling: a four-sided opening in a known surface, tangent
+to the faces round it (the bilinear one: boundary alone), 11 x 9 units. Greatest distance of
+the new face from the true one, and time:
+
+| Surface | Nano | OCCT |
+|---|---|---|
+| Saddle x^2 - y^2 | 1.0e-5, 16 ms | 3.9e-4, 9 ms |
+| Dome | 9.9e-6, 21 ms | 1.7e-4, 10 ms |
+| Cubic x^3 - 3xy^2 | 3.3e-4, 29 ms | 2.1e-2, 19 ms |
+| Bilinear, no tangency given | 2.0e-3, 36 ms | 8.7e-4, 7 ms |
+
+Openings whose edges lie on a plane, cylinder, sphere, cone or torus get that surface
+exactly from Nano (volumes equal to 1e-9 in the tests); OCCT always fits a B-spline.
+Nano's free-form fill needs an opening that is seen whole from one side (no closed bands).
 
 ## Defeaturing
 

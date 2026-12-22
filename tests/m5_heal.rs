@@ -122,7 +122,7 @@ fn gap_fixing() {
     let q1 = seg(&mut st, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
     let q2 = seg(&mut st, [10.0, 3.0, 0.0], [0.0, 3.0, 0.0]);
     let r = fix_wire(&mut st, &[q1, q2], 1e-4, 1.0);
-    println!("gap 3 > max 1: {:?}", r.as_ref().err().map(|e| e.code));
+    println!("gap 3 > max 1: {:?}", r.as_ref().err().map(|e| e.code()));
     assert!(r.is_err());
 }
 

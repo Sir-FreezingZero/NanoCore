@@ -2305,7 +2305,7 @@ fn direct(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], from: u32
                 #[cfg(feature = "debug")]
                 unsafe {
                     WHYX = match &_r {
-                        Err(e) => [e.code as u32 as f64, e.info, e.entity as f64, 0.0],
+                        Err(e) => [e.code() as u32 as f64, e.info(), e.entity() as f64, 0.0],
                         _ => [WHYX[0], WHYX[1], WHYX[2], WHY as f64 / 1000.0],
                     };
                 }

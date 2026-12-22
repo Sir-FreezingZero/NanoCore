@@ -91,9 +91,9 @@ pub enum Surf {
 
 #[derive(Default, Clone, Debug)]
 pub struct Geo {
-    pub curves: Vec<Curve>,
-    pub curves2: Vec<Curve2>,
-    pub surfs: Vec<Surf>,
+    pub curves: crate::topo::Tab<Curve>,
+    pub curves2: crate::topo::Tab<Curve2>,
+    pub surfs: crate::topo::Tab<Surf>,
     pub reals: Vec<f64>,
 }
 
@@ -236,7 +236,8 @@ impl Geo {
                 self.curves2.len()
             }
             _ => {
-                self.surfs.push(Surf::Nurbs(self.closure(h)));
+                let h = self.closure(h);
+                self.surfs.push(Surf::Nurbs(h));
                 self.surfs.len()
             }
         } as u32
@@ -425,7 +426,7 @@ mod tests {
         let Curve::Nurbs(h3) = g.curves[c3 as usize] else { panic!() };
         assert!(h3.rational && h3.len() == 6 + 9 + 3);
         // bad: knots decreasing, wrong count, zero weight, degree too high
-        assert_eq!(g.nurbs_curve(1, &[[0.0; 3], [1.0; 3]], None, &[0.0, 1.0, 0.5, 1.0]).unwrap_err().code, Code::InvalidArg);
+        assert_eq!(g.nurbs_curve(1, &[[0.0; 3], [1.0; 3]], None, &[0.0, 1.0, 0.5, 1.0]).unwrap_err().code(), Code::InvalidArg);
         assert!(g.nurbs_curve(1, &[[0.0; 3], [1.0; 3]], None, &[0.0, 0.0, 1.0]).is_err());
         assert!(g.bezier_curve(&[[0.0; 3], [1.0; 3]], Some(&[1.0, 0.0])).is_err());
         assert!(g.nurbs_curve(1, &[[0.0; 3], [1.0; 3]], None, &[0.0, 0.0, 0.0, 0.0]).is_err());

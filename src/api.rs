@@ -16,14 +16,15 @@ static mut BUF: Vec<u64> = Vec::new();
 static mut MARKS: Vec<Mark> = Vec::new();
 /// the ray caster in use (nk_query 4, 5)
 static mut CAST: Option<crate::cast::Caster> = None;
-static mut ERR: Error = Error { code: Code::Ok, entity: NONE, info: 0.0 };
+/// the last error: code, entity, detail
+static mut ERR: (u32, u32, f64) = (0, NONE, 0.0);
 
 #[allow(static_mut_refs)]
 fn k() -> &'static mut Store {
     unsafe { K.get_or_insert_with(Store::new) }
 }
 fn set_err(e: Error) {
-    unsafe { ERR = e }
+    unsafe { ERR = (e.code() as u32, e.entity(), e.info()) }
 }
 fn ret(r: R<S>) -> u32 {
     match r {
@@ -48,7 +49,7 @@ fn status(r: R<()>) -> u32 {
     match r {
         Ok(()) => 0,
         Err(e) => {
-            let c = e.code as u32;
+            let c = e.code() as u32;
             set_err(e);
             c
         }
@@ -111,15 +112,15 @@ pub extern "C" fn nk_reset() {
 
 #[no_mangle]
 pub extern "C" fn nk_err_code() -> u32 {
-    unsafe { ERR.code as u32 }
+    unsafe { ERR.0 }
 }
 #[no_mangle]
 pub extern "C" fn nk_err_entity() -> u32 {
-    unsafe { ERR.entity }
+    unsafe { ERR.1 }
 }
 #[no_mangle]
 pub extern "C" fn nk_err_info() -> f64 {
-    unsafe { ERR.info }
+    unsafe { ERR.2 }
 }
 
 /// Set the global tolerance model; 0 on success.
@@ -351,7 +352,7 @@ pub extern "C" fn nk_counts(root: u32) -> u32 {
 pub extern "C" fn nk_check(root: u32) -> u32 {
     let r = crate::valid::check(k(), S(root));
     let (c, e) = match r.first {
-        Some(x) => (x.code as u32, x.entity),
+        Some(x) => (x.code() as u32, x.entity()),
         None => (0, NONE),
     };
     out_u32(&[r.free_edges, r.nonmanifold_edges, r.bad_orientation, r.open_wires, r.bad_tolerance, r.bad_refs, r.bad_vertices, r.bad_pcurves, r.bad_loops, c, e, r.self_intersections, r.small_edges, r.inside_out]);

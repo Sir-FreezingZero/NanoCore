@@ -29,7 +29,7 @@ use crate::isect::{self, Ss};
 use crate::lineage::H;
 use crate::mass;
 use crate::math::*;
-use crate::topo::{IdMap, Kind, Store, S};
+use crate::topo::{Tab, IdMap, Kind, Store, S};
 use alloc::vec::Vec;
 
 const INF: f64 = f64::INFINITY;
@@ -178,9 +178,8 @@ fn exact_side(st: &Store, fi: &FInfo, uv: V2, p: V3) -> Option<bool> {
         return None;
     }
     let diag = dist([fi.b3[0], fi.b3[1], fi.b3[2]], [fi.b3[3], fi.b3[4], fi.b3[5]]);
-    let k = 1e-2 * diag / l3;
-    let probe = |sgn: f64| {
-        let x = [q[0] + sgn * k * l[0], q[1] + sgn * k * l[1]];
+    let probe = |k: f64| {
+        let x = [q[0] + k * l[0], q[1] + k * l[1]];
         (-1i32..=1).any(|a| (-1i32..=1).any(|b| {
             if (a != 0 && fi.per[0] == 0.0) || (b != 0 && fi.per[1] == 0.0) {
                 return false;
@@ -188,11 +187,15 @@ fn exact_side(st: &Store, fi: &FInfo, uv: V2, p: V3) -> Option<bool> {
             mass::inside_uv(&fi.loops, [x[0] + a as f64 * fi.per[0], x[1] + b as f64 * fi.per[1]])
         }))
     };
-    let (pl, pr) = (probe(1.0), probe(-1.0));
-    if pl == pr {
-        return None;
+    // (nearer where both probes fall on one side: by a corner they can leave the face)
+    for r in [1e-2, 3e-3, 1e-3] {
+        let k = r * diag / l3;
+        let pl = probe(k);
+        if pl != probe(-k) {
+            return Some((side > 0.0) == pl);
+        }
     }
-    Some((side > 0.0) == pl)
+    None
 }
 
 /// 0 outside, 1 inside, 2 on the boundary (within tol) for a point p on the face's
@@ -535,17 +538,17 @@ struct B<'a> {
     st: &'a mut Store,
     tol: f64,
     args: Vec<S>,
-    faces: Vec<FInfo>,
+    faces: Tab<FInfo>,
     /// vertex pool: (point, vertex index); `canon` maps original vertices
     pool: Vec<(V3, u32)>,
     canon: IdMap,
     /// edge index -> slot in `splits`
     eslot: IdMap,
-    edges: Vec<(S, u32)>, // (edge, owner)
-    splits: Vec<Vec<(f64, u32)>>,
+    edges: Tab<(S, u32)>, // (edge, owner)
+    splits: Tab<Vec<(f64, u32)>>,
     /// edge slot -> its pieces (piece id, same direction, range on the original edge)
-    epieces: Vec<Vec<(u32, bool, f64, f64)>>,
-    pieces: Vec<Piece>,
+    epieces: Tab<Vec<(u32, bool, f64, f64)>>,
+    pieces: Tab<Piece>,
     pending: Vec<(usize, usize, isect::Branch, Vec<(f64, u32)>, [f64; 6])>,
     pkeys: Vec<(u64, u32)>,
     /// (edge slot, face index, vertex) edge/face hits
@@ -553,7 +556,7 @@ struct B<'a> {
     /// (edge slot, face index) edges lying in a face's surface
     on: Vec<(u32, u32)>,
     /// face index -> internal (section / imprint) pieces
-    inner: Vec<Vec<u32>>,
+    inner: Tab<Vec<u32>>,
     /// section pieces with the face pair that generated them
     sections: Vec<(u32, u32, u32)>,
     op: u32,
@@ -682,7 +685,7 @@ impl<'a> B<'a> {
                 }
             }
         }
-        self.inner = (0..self.faces.len()).map(|_| Vec::new()).collect();
+        self.inner = Tab((0..self.faces.len()).map(|_| Vec::new()).collect());
         Ok(())
     }
 
@@ -850,7 +853,7 @@ impl<'a> B<'a> {
     // ---------------------------------------------------------- 2. pieces
 
     fn cut_edges(&mut self) -> R<()> {
-        self.epieces = (0..self.edges.len()).map(|_| Vec::new()).collect();
+        self.epieces = Tab((0..self.edges.len()).map(|_| Vec::new()).collect());
         for slot in 0..self.edges.len() {
             let (e, _) = self.edges[slot];
             let ed = self.st.e[e.i()];
@@ -1928,7 +1931,7 @@ impl<'a> B<'a> {
         }
         // each argument's box (its faces' padded boxes)
         let mut abox: Vec<[f64; 6]> = alloc::vec![[INF, INF, INF, -INF, -INF, -INF]; nargs];
-        for fi in &self.faces {
+        for fi in self.faces.iter() {
             let b = &mut abox[fi.owner as usize];
             for k in 0..3 {
                 b[k] = min(b[k], fi.b3[k]);
@@ -1942,7 +1945,7 @@ impl<'a> B<'a> {
         // every other argument: one classification serves each such region. (A face on
         // another argument's surface has only touching edges: it stays alone.)
         let mut touch: Vec<u32> = self.sections.iter().map(|x| self.pieces[x.0 as usize].e.idx()).collect();
-        for l in &self.inner {
+        for l in self.inner.iter() {
             touch.extend(l.iter().map(|&p| self.pieces[p as usize].e.idx()));
         }
         for &(slot, _) in &self.on {
@@ -2422,19 +2425,19 @@ pub fn boolean_skip(st: &mut Store, op: Op, args: &[S], fuzzy: f64, skip: &[(usi
         st,
         tol,
         args: args.to_vec(),
-        faces: Vec::new(),
+        faces: Tab::default(),
         pool: Vec::new(),
         canon: IdMap::new(64),
         eslot: IdMap::new(64),
-        edges: Vec::new(),
-        splits: Vec::new(),
-        epieces: Vec::new(),
-        pieces: Vec::new(),
+        edges: Tab::default(),
+        splits: Tab::default(),
+        epieces: Tab::default(),
+        pieces: Tab::default(),
         pending: Vec::new(),
         pkeys: Vec::new(),
         hits: Vec::new(),
         on: Vec::new(),
-        inner: Vec::new(),
+        inner: Tab::default(),
         sections: Vec::new(),
         op: opn,
         skip: skip.to_vec(),
