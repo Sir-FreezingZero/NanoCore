@@ -1880,3 +1880,41 @@ loses tee cases that match OCCT, so the skip stays.
   gaps. Hidden edges are now left out and the box cuts the part open.
 - Size: `math::spread` (evenly spaced values) replaces nine compiled copies; `op_gen`
   records lineage; loops for a few chains in loft, on_seam and the Boolean's loop walk.
+
+## 2026-12-22: damaged STEP files
+
+Measured first: tools/bench/damage.py damages the 124 parts (known volumes) in 18 ways;
+damage_nano.mjs / damage_occt.py import and repair; damage_report.py counts parts back.
+Before: Nano 928 of 2,004, OCCT 1,550 (16 kinds x parts; one kind added and "no seams"
+corrected since). Now of 2,128: Nano 2,034 (1,520 from the import alone), OCCT 1,660
+(1,301 read alone). Valid solids of the wrong volume: Nano 16, OCCT 67.
+
+In the reader (src/step/read.rs), each only when the data is inconsistent:
+- `chain`: a loop's edges walked vertex to vertex, turned where needed; a missing edge
+  taken from the shell's edges with one use; tiny there-and-back spurs dropped.
+- `settle`: a vertex off its curves moves to where they meet (least squares over tangent
+  lines), if that puts it 10x closer and moves it at most 3x the gap. Without it a ball
+  corner's vertex near a sphere's pole broke the face. Limit needed: curves at a shallow
+  angle cross nowhere in particular.
+- `right_ways` / `wrong_loops`: loop directions from (u, v): outer counter-clockwise,
+  holes clockwise, a band's two rims opposite. Judged from 8 points an edge, from 64
+  before anything is turned. Spheres and tori cannot tell (patch or complement): they
+  follow the flag unless others in the shell had wrong flags.
+- `agree`: exact duplicate faces dropped, senses made to match across edges. `nested`: a
+  single shell enclosing negative volume is turned.
+- `repair()` (heal.rs): sew at growing tolerance; then openings: two circles on one axis
+  become a cylinder or cone (capping both would plug a hole), other flat ones a face.
+
+Mistakes caught on clean files: both large assemblies went valid -> invalid while the
+suite still said "2 failures" (they fail on volume anyway): compare the lines, not the
+count. Cause: `wire_area` measured about the origin with 8 points an edge; a thin ring's
+sign and a sliver with a small corner gap 131 mm out came out wrong. Now about a point of
+the loop, and rechecked with 256 points.
+- 141 of 143 clean files import bit-equal; the two assemblies differ by 3e-9 (settled
+  vertices). Import 6% slower (interleaved best of 4: 12.3 -> 13.1 s over 19 files), half
+  of it the inside-out check. Suspension peak 78 -> 96 MB with identical data: the reals
+  array doubled at another moment (capacity 2.36M -> 3.67M for 1.93M used).
+- Size +15.7 KB. Tried -inline-threshold: 15 makes the compiler's output 1.3% smaller but
+  the wasm-opt result 1% larger; not used.
+- Left: curved faces missing other than cylinders and cones (needs n-sided filling), two
+  sphere caps with unshared drifted edges read as the complement.

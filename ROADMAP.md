@@ -3,12 +3,15 @@
 The list to pick from when looking for the next task. Core = 3D modelling only.
 
 ## Next, in the order suggested (21 December 2026)
-1. **Repair of damaged imported files.** Collect broken STEP files, measure against
-   OCCT's ShapeFix, fix what fails most.
-2. **Filling an n-sided hole with a smooth surface** (BRepOffsetAPI_MakeFilling). Also
-   gives repair a way to close missing faces.
-3. **Rest of defeaturing:** pipe tees and cross holes, whose neighbouring fillets are
+1. **Filling an n-sided hole with a smooth surface** (BRepOffsetAPI_MakeFilling). Also
+   lets repair close missing curved faces: 79 of 117 test files with one still fail.
+2. **Rest of defeaturing:** pipe tees and cross holes, whose neighbouring fillets are
    B-spline surfaces (Nano does not extend those yet). 69 test removals only OCCT heals.
+
+3. **Size back to 900 KB** (now about 915 KB; hard limit 1,000,000).
+
+## Done
+- 22 December 2026: repair of damaged imported files (2,034 of 2,128 against OCCT's 1,660).
 
 ## Last piece of the kernel (decided by the user: not before everything else)
 - **Text as geometry:** font outlines to faces, for labels and part numbers; goes on

@@ -717,32 +717,9 @@ fn side_face(
 
 // ------------------------------------------------------------------ projection
 
-/// Edge or wire `prof` projected onto `target` along `dir`: a compound of wires, one per
-/// connected run of the image, in order along `dir` (BRepProj_Projection: the profile's
-/// sheet through the target, sectioned with it). Empty when nothing is met.
-pub fn project(st: &mut Store, target: S, prof: S, dir: V3) -> R<S> {
-    if profile(st, prof)? {
-        return fail(Code::WrongKind, prof.0, Kind::Wire as u32 as f64);
-    }
-    let d = unit(dir, 1e-300).ok_or(deg(0.0))?;
-    // extents along dir
-    let ext = |st: &Store, s: S| -> R<(f64, f64)> {
-        let b = mass::bbox(st, s)?;
-        let (mut lo, mut hi) = (0.0, 0.0);
-        for k in 0..3 {
-            lo += min(b[k] * d[k], b[k + 3] * d[k]);
-            hi += max(b[k] * d[k], b[k + 3] * d[k]);
-        }
-        Ok((lo, hi))
-    };
-    let ((t0, t1), (p0, p1)) = (ext(st, target)?, ext(st, prof)?);
-    let l = (t1 - t0) + (p1 - p0);
-    let m = 0.01 * l + 100.0 * st.tol.lin;
-    let start = xform::shape(st, prof, &Tr::translate(scale(d, t0 - p1 - m)))?;
-    let sh = extrude(st, start, scale(d, l + 2.0 * m))?;
-    let r = crate::boolean::boolean(st, crate::boolean::Op::Section, &[target, sh], 0.0)?;
-    let mut left: Vec<S> = st.explore(r, Kind::Edge).iter().map(|e| e.fwd()).collect();
-    let mut runs: Vec<(f64, S)> = Vec::new();
+/// Loose edges joined by their shared vertices into wires, closed ones where they close.
+pub fn runs_of(st: &mut Store, mut left: Vec<S>) -> R<Vec<S>> {
+    let mut runs = Vec::new();
     while !left.is_empty() {
         // from a free end if there is one, else anywhere on a closed run
         let ends = |st: &Store, e: S| st.e[e.i()].v;
@@ -768,7 +745,38 @@ pub fn project(st: &mut Store, target: S, prof: S, dir: V3) -> R<S> {
             run.push(e.xor(v[0] != at));
             at = if v[0] == at { v[1] } else { v[0] };
         }
-        let w = st.wire(&run)?;
+        runs.push(st.wire(&run)?);
+    }
+    Ok(runs)
+}
+
+/// Edge or wire `prof` projected onto `target` along `dir`: a compound of wires, one per
+/// connected run of the image, in order along `dir` (BRepProj_Projection: the profile's
+/// sheet through the target, sectioned with it). Empty when nothing is met.
+pub fn project(st: &mut Store, target: S, prof: S, dir: V3) -> R<S> {
+    if profile(st, prof)? {
+        return fail(Code::WrongKind, prof.0, Kind::Wire as u32 as f64);
+    }
+    let d = unit(dir, 1e-300).ok_or(deg(0.0))?;
+    // extents along dir
+    let ext = |st: &Store, s: S| -> R<(f64, f64)> {
+        let b = mass::bbox(st, s)?;
+        let (mut lo, mut hi) = (0.0, 0.0);
+        for k in 0..3 {
+            lo += min(b[k] * d[k], b[k + 3] * d[k]);
+            hi += max(b[k] * d[k], b[k + 3] * d[k]);
+        }
+        Ok((lo, hi))
+    };
+    let ((t0, t1), (p0, p1)) = (ext(st, target)?, ext(st, prof)?);
+    let l = (t1 - t0) + (p1 - p0);
+    let m = 0.01 * l + 100.0 * st.tol.lin;
+    let start = xform::shape(st, prof, &Tr::translate(scale(d, t0 - p1 - m)))?;
+    let sh = extrude(st, start, scale(d, l + 2.0 * m))?;
+    let r = crate::boolean::boolean(st, crate::boolean::Op::Section, &[target, sh], 0.0)?;
+    let left: Vec<S> = st.explore(r, Kind::Edge).iter().map(|e| e.fwd()).collect();
+    let mut runs: Vec<(f64, S)> = Vec::new();
+    for w in runs_of(st, left)? {
         let pts = wire_samples(st, w, 4);
         runs.push((pts.iter().map(|p| dot(*p, d)).sum::<f64>() / pts.len() as f64, w));
     }

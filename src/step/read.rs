@@ -48,6 +48,13 @@ pub struct Reader<'a, 'b> {
     pieces: Vec<Vec<S>>,
     /// the file's distance uncertainty (mm), 0 if none
     uncert: f64,
+    /// whether the face last read had its loops running against its own flag; None when
+    /// the geometry does not tell
+    turned: Option<bool>,
+    /// edges only one face of the current shell uses
+    lone: Vec<S>,
+    /// faces read with their sense flag the other way
+    unsaid: Vec<u32>,
     /// placement the geometry being read is put in as it is read (points, directions and
     /// lengths): an assembly's parts are built where they go, not built and copied
     tr: Tr,
@@ -87,7 +94,7 @@ fn perr(id: u32) -> Error {
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, turned: None, unsaid: Vec::new(), lone: Vec::new(), tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -609,6 +616,93 @@ impl<'a, 'b> Reader<'a, 'b> {
         self.face_d(id, 0)
     }
 
+    /// A loop whose edges do not follow one another (listed out of order, or with wrong
+    /// direction flags) put in order: a walk from vertex to vertex over all of them. An
+    /// edge closed on its vertex is taken when met, and one just run is not run back
+    /// while there is another way. Edges are turned round where the walk needs it; the
+    /// direction most of them had stays the loop's. Left as it is when no walk takes all.
+    fn chain(&self, es: &mut Vec<S>) {
+        let st = &self.st;
+        // an edge run and at once run back, too short to be a seam to an apex: a spur
+        let mut i = 0;
+        while es.len() > 3 && i < es.len() {
+            let j = (i + 1) % es.len();
+            let ed = &st.e[es[i].i()];
+            if es[i] == es[j].flip() && dist(st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p) < 1e-4 && ed.t[1] - ed.t[0] < 1e-3 {
+                es.remove(i.max(j));
+                es.remove(i.min(j));
+                i = 0;
+            } else {
+                i += 1;
+            }
+        }
+        // an edge left out: a gap that an edge used only once in the shell fits exactly
+        if !self.lone.is_empty() {
+            let mut full = Vec::with_capacity(es.len() + 1);
+            for (i, &e) in es.iter().enumerate() {
+                let (a, b) = (st.ends(e)[1], st.ends(es[(i + 1) % es.len()])[0]);
+                full.push(e);
+                if a != b {
+                    for &x in &self.lone {
+                        let v = st.ends(x);
+                        if (v == [a, b] || v == [b, a]) && !es.iter().any(|y| y.idx() == x.idx()) {
+                            full.push(x.xor(v != [a, b]));
+                            break;
+                        }
+                    }
+                }
+            }
+            if (0..full.len()).all(|i| st.ends(full[i])[1] == st.ends(full[(i + 1) % full.len()])[0]) {
+                *es = full;
+                return;
+            }
+        }
+        let n = es.len();
+        if n < 2 || (0..n).all(|i| st.ends(es[i])[1] == st.ends(es[(i + 1) % n])[0]) {
+            return;
+        }
+        let mut out: Vec<S> = Vec::with_capacity(n);
+        let mut left: Vec<S> = es.to_vec();
+        let mut flips = 0;
+        // keep the first edge as given, unless it is one closed on itself
+        let k = left.iter().position(|e| { let v = st.ends(*e); v[0] != v[1] }).unwrap_or(0);
+        out.push(left.remove(k));
+        while !left.is_empty() {
+            let prev = out[out.len() - 1];
+            let at = st.ends(prev)[1];
+            // (rank, slot, turned): closed edges first, as given before turned, the way
+            // just come last
+            let mut best = (9u8, 0usize, false);
+            for (i, &e) in left.iter().enumerate() {
+                let v = st.ends(e);
+                for turned in [false, true] {
+                    if v[turned as usize] != at {
+                        continue;
+                    }
+                    let r = turned as u8 + if v[0] == v[1] { 0 } else { 2 } + if e.idx() == prev.idx() { 4 } else { 0 };
+                    if r < best.0 {
+                        best = (r, i, turned);
+                    }
+                }
+            }
+            if best.0 == 9 {
+                return;
+            }
+            flips += best.2 as usize;
+            out.push(left.remove(best.1).xor(best.2));
+        }
+        if st.ends(out[n - 1])[1] != st.ends(out[0])[0] {
+            return;
+        }
+        if 2 * flips > n {
+            out.reverse();
+            for e in out.iter_mut() {
+                *e = e.flip();
+            }
+        }
+        es.copy_from_slice(&out);
+    }
+
     fn face_d(&mut self, id: u32, depth: u32) -> R<S> {
         let a = self.args(id)?;
         let p = self.p;
@@ -618,7 +712,8 @@ impl<'a, 'b> Reader<'a, 'b> {
         self.st.g.surfs.push(sf);
         let s = self.st.g.surfs.len() as u32 - 1;
         self.face_sid.insert(s, p.rf(&a[2]));
-        let same = p.flag(&a[3]);
+        self.turned = None;
+        let same = p.flag(&a[3]) != self.unsaid.contains(&id);
         let mut loops: Vec<Vec<S>> = Vec::new();
         let mut poles: Vec<S> = Vec::new();
         let mut outer = None;
@@ -638,6 +733,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 let e = self.edge(p.rf(&oa[3]))?.xor(!p.flag(&oa[4]));
                 self.expand(e, &mut es);
             }
+            self.chain(&mut es);
             if !ori {
                 es.reverse();
                 for x in es.iter_mut() {
@@ -786,6 +882,92 @@ impl<'a, 'b> Reader<'a, 'b> {
         Ok(())
     }
 
+    /// Vertices that lie off the curves ending at them (points written with few digits, or
+    /// drifted between systems) moved to where the curves meet: least squares over the
+    /// curves, each holding the point to its tangent line, or to its end where a free curve
+    /// ends there; a direction no curve fixes keeps the file's position. Taken only when it
+    /// puts the vertex on all of its curves, ten times closer at least, without going far (curves
+    /// at a shallow angle cross nowhere in particular). The tolerance then
+    /// need not cover the gap, and a corner at a sphere's pole is at the pole.
+    fn settle(&mut self, eids: &[u32]) -> R<()> {
+        let mut at: Vec<(u32, u32, usize)> = Vec::new(); // (vertex, edge, end)
+        for &id in eids {
+            let e = self.edge(id)?;
+            for k in 0..2 {
+                at.push((self.st.e[e.i()].v[k], e.idx(), k));
+            }
+        }
+        crate::math::sort_by(&mut at, |a, b| a < b);
+        at.dedup();
+        let mut i = 0;
+        while i < at.len() {
+            let v = at[i].0;
+            let n = at[i..].iter().take_while(|x| x.0 == v).count();
+            let uses = &at[i..i + n];
+            i += n;
+            let old = self.st.v[v as usize];
+            if old.tol < 1e-5 || uses.iter().any(|u| self.st.e[u.1 as usize].pc != NONE) {
+                continue;
+            }
+            // the point of each curve nearest p, its unit tangent, whether p is held there
+            let near = |rd: &Reader, p: V3, c: u32| -> (V3, V3, bool) {
+                let g = &rd.st.g;
+                let t = rd.param(c, p);
+                let d = eval::curve(g, c, t);
+                let end = match &g.curves[c as usize] {
+                    Curve::Nurbs(h) if rd.period(c) == 0.0 => {
+                        let r = g.domain(h, 0);
+                        min(abs(t - r[0]), abs(t - r[1])) * len(d.d1) < 3.0 * old.tol
+                    }
+                    _ => false,
+                };
+                (d.p, unit(d.d1, 1e-300).unwrap_or([0.0; 3]), end)
+            };
+            let off = |rd: &Reader, p: V3| uses.iter().map(|u| dist(near(rd, p, rd.st.e[u.1 as usize].c).0, p)).fold(0.0, max);
+            let was = off(self, old.p);
+            let mut p = old.p;
+            for _ in 0..12 {
+                let (mut a, mut b) = ([[0.0f64; 3]; 3], [0.0f64; 3]);
+                for u in uses {
+                    let (q, t, end) = near(self, p, self.st.e[u.1 as usize].c);
+                    let d = sub(q, p);
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            let m = (r == c) as u8 as f64 - if end { 0.0 } else { t[r] * t[c] };
+                            a[r][c] += m;
+                            b[r] += m * d[c];
+                        }
+                        a[r][r] += 1e-9;
+                    }
+                }
+                let co = [cross(a[1], a[2]), cross(a[2], a[0]), cross(a[0], a[1])];
+                let det = dot(a[0], co[0]);
+                if abs(det) < 1e-300 {
+                    break;
+                }
+                let step = scale(add(add(scale(co[0], b[0]), scale(co[1], b[1])), scale(co[2], b[2])), 1.0 / det);
+                p = add(p, step);
+                if len(step) < 1e-13 {
+                    break;
+                }
+            }
+            if !(off(self, p) <= max(0.1 * was, 1e-9)) || dist(p, old.p) > 3.0 * was {
+                continue;
+            }
+            self.st.v[v as usize].p = p;
+            self.st.v[v as usize].tol = 0.0;
+            for &(_, e, k) in uses {
+                let ed = self.st.e[e as usize];
+                let (t, per) = (self.param(ed.c, p), self.period(ed.c));
+                let t = if per > 0.0 { t + per * round((ed.t[k] - t) / per) } else { t };
+                self.st.e[e as usize].t[k] = t;
+                let d = dist(eval::curve_pt(&self.st.g, ed.c, t), p);
+                self.raise_vtol(S::new(Kind::Vertex, v), d);
+            }
+        }
+        Ok(())
+    }
+
     /// Edges that pass through a pole of a sphere they bound (a meridian circle) are split
     /// there, for every face of the shell: a pcurve cannot cross a pole (its u jumps by
     /// pi), and the face's loop needs a junction there to go round the right way.
@@ -857,6 +1039,111 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         Ok(())
+    }
+
+    /// Loops that run the wrong way for what they bound turned round (files with wrong
+    /// loop, edge or face flags). Two loops round a band run opposite ways, the lower one
+    /// forward; without a loop round, the largest encloses the face and runs
+    /// counter-clockwise, those inside it clockwise. On a surface closed both ways (a
+    /// torus) and for a patch of a sphere either way round bounds a face: left alone, and
+    /// `turned` says whether the others of the shell had to be.
+    fn right_ways(&mut self, s: u32, uses: &mut [Vec<Use>], wrap: &mut [(usize, usize, f64)], outer: Option<usize>) {
+        let per = eval::periods(&self.st.g, s);
+        self.turned = None;
+        if per[0] > 0.0 && per[1] > 0.0 {
+            return;
+        }
+        let turn = |l: &mut Vec<Use>| {
+            l.reverse();
+            for u in l.iter_mut() {
+                u.e = u.e.flip();
+            }
+        };
+        // a coarse look settles a good face; one that seems to need turning is looked at
+        // closely first
+        if wrap.is_empty() {
+            for n in [8, 64] {
+                let t = self.wrong_loops(s, uses, outer, n);
+                if t.iter().all(|x| !x) || n == 64 {
+                    for (l, t) in uses.iter_mut().zip(t) {
+                        if t {
+                            turn(l);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        let polys: Vec<Vec<V2>> = uses.iter().map(|l| self.loop_poly(l, 16)).collect();
+        if !wrap.is_empty() {
+            if let [a, b] = wrap {
+                if a.1 == b.1 && abs(a.2) == 1.0 && abs(b.2) == 1.0 {
+                    let o = 1 - a.1;
+                    let mean = |l: &[V2]| l.iter().map(|q| q[o]).sum::<f64>() / l.len() as f64;
+                    let low = mean(&polys[a.0]) < mean(&polys[b.0]);
+                    // round +u the lower loop has the face on its left; round +v the higher
+                    let want = if low == (a.1 == 0) { 1.0 } else { -1.0 };
+                    let wrong = [a.2 != want, b.2 != -want];
+                    let (wa, wb) = (a.0, b.0);
+                    for (w, wrong) in [(a, wrong[0]), (b, wrong[1])] {
+                        if wrong {
+                            turn(&mut uses[w.0]);
+                            w.2 = -w.2;
+                        }
+                    }
+                    self.turned = Some(wrong[0] && wrong[1]);
+                    // (the others are holes in the band)
+                    for (i, l) in uses.iter_mut().enumerate() {
+                        if i != wa && i != wb && area_of(&polys[i]) > 0.0 {
+                            turn(l);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Which of a face's loops (none running round a period) run the wrong way, judged from
+    /// n points of each edge (see `right_ways`).
+    fn wrong_loops(&mut self, s: u32, uses: &[Vec<Use>], outer: Option<usize>, n: usize) -> Vec<bool> {
+        let mut out = alloc::vec![false; uses.len()];
+        self.turned = None;
+        if matches!(self.st.g.surfs[s as usize], Surf::Sphere { .. }) {
+            return out;
+        }
+        let per = eval::periods(&self.st.g, s);
+        let polys: Vec<Vec<V2>> = uses.iter().map(|l| self.loop_poly(l, n)).collect();
+        let mut big = 0;
+        let areas: Vec<f64> = polys.iter().map(|l| area_of(l)).collect();
+        for i in 0..areas.len() {
+            if abs(areas[i]) > abs(areas[big]) {
+                big = i;
+            }
+        }
+        if areas.is_empty() || abs(areas[big]) < 1e-12 || outer.map_or(false, |o| o != big) {
+            return out;
+        }
+        self.turned = Some(areas[big] < 0.0);
+        out[big] = areas[big] < 0.0;
+        // (a loop's period is not settled yet)
+        let k = if per[0] > 0.0 { 0 } else { 1 };
+        let m = if per[k] > 0.0 { 2 } else { 0 };
+        for i in 0..uses.len() {
+            // (only a loop running forward can be wrong inside another)
+            if i == big || areas[i] <= 0.0 {
+                continue;
+            }
+            for p in -m..m + 1 {
+                let mut held = 0;
+                for q in &polys[i] {
+                    let mut q = *q;
+                    q[k] += p as f64 * per[k];
+                    held += (crate::mass::winding_uv(&polys[big..big + 1], q) != 0) as usize;
+                }
+                out[i] |= 2 * held > polys[i].len();
+            }
+        }
+        out
     }
 
     /// Build wires in (u,v): pcurves with periodic shifts, degenerate edges at
@@ -1019,6 +1306,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 return fail(Code::NotClosed, NONE, gl);
             }
         }
+        self.right_ways(s, &mut uses, &mut wrap, outer);
         if !wrap.is_empty() {
             self.close_wraps(s, &mut uses, &wrap, poles)?;
         }
@@ -1027,7 +1315,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         // between the holes and every hole shifted into one period beside it
         let mut natural_u0 = None;
         if matches!(self.st.g.surfs[s as usize], Surf::Sphere { .. }) && !uses.is_empty() && wrap.is_empty() {
-            let polys: Vec<Vec<V2>> = uses.iter().map(|out| self.loop_poly(out)).collect();
+            let polys: Vec<Vec<V2>> = uses.iter().map(|out| self.loop_poly(out, 64)).collect();
             if polys.iter().all(|l| l.len() > 2 && area_of(l) < 0.0) && polys.iter().all(|l| l.iter().all(|q| abs(q[1]).max(0.0) < HALF_PI - 1e-9)) {
                 // u intervals of the holes, centred near the first one
                 let c0 = polys[0][0][0];
@@ -1077,7 +1365,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         // (a ring of a closed B-spline with windows in it). Holes go where the outer loop
         // holds them.
         if natural_u0.is_none() && uses.len() > 1 && (per[0] > 0.0 || per[1] > 0.0) {
-            let polys: Vec<Vec<V2>> = uses.iter().map(|out| self.loop_poly(out)).collect();
+            let polys: Vec<Vec<V2>> = uses.iter().map(|out| self.loop_poly(out, 64)).collect();
             let o = outer.unwrap_or_else(|| (0..polys.len()).fold(0, |b, i| if area_of(&polys[i]) > area_of(&polys[b]) { i } else { b }));
             let ring = [polys[o].clone()];
             let span = |k: usize| if per[k] > 0.0 { 2 } else { 0 };
@@ -1143,7 +1431,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let mut best = 0;
             let mut ba = f64::MIN;
             for (i, w) in wires.iter().enumerate() {
-                let a = self.wire_area(s, *w);
+                let a = self.wire_area(s, *w, 8);
                 if a > ba {
                     ba = a;
                     best = i;
@@ -1229,12 +1517,12 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     /// Sampled (u, v) polyline of a placed loop.
-    fn loop_poly(&self, out: &[Use]) -> Vec<V2> {
+    fn loop_poly(&self, out: &[Use], n: usize) -> Vec<V2> {
         let mut pts = Vec::new();
         for u in out {
             let ed = &self.st.e[u.e.i()];
-            for k in 0..64 {
-                let f = k as f64 / 64.0;
+            for k in 0..n {
+                let f = k as f64 / n as f64;
                 let t = if u.e.rev() { ed.t[1] + (ed.t[0] - ed.t[1]) * f } else { ed.t[0] + (ed.t[1] - ed.t[0]) * f };
                 let q = eval::curve2_pt(&self.st.g, u.c2, t);
                 pts.push([q[0] + u.sh[0], q[1] + u.sh[1]]);
@@ -1319,17 +1607,20 @@ impl<'a, 'b> Reader<'a, 'b> {
         d < 1e-6 * (1.0 + len(q)) && self.singular_dir(s, [u, w]).is_some()
     }
 
-    fn wire_area(&self, s: u32, w: S) -> f64 {
+    fn wire_area(&self, s: u32, w: S, n: usize) -> f64 {
+        let mut o: Option<V2> = None;
         let mut a = 0.0;
         for &e in self.st.kids(w) {
             let pc = self.st.pcurve(e, s).unwrap();
             let c = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
             let ed = &self.st.e[e.i()];
-            let n = 8;
             for k in 0..n {
                 let (ta, tb) = (ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / n as f64, ed.t[0] + (ed.t[1] - ed.t[0]) * (k + 1) as f64 / n as f64);
                 let (p, q) = (eval::curve2_pt(&self.st.g, c, ta), eval::curve2_pt(&self.st.g, c, tb));
-                let d = 0.5 * (p[0] * q[1] - q[0] * p[1]);
+                // about a point of the loop: far from it, a small gap at a corner counts
+                // for more than a sliver's area
+                let o = *o.get_or_insert(p);
+                let d = 0.5 * ((p[0] - o[0]) * (q[1] - o[1]) - (q[0] - o[0]) * (p[1] - o[1]));
                 a += if e.rev() { -d } else { d };
             }
         }
@@ -1462,7 +1753,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             for (i, u) in uses.iter().enumerate() {
                 if i != la && i != lb && !u.is_empty() {
                     let (mut lo, mut hi) = (f64::INFINITY, -f64::INFINITY);
-                    for q in self.loop_poly(u) {
+                    for q in self.loop_poly(u, 64) {
                         lo = min(lo, q[k]);
                         hi = max(hi, q[k]);
                     }
@@ -1476,7 +1767,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let mut polys: Vec<(usize, Vec<V2>)> = Vec::new();
             for (i, u) in uses.iter().enumerate() {
                 if !u.is_empty() {
-                    polys.push((i, self.loop_poly(u)));
+                    polys.push((i, self.loop_poly(u, 64)));
                 }
             }
             // values of the other parameter where loop i crosses iso line `uc`
@@ -1730,7 +2021,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let vp0 = self.pole_v(s, self.ends(&uses[li][0])[0][1], up);
             let mut slant: Option<(usize, f64)> = None;
             // the other loops (holes): the seam must not cross them either
-            let holes: Vec<Vec<V2>> = (0..uses.len()).filter(|&i| i != li && !uses[i].is_empty()).map(|i| self.loop_poly(&uses[i])).collect();
+            let holes: Vec<Vec<V2>> = (0..uses.len()).filter(|&i| i != li && !uses[i].is_empty()).map(|i| self.loop_poly(&uses[i], 64)).collect();
             if let Some(vp) = vp0 {
                 let m = uses[li].len();
                 let mut pick = usize::MAX;
@@ -1755,7 +2046,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                         u.sh[0] += n * per[0];
                     }
                     l.rotate_left(ic);
-                    let poly = self.loop_poly(&l);
+                    let poly = self.loop_poly(&l, 64);
                     let p0 = self.ends(&l[0])[0];
                     let (lo, hi) = (p0[1].min(vp), p0[1].max(vp));
                     let span = hi - lo;
@@ -1768,7 +2059,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 if pick == usize::MAX && !holes.is_empty() && self.split_ok {
                     // put a vertex on the loop where an iso line to the pole is clear
-                    let poly = self.loop_poly(&uses[li]);
+                    let poly = self.loop_poly(&uses[li], 64);
                     let (u_lo, u_hi) = (poly.iter().map(|q| q[0]).fold(f64::INFINITY, min), poly.iter().map(|q| q[0]).fold(-f64::INFINITY, max));
                     for j in 0..64 {
                         let uc = u_lo + (u_hi - u_lo) * (j as f64 + 0.5) / 64.0;
@@ -1803,7 +2094,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             u.sh[0] += n * per[0];
                         }
                         l.rotate_left(ic);
-                        let poly = self.loop_poly(&l);
+                        let poly = self.loop_poly(&l, 64);
                         let p0 = self.ends(&l[0])[0];
                         for j in 0..48 + 1 {
                             let u1 = p0[0] + per[0] * (j as f64 / 48.0 - 0.5);
@@ -2002,7 +2293,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// given shells (faces joined through edges) becomes a shell of its own. The flags
     /// cannot be trusted for this: some writers give a void shell already facing its
     /// cavity and still mark its use reversed, and put balls lying in a cavity into the
-    /// cavity's own shell (the suspension's ball-joint housings). A single piece is left
+    /// cavity's own shell (the suspension's ball-joint housings). A single good piece is left
     /// as it is.
     pub(crate) fn nested(&mut self, shells: &[S]) -> R<Vec<S>> {
         // connected pieces: faces sharing an edge (union-find over face indices)
@@ -2041,7 +2332,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 None => groups.push((r, alloc::vec![*f])),
             }
         }
-        if groups.len() == 1 && shells.len() == 1 {
+        if groups.len() == 1 && shells.len() == 1 && crate::mass::volume_sign(self.st, shells[0]).map_or(true, |v| v >= 0.0) {
             return Ok(shells.to_vec());
         }
         let mut pieces: Vec<S> = Vec::new();
@@ -2116,33 +2407,42 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         } else {
             let fids: Vec<u32> = self.list(&a[1]).iter().map(|f| p.rf(f)).collect();
+            let mut eids = Vec::new();
+            for &fid in &fids {
+                if self.nm(fid) == b"ADVANCED_FACE" {
+                    for b in self.list(&self.args(fid)?[1]) {
+                        let l = p.rf(&self.args(p.rf(b))?[1]);
+                        if self.nm(l) == b"EDGE_LOOP" {
+                            for oe in self.list(&self.args(l)?[1]) {
+                                eids.push(p.rf(&self.args(p.rf(oe))?[3]));
+                            }
+                        }
+                    }
+                }
+            }
+            self.settle(&eids)?;
             self.split_at_poles(&fids)?;
             // oriented uses per edge (a seam that other faces also use gets a copy)
             self.euse = IdMap::new(64);
-            for &fid in &fids {
-                if self.nm(fid) != b"ADVANCED_FACE" {
-                    continue;
-                }
-                let fa = self.args(fid)?;
-                for b in self.list(&fa[1]) {
-                    let ba = self.args(p.rf(b))?;
-                    let lid = p.rf(&ba[1]);
-                    if self.nm(lid) != b"EDGE_LOOP" {
-                        continue;
-                    }
-                    for oe in self.list(&self.args(lid)?[1]) {
-                        let oa = self.args(p.rf(oe))?;
-                        let e = self.edge(p.rf(&oa[3]))?;
-                        let n = self.euse.get(e.idx()).unwrap_or(0);
-                        self.euse.set(e.idx(), n + 1);
-                    }
+            for &id in &eids {
+                let e = self.edge(id)?;
+                let n = self.euse.get(e.idx()).unwrap_or(0);
+                self.euse.set(e.idx(), n + 1);
+            }
+            self.lone.clear();
+            for &id in &eids {
+                let e = self.edge(id)?.fwd();
+                if self.euse.get(e.idx()) == Some(1) {
+                    self.lone.push(e);
                 }
             }
             let mut fs = Vec::new();
             let mut built = Vec::new();
+            let mut says = Vec::new();
             for &fid in &fids {
                 built.push(self.pieces.len());
                 let x = self.face(fid)?;
+                says.push(self.turned);
                 // faces are cached only for styled-item lookups (colours)
                 self.cache.insert(fid, x.0);
                 fs.push(x);
@@ -2165,14 +2465,98 @@ impl<'a, 'b> Reader<'a, 'b> {
                     break;
                 }
             }
-            for (i, f) in self.inside_out(&fs)? {
-                self.cache.insert(fids[i], f.0);
-                fs[i] = f;
+            // the faces whose loops tell their own sense say how far the file's flags hold;
+            // where they do not, a sphere's or torus's face takes the opposite of its flag
+            // when all the others had to, else the reading that makes it the smaller
+            let told = says.iter().filter(|x| x.is_some()).count();
+            let wrong = says.iter().filter(|x| **x == Some(true)).count();
+            if wrong > 0 {
+                for i in 0..fids.len() {
+                    if says[i].is_some() {
+                        continue;
+                    }
+                    let mark = self.st.mark();
+                    let size = |st: &Store, f: S| crate::mass::props(st, f).map_or(f64::INFINITY, |m| abs(m.area));
+                    self.unsaid.push(fids[i]);
+                    match self.face(fids[i]) {
+                        Ok(x) if wrong == told || size(self.st, x) < size(self.st, fs[i]) => {
+                            self.cache.insert(fids[i], x.0);
+                            fs[i] = x;
+                        }
+                        _ => {
+                            self.unsaid.pop();
+                            self.st.rollback(mark)?;
+                        }
+                    }
+                }
             }
+            for sure in [false, true] {
+                // (`right_ways` has seen to those whose geometry tells)
+                for (i, f) in self.inside_out(&fs, sure.then_some(&says[..]))? {
+                    self.cache.insert(fids[i], f.0);
+                    fs[i] = f;
+                }
+            }
+            self.agree(&mut fs);
             self.st.shell(&fs)?
         };
         self.cache.insert(id, r.0);
         Ok(r)
+    }
+
+    /// The faces of a shell made to agree: where an edge is used by more than two faces, a
+    /// face with the same surface and the same edges run the same way as an earlier one is
+    /// left out; where two faces use an edge the same way, the senses are worked out from
+    /// neighbour to neighbour. Which side is out is settled with the solid (`nested`).
+    fn agree(&mut self, fs: &mut Vec<S>) {
+        let key = |st: &Store, f: S| -> Vec<u64> {
+            let mut k = Vec::new();
+            for &w in st.kids(f.fwd()) {
+                for &e in st.kids(w) {
+                    if st.e[e.i()].c != NONE {
+                        k.push(((e.idx() as u64) << 1) | (e.rev() ^ w.rev()) as u64);
+                    }
+                }
+            }
+            crate::math::sort_u64(&mut k);
+            // (without a seam, which each copy of a face has of its own)
+            let seam = |x: u64| k.binary_search(&(x ^ 1)).is_ok();
+            k.iter().copied().filter(|x| !seam(*x)).collect()
+        };
+        let mut keys: Vec<Vec<u64>> = fs.iter().map(|f| key(self.st, *f)).collect();
+        let mut uses = Vec::new();
+        for (k, f) in keys.iter().zip(fs.iter()) {
+            for x in k {
+                uses.push(x ^ f.rev() as u64);
+            }
+        }
+        crate::math::sort_u64(&mut uses);
+        if uses.windows(2).all(|w| w[0] != w[1]) {
+            return; // no edge used twice the same way
+        }
+        if uses.windows(3).any(|w| w[0] >> 1 == w[2] >> 1) {
+            let mut i = 1;
+            while i < fs.len() {
+                let same = |j: usize| {
+                    let (a, b) = (self.st.f[fs[i].i()].s, self.st.f[fs[j].i()].s);
+                    !keys[i].is_empty() && keys[i] == keys[j] && self.st.g.surfs[a as usize] == self.st.g.surfs[b as usize]
+                };
+                if (0..i).any(same) {
+                    fs.remove(i);
+                    keys.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        // (the way most faces had is kept)
+        let old = fs.clone();
+        crate::build::orient_faces(self.st, fs);
+        if 2 * old.iter().zip(fs.iter()).filter(|x| x.0 != x.1).count() > fs.len() {
+            for f in fs.iter_mut() {
+                *f = f.flip();
+            }
+        }
     }
 
     /// Faces of a shell whose loops run against their surface, with the loops reversed.
@@ -2182,12 +2566,16 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// runs the same way in both, where a closed shell needs opposite uses. Such data
     /// comes from writers that keep left-handed surface frames (OCCT's tori): the STEP
     /// placement is right-handed, which mirrors the (u, v) domain but not the loops.
-    fn inside_out(&mut self, fs: &[S]) -> R<Vec<(usize, S)>> {
+    /// With `sure` (what each face's geometry told), the neighbours are not asked about the
+    /// faces that told nothing: whatever they say, loops enclosing negative area bound no
+    /// face (their senses may be wrong too; `agree` settles those).
+    fn inside_out(&mut self, fs: &[S], sure: Option<&[Option<bool>]>) -> R<Vec<(usize, S)>> {
         let mut neg = Vec::with_capacity(fs.len());
         for &f in fs {
             let s = self.st.f[f.i()].s;
-            let a: f64 = self.st.kids(f.fwd()).iter().map(|&w| self.wire_area(s, w)).sum();
-            neg.push(a < 0.0);
+            // (a ring's two loops can differ by less than a coarse look at them errs)
+            let area = |n: usize| self.st.kids(f.fwd()).iter().map(|&w| self.wire_area(s, w, n)).sum::<f64>();
+            neg.push(area(8) < 0.0 && area(256) < 0.0);
         }
         if !neg.iter().any(|n| *n) {
             return Ok(Vec::new());
@@ -2228,7 +2616,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     if (x & 1 != 0) == d { same += 1 } else { opp += 1 }
                 }
             }
-            if same == 0 || opp > 0 {
+            if sure.map_or(same == 0 || opp > 0, |t| t[i].is_some()) {
                 continue;
             }
             // reverse every loop; a seam's two pcurves trade uses

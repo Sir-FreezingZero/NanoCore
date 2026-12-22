@@ -258,6 +258,7 @@ export class Kernel {
 
   // ---- healing
   /** Sew the faces of `shapes` within `tolerance`: a solid if they close, else shell(s). */
+  repair(s, { tolerance = 0.02 } = {}) { return this._off(6, s, 0, tolerance, 'arc'); }
   sew(shapes, { tolerance = 1e-6 } = {}) { return this._h(this.x.nk_sew(this._u32([shapes].flat()), tolerance)); }
   /** Chain loose edges into a closed wire, merging gaps <= tolerance, bridging gaps <= maxGap. */
   fixWire(edges, { tolerance = 1e-6, maxGap = 0 } = {}) { return this._h(this.x.nk_fix_wire(this._u32(edges), tolerance, maxGap)); }

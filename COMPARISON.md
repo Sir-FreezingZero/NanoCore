@@ -78,9 +78,8 @@ number here can be measured again.
 - **Hidden-line drawings (optional add-on) are slower:** drawings are not part of the
   core; the separate `nanodraw.js` add-on draws all 354 test views in 81 s against
   OCCT's 14 s (a pipe tee seen from above 5 s against 0.08 s).
-- **Fewer features in occasional use:** no IGES (out of scope: STEP and STL only), no text, no projecting wires onto
-  shapes, no n-sided filling surfaces; defeaturing is partial (see below). Repair of messy imports is
-  narrower than OCCT's full ShapeFix set.
+- **Fewer features in occasional use:** no IGES (out of scope: STEP and STL only), no text,
+  no n-sided filling surfaces; defeaturing is partial (see below).
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
   WebAssembly build uses one.
 - **Maturity:** OCCT has decades of use in production. Nano's testing is broad, with 127
@@ -210,7 +209,7 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 | Use | Nano has | Missing |
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
-| Regular (14) | 12, plus one in part: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views; repair (partial) | IGES |
+| Regular (14) | 13: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views, repair of damaged imports | IGES |
 | Occasional (5) | projecting wires, dividing faces by curves; defeaturing in part (591 of 1,117 test removals; OCCT 556) | text, filling surfaces |
 
 Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
@@ -255,7 +254,7 @@ cases.
    pcurves (the robot arm's 12 s).
 2. The shells still built by Booleans (a plain pipe tee, a box rounded on every edge).
 3. STEP curves written to the model's tolerance, for smaller files.
-4. Broader repair of messy imported files.
+4. (done 21 December 2026) Repair of damaged imported files: see Damaged files.
 5. Defeaturing on the faces it still refuses (neighbours that are B-splines or corner
    patches), then occasional features as needed: text, wire projection, filling surfaces.
 
@@ -268,6 +267,40 @@ Kept as future options, not planned (decided 20 December 2026):
 - **Meshes with fewer triangles** at the same accuracy (now 1.2-1.4x OCCT's). Meshing is
   already 3.7x faster and kernel memory small; the cost is GPU load, STL size and app-side
   memory on very large assemblies. Revisit if those become a problem.
+
+## Damaged files
+
+124 parts of known volume, their STEP files damaged in 18 ways that real exporters and
+translators produce (tools/bench/damage.py; 2,128 files, 21 December 2026). A file counts
+when one valid solid of the undamaged volume (to 0.1%) comes back. "Import" is the reader
+alone (OCCT's runs ShapeFix); "repair" adds repair() for Nano, sewing + ShapeFix_Shape +
+ShapeFix_Solid for OCCT.
+
+| Damage | Files | Nano import | Nano + repair | OCCT read | OCCT + repair |
+|---|---|---|---|---|---|
+| Outer loop not marked, holes listed first | 124 | 124 | 124 | 123 | 123 |
+| Edge direction flags wrong | 124 | 122 | 122 | 114 | 114 |
+| An edge missing from a loop | 96 | 96 | 96 | 0 | 0 |
+| Edges of a loop out of order | 124 | 122 | 122 | 123 | 123 |
+| A flat face missing | 113 | 0 | 113 | 0 | 0 |
+| A curved face missing | 117 | 0 | 38 | 0 | 0 |
+| A face listed twice | 124 | 124 | 124 | 102 | 117 |
+| A third of the faces flipped | 124 | 124 | 124 | 107 | 107 |
+| A third of the loop flags wrong | 124 | 124 | 124 | 110 | 110 |
+| Round faces without seams | 66 | 65 | 65 | 65 | 65 |
+| No 2D curves (most exporters) | 124 | 124 | 124 | 123 | 123 |
+| Coordinates rounded to 3 decimals | 124 | 123 | 123 | 121 | 121 |
+| Whole shell inside out | 124 | 124 | 124 | 106 | 106 |
+| No shared edges | 124 | 0 | 124 | 0 | 123 |
+| No shared edges, corners off by 1e-4 | 124 | 0 | 120 | 0 | 111 |
+| No shared edges, corners off by 5e-3 | 124 | 0 | 119 | 0 | 106 |
+| Tiny stray edges | 124 | 124 | 124 | 119 | 123 |
+| Vertices off their curves by 1e-3 | 124 | 124 | 124 | 88 | 88 |
+| **All** | 2128 | 1520 | 2034 | 1301 | 1660 |
+
+Neither kernel returns every failure as an error: a valid solid of the wrong volume comes
+back from Nano for 16 files (12 are missing blends closed by a plain face), from OCCT for 67.
+The damage is synthetic: it covers the kinds listed, not every real broken file.
 
 ## Defeaturing
 

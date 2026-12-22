@@ -939,7 +939,7 @@ pub extern "C" fn nk_sweep(prof: u32, spine: u32, mode: u32, guide: u32) -> u32 
 /// Offset family. kind 0 offset of `s` by d; 1 hollow solid `s`, wall d, open at the n
 /// faces in the buffer; 2 thicken face/shell `s` by d; 3 draft of the n faces (in the
 /// buffer after six numbers: pull direction, neutral point) by angle d; 4 unify same-domain
-/// faces; 5 remove the n faces in the buffer, healing the gap (defeaturing). join: 0 arc,
+/// faces; 5 remove the n faces in the buffer, healing the gap (defeaturing); 6 repair, sewing within d. join: 0 arc,
 /// 1 intersection.
 #[no_mangle]
 pub extern "C" fn nk_offset(kind: u32, s: u32, n: u32, d: f64, join: u32) -> u32 {
@@ -950,6 +950,7 @@ pub extern "C" fn nk_offset(kind: u32, s: u32, n: u32, d: f64, join: u32) -> u32
         0 => o::offset(st, S(s), d, j),
         1 => o::hollow(st, S(s), &buf_refs(n as usize), d, j),
         2 => o::thicken(st, S(s), d),
+        6 => crate::heal::repair(st, S(s), d),
         3 => {
             let p = buf_f64(6);
             let fs: Vec<S> = buf_u32(12 + n as usize)[12..].iter().map(|x| S(*x)).collect();

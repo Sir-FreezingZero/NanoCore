@@ -15,6 +15,7 @@
 use crate::build;
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
+use crate::geom::Curve;
 use crate::mass;
 use crate::math::*;
 use crate::topo::{IdMap, Kind, Store, S};
@@ -47,6 +48,116 @@ pub fn sew(st: &mut Store, shapes: &[S], tol: f64) -> R<S> {
         let _ = st.rollback(mark);
     }
     r
+}
+
+/// Whether s is good solids and nothing else.
+fn sound(st: &Store, s: S) -> bool {
+    let mut n = 0;
+    for x in st.explore(s, Kind::Solid) {
+        if !st.check(x).ok() {
+            return false;
+        }
+        n += st.explore(x, Kind::Face).len();
+    }
+    n > 0 && n == st.explore(s, Kind::Face).len()
+}
+
+/// A damaged import made into solids (ShapeFix + sewing): its faces sewn, with growing
+/// tolerance up to `tol`, until they close; flat openings that no sewing closes are capped.
+/// The shape itself when it is sound; the best sewn state when nothing closes it.
+pub fn repair(st: &mut Store, s: S, tol: f64) -> R<S> {
+    st.chk(s, None)?;
+    if sound(st, s) {
+        return Ok(s);
+    }
+    let mut last = fail(Code::NotClosed, s.0, 0.0);
+    let mut t = min(tol, 1e-4);
+    loop {
+        let mark = st.mark();
+        match sew(st, &[s], t) {
+            Ok(r) if sound(st, r) => return Ok(r),
+            Ok(r) => {
+                match cap(st, r, t) {
+                    Ok(c) if sound(st, c) => return Ok(c),
+                    _ => {}
+                }
+                last = Ok(r);
+            }
+            Err(e) => {
+                st.rollback(mark)?;
+                if last.is_err() {
+                    last = Err(e);
+                }
+            }
+        }
+        if t >= tol {
+            return last;
+        }
+        t = min(tol, 10.0 * t);
+    }
+}
+
+/// The simple openings of sewn faces closed. Two circles round one axis are the ends of one
+/// missing cylinder or cone (a hole's wall: likelier than two missing caps, which would plug
+/// the hole); any other closed run of edges used once that lies in a plane gets a flat face.
+fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
+    let mut faces = mass::face_uses(st, s);
+    let mut uses: Vec<u32> = Vec::new();
+    for f in &faces {
+        for w in st.kids(f.fwd()) {
+            uses.extend(st.kids(*w).iter().filter(|e| st.e[e.i()].c != NONE).map(|e| e.idx()));
+        }
+    }
+    sort_by(&mut uses, |a, b| a < b);
+    let free: Vec<S> = (0..uses.len()).filter(|&i| (i == 0 || uses[i - 1] != uses[i]) && uses.get(i + 1) != Some(&uses[i])).map(|i| S::new(Kind::Edge, uses[i])).collect();
+    let n = faces.len();
+    let runs = build::runs_of(st, free)?;
+    let mut round: Vec<(usize, Frame, V3)> = Vec::new(); // (run, circle's frame, a point on it)
+    for (i, w) in runs.iter().enumerate() {
+        let es = st.kids(*w);
+        let ed = st.e[es[0].i()];
+        if let (1, Curve::Conic { f, a, b }) = (es.len(), st.g.curves[ed.c as usize]) {
+            if ed.v[0] == ed.v[1] && abs(a - b) <= tol {
+                round.push((i, f, st.v[ed.v[0] as usize].p));
+            }
+        }
+    }
+    let mut done = alloc::vec![false; runs.len()];
+    for i in 0..round.len() {
+        // the nearest circle on the same axis
+        let (ri, f, p) = round[i];
+        let mut best: Option<(f64, usize)> = None;
+        for &(rj, g, _) in &round {
+            let d = sub(g.o, f.o);
+            let h = dot(d, f.z);
+            if rj != ri && !done[ri] && !done[rj] && abs(h) > tol && len(cross(d, f.z)) <= 2.0 * tol && abs(dot(f.z, g.z)) > 1.0 - 1e-6 && best.map_or(true, |b| abs(h) < b.0) {
+                best = Some((abs(h), rj));
+            }
+        }
+        let Some((_, rj)) = best else { continue };
+        let ed = st.e[st.kids(runs[rj])[0].i()];
+        let Curve::Conic { f: g, a, .. } = st.g.curves[ed.c as usize] else { continue };
+        let x = unit(sub(p, f.o), 1e-300).unwrap_or(f.x);
+        let q = madd(g.o, x, a);
+        let l = build::polygon(st, &[p, q], false)?;
+        faces.push(build::revolve(st, st.kids(l)[0], f.o, f.z, TAU)?);
+        done[ri] = true;
+        done[rj] = true;
+    }
+    for (i, w) in runs.into_iter().enumerate() {
+        if done[i] {
+            continue;
+        }
+        let mark = st.mark();
+        match build::planar_face(st, &[w]) {
+            Ok(f) => faces.push(f),
+            Err(_) => st.rollback(mark)?,
+        }
+    }
+    if faces.len() == n {
+        return fail(Code::NotClosed, s.0, 0.0);
+    }
+    sew(st, &faces, tol)
 }
 
 fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
