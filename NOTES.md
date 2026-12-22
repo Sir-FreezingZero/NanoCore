@@ -1941,7 +1941,7 @@ several openings is not filled flush with its one neighbour: that plugs a branch
 - Import: a file's seam that stopped just short of the pole was kept as a spur and the
   sphere face vanished on sewing (the two "complement" cases noted above).
 
-**Size: 943,908 -> 842,075 bytes** (about 2.6% slower building, imports unchanged):
+**Size: 943,908 -> 842,075 bytes** (building parts about 6% slower, imports 0-5%):
 | Change | Saved |
 |---|---|
 | `Error` one 64-bit word (code, entity, detail to 5 digits) instead of a 16-byte struct: `?` copied it field by field at about 1,450 places | 45 KB |
