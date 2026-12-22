@@ -751,6 +751,22 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             loops.push(es);
         }
+        // a seam that stops just short of the pole it should reach (its end moved): dropped,
+        // and made anew by the assembly
+        for l in loops.iter_mut().filter(|l| l.len() > 2) {
+            let n = l.len();
+            let short = (0..n).find(|&i| {
+                let q = self.st.ends(l[i]).map(|v| self.st.v[v as usize].p);
+                l[i] == l[(i + 1) % n].flip() && {
+                    let (u, v, _) = eval::invert(&self.st.g, s, q[1], None, surf_box(&self.st.g, s));
+                    self.singular_dir(s, [u, v]).is_none() && [false, true].iter().filter_map(|up| self.pole_v(s, v, *up)).any(|pv| dist(eval::point(&self.st.g, s, u, pv), q[1]) < 1e-2 * dist(q[0], q[1]))
+                }
+            });
+            if let Some(i) = short {
+                l.rotate_left(i);
+                l.drain(..2);
+            }
+        }
         // a seam (an edge used both ways by this face) that other faces use as well: the
         // face gets its own copy, so the shell stays manifold (dirty data)
         {

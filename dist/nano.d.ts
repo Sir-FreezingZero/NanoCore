@@ -319,6 +319,9 @@ export class Kernel {
 
   // ---- healing
   /** a damaged import made into solids: faces sewn with growing tolerance up to `tolerance` until they close, then simple openings closed (a cylinder or cone between two circles on one axis, else a flat face; this can guess wrong where more than that is missing). Returns s when it is sound already, the best sewn state when nothing closes it: check() the result. */
+  /** A face in a closed wire (or loose edges): flat, or on the cylinder, sphere, cone or torus the
+   *  boundary lies on, else the least-bending surface; tangent to `tangentTo`, through `through`. */
+  fill(boundary: Shape | Shape[], options?: { tangentTo?: Shape | Shape[]; through?: Vec3[]; tolerance?: number }): Shape;
   repair(s: Shape, options?: { tolerance?: number }): Shape;
   sew(shapes: Shape | Shape[], options?: { tolerance?: number }): Shape;
   fixWire(edges: Shape[], options?: { tolerance?: number; maxGap?: number }): Shape;

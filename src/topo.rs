@@ -419,8 +419,16 @@ impl Store {
         if !(tol >= 0.0) || !tol.is_finite() {
             return fail(Code::InvalidArg, NONE, tol);
         }
+        // a reversed wire is laid out anew in the order it runs, so that a face's loops
+        // are always walked edge after edge as stored
+        let mut ws = wires.to_vec();
+        for w in ws.iter_mut().filter(|w| w.rev()) {
+            let mut es: Vec<S> = self.kids(*w).iter().map(|e| e.flip()).collect();
+            es.reverse();
+            *w = self.wire(&es)?;
+        }
         self.room(Kind::Face)?;
-        let k = self.push_refs(wires);
+        let k = self.push_refs(&ws);
         let tag = self.new_tag();
         self.f.push(Face { s, k, tol, tag });
         Ok(S::new(Kind::Face, self.f.len() as u32 - 1))

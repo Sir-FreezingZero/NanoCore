@@ -70,36 +70,63 @@ pub fn repair(st: &mut Store, s: S, tol: f64) -> R<S> {
     if sound(st, s) {
         return Ok(s);
     }
+    // sewn at each tolerance first, and only then capped: an opening that a wider
+    // tolerance closes is no missing face
+    // (sewing widens the tolerances of the faces' own edges and vertices: capping starts
+    // from what they were)
+    let tols = |st: &Store| -> (Vec<f64>, Vec<f64>) { (st.v.iter().map(|x| x.tol).collect(), st.e.iter().map(|x| x.tol).collect()) };
+    let reset = |st: &mut Store, t: &(Vec<f64>, Vec<f64>)| {
+        for (x, t) in st.v.iter_mut().zip(&t.0) {
+            x.tol = *t;
+        }
+        for (x, t) in st.e.iter_mut().zip(&t.1) {
+            x.tol = *t;
+        }
+    };
+    let was = tols(st);
+    let mut sewn = was.clone();
     let mut last = fail(Code::NotClosed, s.0, 0.0);
-    let mut t = min(tol, 1e-4);
-    loop {
-        let mark = st.mark();
-        match sew(st, &[s], t) {
-            Ok(r) if sound(st, r) => return Ok(r),
-            Ok(r) => {
-                match cap(st, r, t) {
-                    Ok(c) if sound(st, c) => return Ok(c),
-                    _ => {}
-                }
-                last = Ok(r);
-            }
-            Err(e) => {
-                st.rollback(mark)?;
-                if last.is_err() {
-                    last = Err(e);
-                }
-            }
+    for capped in [false, true] {
+        if capped {
+            sewn = tols(st);
         }
-        if t >= tol {
-            return last;
+        let mut t = min(tol, 1e-4);
+        loop {
+            let mark = st.mark();
+            if capped {
+                reset(st, &was);
+            }
+            let r = sew(st, &[s], t).and_then(|r| if capped { cap(st, r, t) } else { Ok(r) });
+            match r {
+                Ok(r) if sound(st, r) => return Ok(r),
+                Ok(r) if !capped => last = Ok(r),
+                r => {
+                    st.rollback(mark)?;
+                    if last.is_err() && r.is_err() {
+                        last = r;
+                    }
+                }
+            }
+            if t >= tol {
+                break;
+            }
+            t = min(tol, 10.0 * t);
         }
-        t = min(tol, 10.0 * t);
     }
+    reset(st, &sewn);
+    last
 }
 
-/// The simple openings of sewn faces closed. Two circles round one axis are the ends of one
-/// missing cylinder or cone (a hole's wall: likelier than two missing caps, which would plug
-/// the hole); any other closed run of edges used once that lies in a plane gets a flat face.
+/// The openings of sewn faces closed, by the surface each most likely lost:
+/// * a circle and another run on the cylinder through it: that cylinder (a branch);
+/// * two circles round one axis (likelier the ends of one face than two missing caps, which
+///   would plug a hole): the arc between them tangent to both neighbours turned about the
+///   axis (a fillet), else the straight line (a hole's wall, a chamfer);
+/// * a circle ending a fillet: the sphere tangent to it there;
+/// * a run in a plane: a flat face;
+/// * a run on a cylinder, sphere, cone or torus: that surface;
+/// * the one opening left: the least-bending face, tangent all round where the faces about
+///   it meet smoothly.
 fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
     let mut faces = mass::face_uses(st, s);
     let mut uses: Vec<u32> = Vec::new();
@@ -111,53 +138,184 @@ fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
     sort_by(&mut uses, |a, b| a < b);
     let free: Vec<S> = (0..uses.len()).filter(|&i| (i == 0 || uses[i - 1] != uses[i]) && uses.get(i + 1) != Some(&uses[i])).map(|i| S::new(Kind::Edge, uses[i])).collect();
     let n = faces.len();
+    // each open edge's face, and the edge as that face uses it
+    let mut near: Vec<(S, S)> = Vec::new();
+    for f in &faces {
+        for w in st.kids(f.fwd()) {
+            near.extend(st.kids(*w).iter().filter(|e| free.contains(&e.fwd())).map(|e| (*e, *f)));
+        }
+    }
     let runs = build::runs_of(st, free)?;
-    let mut round: Vec<(usize, Frame, V3)> = Vec::new(); // (run, circle's frame, a point on it)
+    let mut round: Vec<Ring> = Vec::new();
     for (i, w) in runs.iter().enumerate() {
         let es = st.kids(*w);
         let ed = st.e[es[0].i()];
         if let (1, Curve::Conic { f, a, b }) = (es.len(), st.g.curves[ed.c as usize]) {
             if ed.v[0] == ed.v[1] && abs(a - b) <= tol {
-                round.push((i, f, st.v[ed.v[0] as usize].p));
+                let Some(&(e, face)) = near.iter().find(|x| x.0.idx() == es[0].idx()) else { continue };
+                let p = st.v[ed.v[0] as usize].p;
+                // the way on from the face over the edge, as (outwards, along the axis)
+                let on = crate::fill::normal_at(st, face, e, ed.t[0]).map_or([0.0; 2], |nm| {
+                    let d = eval::curve(&st.g, ed.c, ed.t[0]).d1;
+                    let t = cross(scale(d, if e.rev() { -1.0 / a } else { 1.0 / a }), nm);
+                    [dot(t, sub(p, f.o)) / a, dot(t, f.z)]
+                });
+                round.push(Ring { run: i, f, a, p, on, face });
             }
         }
     }
     let mut done = alloc::vec![false; runs.len()];
-    for i in 0..round.len() {
-        // the nearest circle on the same axis
-        let (ri, f, p) = round[i];
-        let mut best: Option<(f64, usize)> = None;
-        for &(rj, g, _) in &round {
-            let d = sub(g.o, f.o);
-            let h = dot(d, f.z);
-            if rj != ri && !done[ri] && !done[rj] && abs(h) > tol && len(cross(d, f.z)) <= 2.0 * tol && abs(dot(f.z, g.z)) > 1.0 - 1e-6 && best.map_or(true, |b| abs(h) < b.0) {
-                best = Some((abs(h), rj));
+    for r in &round {
+        for j in 0..runs.len() {
+            if done[r.run] || done[j] || round.iter().any(|q| q.run == j) {
+                continue;
+            }
+            let mark = st.mark();
+            match branch(st, r, runs[j], tol) {
+                Ok(f) => {
+                    faces.push(f);
+                    done[r.run] = true;
+                    done[j] = true;
+                }
+                Err(_) => st.rollback(mark)?,
             }
         }
-        let Some((_, rj)) = best else { continue };
-        let ed = st.e[st.kids(runs[rj])[0].i()];
-        let Curve::Conic { f: g, a, .. } = st.g.curves[ed.c as usize] else { continue };
-        let x = unit(sub(p, f.o), 1e-300).unwrap_or(f.x);
-        let q = madd(g.o, x, a);
-        let l = build::polygon(st, &[p, q], false)?;
-        faces.push(build::revolve(st, st.kids(l)[0], f.o, f.z, TAU)?);
-        done[ri] = true;
-        done[rj] = true;
     }
+    for i in 0..round.len() {
+        // the nearest circle on the same axis
+        let r = &round[i];
+        let mut best: Option<(f64, usize)> = None;
+        for (j, q) in round.iter().enumerate() {
+            let d = sub(q.f.o, r.f.o);
+            let h = dot(d, r.f.z);
+            if j != i && !done[r.run] && !done[q.run] && abs(h) > tol && len(cross(d, r.f.z)) <= 2.0 * tol && abs(dot(r.f.z, q.f.z)) > 1.0 - 1e-6 && best.map_or(true, |b| abs(h) < b.0) {
+                best = Some((abs(h), j));
+            }
+        }
+        let x = unit(sub(r.p, r.f.o), 1e-300).unwrap_or(r.f.x);
+        let z = r.f.z;
+        let on = |r: &Ring, k: f64| add(scale(x, r.on[0]), scale(z, k * r.on[1]));
+        let t = on(r, 1.0);
+        let arc = |st: &mut Store, m: V3, e: V3| {
+            let vs = st.vertices(&[r.p, e])?;
+            build::arc3(st, vs[0], m, vs[1])
+        };
+        let l = if let Some((_, j)) = best {
+            let q = &round[j];
+            let e = madd(q.f.o, x, q.a);
+            let c = unit(sub(e, r.p), 1e-300).unwrap_or(x);
+            let ct = dot(c, t);
+            // the arc that leaves along t, arriving against the other face's way on
+            let arr = madd(scale(t, -1.0), c, 2.0 * ct);
+            done[r.run] = true;
+            done[q.run] = true;
+            if abs(r.a - q.a) > tol && len(add(arr, on(q, dot(z, q.f.z)))) < 1e-3 && ct > 0.1 && ct < 1.0 - 1e-6 {
+                // (its height over the chord: half the chord times tan of a quarter turn)
+                let side = unit(madd(t, c, -ct), 1e-300).unwrap_or(x);
+                let h = 0.5 * dist(r.p, e) * sqrt((1.0 - ct) / (1.0 + ct));
+                arc(st, madd(scale(add(r.p, e), 0.5), side, h), e)?
+            } else {
+                let l = build::polygon(st, &[r.p, e], false)?;
+                st.kids(l)[0]
+            }
+        } else if !done[r.run] && matches!(st.g.surfs[st.f[r.face.i()].s as usize], crate::geom::Surf::Torus { .. }) && abs(r.on[1]) > 1e-6 {
+            // centre on the axis and on the normal at p
+            let c = madd(r.f.o, z, r.a * r.on[0] / r.on[1]);
+            let d = sub(r.p, c);
+            let rr = len(d);
+            let (sa, ca) = (dot(d, x) / rr, dot(d, z) / rr);
+            let a = atan2(sa, ca);
+            let end = if r.on[0] * ca - r.on[1] * sa > 0.0 { PI } else { 0.0 };
+            let (sm, cm) = sincos(0.5 * (a + end));
+            done[r.run] = true;
+            arc(st, madd(madd(c, x, rr * sm), z, rr * cm), madd(c, z, rr * (1.0 - 2.0 * end / PI)))?
+        } else {
+            continue;
+        };
+        faces.push(build::revolve(st, l, r.f.o, z, TAU)?);
+    }
+    let open = done.iter().filter(|d| !**d).count();
     for (i, w) in runs.into_iter().enumerate() {
         if done[i] {
             continue;
         }
+        let by: Vec<Option<S>> = st.kids(w).iter().map(|e| near.iter().find(|x| x.0.idx() == e.idx()).map(|x| x.1)).collect();
         let mark = st.mark();
-        match build::planar_face(st, &[w]) {
-            Ok(f) => faces.push(f),
-            Err(_) => st.rollback(mark)?,
+        let r = match build::planar_face(st, &[w]) {
+            Ok(f) => Ok(f),
+            Err(_) => {
+                st.rollback(mark)?;
+                let smooth = crate::fill::smooth_round(st, w, &by);
+                crate::fill::fill_by(st, w, &by, smooth, &[], tol, open == 1)
+            }
+        };
+        // (one of several openings filled flush with the one face about it: that would
+        // plug the end of a branch or hole whose wall is what is missing)
+        let flush = |f: S| {
+            let e = st.kids(w)[0];
+            let t = st.e[e.i()].t[0];
+            let nm = |f: S| crate::fill::normal_at(st, f, e, t).unwrap_or([0.0; 3]);
+            open > 1 && by.iter().all(|b| *b == by[0]) && by[0].map_or(false, |b| len(cross(nm(f), nm(b))) < 1e-3)
+        };
+        match r {
+            Ok(f) if !flush(f) => faces.push(f),
+            _ => st.rollback(mark)?,
         }
     }
     if faces.len() == n {
         return fail(Code::NotClosed, s.0, 0.0);
     }
     sew(st, &faces, tol)
+}
+
+/// An open circle: its run, frame and radius, its vertex, the way on over it from its face
+/// (outwards, along the axis), that face.
+struct Ring {
+    run: usize,
+    f: Frame,
+    a: f64,
+    p: V3,
+    on: [f64; 2],
+    face: S,
+}
+
+/// The cylinder through circle r as far as the closed run w, which lies on it and goes
+/// once round. Its circle starts below a vertex of w (sewing splits the open one there).
+fn branch(st: &mut Store, r: &Ring, w: S, tol: f64) -> R<S> {
+    let mut turn = 0.0;
+    let mut last: Option<V3> = None;
+    let mut pts = build::wire_samples(st, w, 16);
+    pts.push(pts[0]);
+    for p in pts {
+        let l = r.f.to_local(p);
+        if abs(sqrt(l[0] * l[0] + l[1] * l[1]) - r.a) > tol {
+            return fail(Code::Geometry, w.0, 0.0);
+        }
+        if let Some(q) = last {
+            turn += atan2(q[0] * l[1] - q[1] * l[0], q[0] * l[0] + q[1] * l[1]);
+        }
+        last = Some(l);
+    }
+    if abs(turn) < PI {
+        return fail(Code::Geometry, w.0, 1.0);
+    }
+    let es = st.kids(w).to_vec();
+    let v = S::new(Kind::Vertex, st.ends(es[0])[0]);
+    let q = st.v[v.i()].p;
+    let h = dot(sub(q, r.f.o), r.f.z);
+    let p = madd(q, r.f.z, -h);
+    let f = Frame { x: unit(sub(p, r.f.o), 1e-300).unwrap_or(r.f.x), ..r.f };
+    let c = st.g.conic(f, r.a, r.a)?;
+    let b = st.vertex(p, 0.0)?;
+    let ring = st.edge(c, 0.0, TAU, b, b, 0.0)?;
+    let c = st.g.line(p, scale(f.z, if h < 0.0 { -1.0 } else { 1.0 }))?;
+    let up = st.edge(c, 0.0, abs(h), b, v, 0.0)?;
+    let mut lp = alloc::vec![if turn > 0.0 { ring.flip() } else { ring }, up];
+    lp.extend(es);
+    lp.push(up.flip());
+    let lp = st.wire(&lp)?;
+    let s = st.g.cylinder(f, r.a)?;
+    crate::fill::trimmed(st, s, lp)
 }
 
 fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
@@ -970,7 +1128,7 @@ fn join_uv(st: &Store, loops: Vec<Vec<S>>, s: u32, per: [f64; 2]) -> Vec<Vec<S>>
 /// the principal lift, which need not be the face's: an edge taken into a merged face
 /// from a face on another surface of the same domain). The walk starts after a use
 /// whose pcurve was there; an edge met twice (a seam) gets its second lift as the pair.
-fn lift_missing(st: &mut Store, lp: &[S], s: u32, per: [f64; 2]) -> R<()> {
+pub(crate) fn lift_missing(st: &mut Store, lp: &[S], s: u32, per: [f64; 2]) -> R<()> {
     let n = lp.len();
     let fresh: Vec<bool> = lp.iter().map(|&e| st.pcurve(e, s).is_none() && st.e[e.i()].c != NONE).collect();
     if !fresh.iter().any(|&x| x) {

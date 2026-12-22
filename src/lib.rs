@@ -11,6 +11,7 @@ pub mod boolean;
 pub mod build;
 pub mod err;
 pub mod eval;
+pub mod fill;
 pub mod fit;
 pub mod geom;
 pub mod heal;

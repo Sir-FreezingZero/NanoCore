@@ -960,6 +960,15 @@ pub extern "C" fn nk_offset(kind: u32, s: u32, n: u32, d: f64, join: u32) -> u32
         _ => crate::heal::unify(st, S(s)),
     }))
 }
+/// Face filling the closed run of n edges (or one wire): the buffer holds np points to pass
+/// through, then the n refs, then nf faces to be tangent to.
+#[no_mangle]
+pub extern "C" fn nk_fill(n: u32, nf: u32, np: u32, tol: f64) -> u32 {
+    let (n, np) = (n as usize, np as usize);
+    let p: Vec<[f64; 3]> = buf_f64(3 * np).chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let r: Vec<S> = buf_u32(6 * np + n + nf as usize)[6 * np..].iter().map(|x| S(*x)).collect();
+    ret(guard().and_then(|_| k().closed_op(|st| crate::fill::fill(st, &r[..n], &r[n..], &p, tol))))
+}
 /// Sketch tools on a planar wire or face. kind 0: offset by a in its plane (join 1 sharp,
 /// else arcs; n = 1: the plane's normal in the buffer, for an open wire); kind 1: corners
 /// at the n vertices in the buffer filleted by radius a; kind 2: chamfered by a (back

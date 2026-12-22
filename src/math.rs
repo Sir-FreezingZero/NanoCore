@@ -364,9 +364,10 @@ pub fn order(n: usize, less: &dyn Fn(usize, usize) -> bool) -> alloc::vec::Vec<u
 /// n + 1 values evenly spaced from a to b.
 pub fn spread(a: f64, b: f64, n: usize) -> alloc::vec::Vec<f64> {
     let mut v = alloc::vec::Vec::with_capacity(n + 1);
-    for i in 0..n + 1 {
+    for i in 0..n {
         v.push(a + (b - a) * i as f64 / n as f64);
     }
+    v.push(b); // (exactly)
     v
 }
 

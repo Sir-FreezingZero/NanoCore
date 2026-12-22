@@ -257,8 +257,18 @@ export class Kernel {
   mirror(s, point, normal) { return this._xf(s, 3, [...point, ...normal, 0]); }
 
   // ---- healing
-  /** Sew the faces of `shapes` within `tolerance`: a solid if they close, else shell(s). */
   repair(s, { tolerance = 0.02 } = {}) { return this._off(6, s, 0, tolerance, 'arc'); }
+  /** A face in a closed wire (or loose edges): flat, or on the cylinder, sphere, cone or torus
+   *  the boundary lies on, else the least-bending surface; tangent to the faces `tangentTo`,
+   *  through the points `through`. */
+  fill(boundary, { tangentTo = [], through = [], tolerance = 1e-4 } = {}) {
+    const b = [boundary].flat(), t = [tangentTo].flat(), q = through.flat();
+    const p = this.x.nk_buf(8 * q.length + 4 * (b.length + t.length));
+    new Float64Array(this.x.memory.buffer, p, q.length).set(q);
+    new Uint32Array(this.x.memory.buffer, p + 8 * q.length, b.length + t.length).set([...b, ...t]);
+    return this._h(this.x.nk_fill(b.length, t.length, q.length / 3, tolerance));
+  }
+  /** Sew the faces of `shapes` within `tolerance`: a solid if they close, else shell(s). */
   sew(shapes, { tolerance = 1e-6 } = {}) { return this._h(this.x.nk_sew(this._u32([shapes].flat()), tolerance)); }
   /** Chain loose edges into a closed wire, merging gaps <= tolerance, bridging gaps <= maxGap. */
   fixWire(edges, { tolerance = 1e-6, maxGap = 0 } = {}) { return this._h(this.x.nk_fix_wire(this._u32(edges), tolerance, maxGap)); }
