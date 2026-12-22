@@ -1857,3 +1857,26 @@ loses tee cases that match OCCT, so the skip stays.
   (median 7.2 and 7.1 ms); single runs on this machine vary by up to 1.7 times.
 - Tests: m14 adds the mitred box (exact oracle) and the shelled box fillet now healed to
   OCCT's volume; test_all otherwise unchanged; regression 20/20 same.
+
+## 2026-12-21: sheets, projection, imprint; the B-rep viewer
+
+- **Sheets.** `extrude` and `revolve` take a wire (shell) or an edge (face) as well as a
+  planar face (solid), as BRepPrimAPI does. This gap was not in the checklist. The far
+  edges and cap are built by code the two share (`far_edge`, `far_cap`).
+- **project(shape, profile, dir)** (BRepProj_Projection): the profile's sheet through the
+  whole shape, sectioned with it, the pieces chained into wires, in order along dir. Same
+  lengths as OCCT on five cases (OCCT's order varies). As in OCCT, walls parallel to dir
+  belong to the image: a line longer than a box projects to one closed loop round it.
+- **imprint(a, tools)** (Op::Imprint; BRepFeat_SplitShape): every piece of the object's
+  faces, no tool, no classification. A solid stays one solid; a face gives a shell. An
+  open face or shell keeps its free border (the closed-shell check allows for it). A line
+  ending inside a face divides nothing.
+- Emboss / engrave on a curved face: imprint, thicken the patch, fuse or cut. On a
+  cylinder both equal A h (1 +- h / 2R).
+- **tools/brep_view.py rewritten with a depth buffer.** It painted whole faces in depth
+  order, so small faces on large ones could vanish: a raised star looked like a hole and
+  e33's inner fillet looked missing after a defeaturing heal (the kernel's result and mesh
+  were right: watertight, same fillet area). Pictures taken before today can show such
+  gaps. Hidden edges are now left out and the box cuts the part open.
+- Size: `math::spread` (evenly spaced values) replaces nine compiled copies; `op_gen`
+  records lineage; loops for a few chains in loft, on_seam and the Boolean's loop walk.

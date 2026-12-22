@@ -357,9 +357,13 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
             // the section run the other way: curves in reverse order, each reversed
             let back = |v: &[Hc]| -> Vec<Hc> { v.iter().rev().map(|h| h.rev()).collect() };
             for rev in [false, true] {
-                let cand: Vec<Hc> = if rev { back(&secs[i]) } else { secs[i].clone() };
+                let cand = if rev { back(&secs[i]) } else { secs[i].clone() };
+                let starts: Vec<V3> = cand.iter().map(|h| h.point(0.0)).collect();
                 for r in 0..k {
-                    let d: f64 = (0..k).map(|j| dist(p0[j], sub(cand[(j + r) % k].point(0.0), c1))).sum();
+                    let mut d = 0.0;
+                    for j in 0..k {
+                        d += dist(p0[j], sub(starts[(j + r) % k], c1));
+                    }
                     if d < best.0 - 1e-12 {
                         best = (d, r, rev);
                     }
@@ -389,19 +393,15 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     let op = st.op_begin(3, &bytes(&prm), wires);
     let sk = skin(st, &mut secs, &v, &breaks, &[], if ruled { 1 } else { 3 }, cl)?;
     // lineage: each face from its first section's edge; section edges from their edges
-    let nf = sk.faces.len();
     for (i, f) in sk.faces.iter().enumerate() {
-        let (a, b) = (tags[0][i % k], st.f[f.i()].tag);
-        st.op_rec(op, H::Generated, a, b)?;
-        let _ = nf;
+        let b = st.tag(*f);
+        st.op_rec(op, H::Generated, tags[0][i % k], b)?;
     }
-    for (j, e) in sk.first.iter().enumerate() {
-        let (a, b) = (tags[0][j], st.e[e.i()].tag);
-        st.op_rec(op, H::Generated, a, b)?;
-    }
-    for (j, e) in sk.last.iter().enumerate() {
-        let (a, b) = (tags[m - 1][j], st.e[e.i()].tag);
-        st.op_rec(op, H::Generated, a, b)?;
+    for (es, ts) in [(&sk.first, &tags[0]), (&sk.last, &tags[m - 1])] {
+        for (j, e) in es.iter().enumerate() {
+            let b = st.tag(*e);
+            st.op_rec(op, H::Generated, ts[j], b)?;
+        }
     }
     finish(st, op, sk.faces, &[alloc::vec![sk.first], alloc::vec![sk.last]], [NONE, NONE], solid && cl)
 }
@@ -647,7 +647,7 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
         for (wi, w) in base.windows(2).enumerate() {
             let mut n = if sp.line(st, e) && !matches!(mode, Mode::Guide(_)) { 1 } else if base.len() > 2 { 3 } else { 4 };
             loop {
-                let xs: Vec<f64> = (0..=2 * n).map(|i| w[0] + (w[1] - w[0]) * i as f64 / (2 * n) as f64).collect();
+                let xs: Vec<f64> = crate::math::spread(w[0], w[1], 2 * n);
                 let gsave = fr.gprev;
                 let mut pts = Vec::new(); // stations (even) and mid-stations (odd)
                 for &x in &xs {

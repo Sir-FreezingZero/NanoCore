@@ -174,7 +174,7 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
     };
     let (p, c1, c2) = at(t0);
     let sz = 1.0 + len(p);
-    let probe: Vec<(f64, V3)> = (0..=8).map(|i| { let t = t0 + (t1 - t0) * i as f64 / 8.0; (t, at(t).0) }).collect();
+    let probe: Vec<(f64, V3)> = crate::math::spread(t0, t1, 8).iter().map(|&t| (t, at(t).0)).collect();
     // line: constant unit velocity
     if len(c2) < 1e-12 * sz && abs(len(c1) - 1.0) < 1e-12 {
         let o = madd(p, c1, -t0);
@@ -201,7 +201,7 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
     let tol = st.tol.approx * 0.1;
     let mut n = 16;
     loop {
-        let ts: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+        let ts: Vec<f64> = crate::math::spread(t0, t1, n);
         let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t).0).collect();
         let (kn, cp) = fit::interpolate(&ts, &pts, 3, 3)?;
         let mut q = [0.0; 3];
@@ -231,7 +231,7 @@ fn rewrap(st: &mut Store, c: u32, r0: f64, per: f64, ta: f64, tb: f64) -> R<u32>
         _ => 16,
     };
     loop {
-        let ts: Vec<f64> = (0..=n).map(|i| ta + (tb - ta) * i as f64 / n as f64).collect();
+        let ts: Vec<f64> = crate::math::spread(ta, tb, n);
         let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t)).collect();
         let (kn, cp) = fit::interpolate(&ts, &pts, 3, 3)?;
         let mut q = [0.0; 3];

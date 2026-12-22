@@ -361,6 +361,15 @@ pub fn order(n: usize, less: &dyn Fn(usize, usize) -> bool) -> alloc::vec::Vec<u
     ix
 }
 
+/// n + 1 values evenly spaced from a to b.
+pub fn spread(a: f64, b: f64, n: usize) -> alloc::vec::Vec<f64> {
+    let mut v = alloc::vec::Vec::with_capacity(n + 1);
+    for i in 0..n + 1 {
+        v.push(a + (b - a) * i as f64 / n as f64);
+    }
+    v
+}
+
 /// Stable sort by `less` (as slice::sort_by) without a sort instantiated per type.
 pub fn sort_by<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool) {
     if v.len() < 2 {

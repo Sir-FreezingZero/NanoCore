@@ -136,7 +136,7 @@ fn bracket(h: &mut dyn FnMut(f64) -> f64, mut a: f64, mut b: f64, mut fa: f64, m
 /// |h| reaches `tol`. Returns (t, tangent).
 pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64) -> Vec<(f64, bool)> {
     let n = n.max(2);
-    let ts: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+    let ts: Vec<f64> = crate::math::spread(t0, t1, n);
     let hs: Vec<f64> = ts.iter().map(|&t| h(t)).collect();
     let mut out: Vec<(f64, bool)> = Vec::new();
     let eps = 1e-15 * (1.0 + abs(t0) + abs(t1));

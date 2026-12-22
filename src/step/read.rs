@@ -1166,7 +1166,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let l = sqrt(d[0] * d[0] + d[1] * d[1]);
         let dir = [d[0] / l, d[1] / l];
         let n = 32;
-        let ts: Vec<f64> = (0..=n).map(|i| l * i as f64 / n as f64).collect();
+        let ts: Vec<f64> = crate::math::spread(0.0, l, n);
         let mut pts = Vec::with_capacity(3 * (n + 1));
         for &t in &ts {
             pts.extend_from_slice(&eval::point(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t));
@@ -1688,7 +1688,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             let l = sqrt(d[0] * d[0] + d[1] * d[1]);
             let dir = [d[0] / l, d[1] / l];
             let n = 32;
-            let ts: Vec<f64> = (0..=n).map(|i| l * i as f64 / n as f64).collect();
+            let ts: Vec<f64> = crate::math::spread(0.0, l, n);
             let mut pts = Vec::with_capacity(3 * (n + 1));
             for &t in &ts {
                 pts.extend_from_slice(&eval::point(&self.st.g, s, from[0] + dir[0] * t, from[1] + dir[1] * t));

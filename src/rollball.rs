@@ -494,7 +494,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                     secs.push(Section { x: near(sec.x, &sides, prev.x), ..sec });
                 }
             }
-            let tau: Vec<f64> = (0..=m).map(|k| k as f64 / m as f64).collect();
+            let tau: Vec<f64> = crate::math::spread(0.0, 1.0, m);
             let mark = st.g.surfs.len();
             let sf = surface(&mut st.g, &tau, &secs)?;
             let mut err: f64 = 0.0;
@@ -580,7 +580,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
     for i in 0..n {
         let strip = &strips[i];
         let m = strip.t.len() - 1;
-        let tau: Vec<f64> = (0..=m).map(|k| k as f64 / m as f64).collect();
+        let tau: Vec<f64> = crate::math::spread(0.0, 1.0, m);
         let sf = surface(&mut st.g, &tau, &strip.secs)?;
         let (ia, ib) = (i, nxt(i));
         let mut cs = [S::NONE; 2];

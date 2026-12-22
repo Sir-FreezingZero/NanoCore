@@ -584,14 +584,20 @@ fn on_seam(st: &Store, e: u32, s: u32) -> bool {
     let tol = st.tol.lin + ed.tol;
     // within the edge's tolerance of the period boundary, in space (the parameter
     // distance times the surface's speed across it)
-    (0..2).any(|k| per[k] > 0.0 && (0..=4).all(|i| {
-        let q = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 4.0);
+    let mut on = [per[0] > 0.0, per[1] > 0.0];
+    for t in spread(ed.t[0], ed.t[1], 4) {
+        if on == [false; 2] {
+            break;
+        }
+        let q = eval::curve_pt(&st.g, ed.c, t);
         let (u, v, _) = eval::invert(&st.g, s, q, None, [-1e9, 1e9, -1e9, 1e9]);
-        let x = if k == 0 { u } else { v };
-        let r = x - per[k] * floor(x / per[k]);
         let sd = eval::surf(&st.g, s, u, v);
-        r.min(per[k] - r) * len(if k == 0 { sd.su } else { sd.sv }) <= tol
-    }))
+        for (k, x, d) in [(0, u, sd.su), (1, v, sd.sv)] {
+            let r = x - per[k] * floor(x / per[k]);
+            on[k] &= r.min(per[k] - r) * len(d) <= tol;
+        }
+    }
+    on[0] || on[1]
 }
 
 /// Two analytic curved surfaces that are the same point set (cylinder, sphere, torus or

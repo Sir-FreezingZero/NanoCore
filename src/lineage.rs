@@ -64,6 +64,12 @@ impl Store {
         Ok(())
     }
 
+    /// Record that op generated `to` from `from`.
+    pub fn op_gen(&mut self, op: u32, from: S, to: S) -> R<()> {
+        let (a, b) = (self.tag(from), self.tag(to));
+        self.op_rec(op, H::Generated, a, b)
+    }
+
     pub fn op_end(&mut self, op: u32, out: S) {
         self.ops[op as usize].out = out;
     }

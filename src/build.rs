@@ -11,7 +11,6 @@
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
 use crate::geom::{Curve, Surf};
-use crate::lineage::H;
 use crate::mass;
 use crate::math::*;
 use crate::topo::{Kind, Store, S};
@@ -302,20 +301,71 @@ fn bytes(v: &[f64]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-/// Prism of a face along vector `vec`. Returns a solid. Lineage: the profile face is the
+/// What a swept profile gives: a planar face its solid; a wire or an edge the sheet of
+/// its side faces (a shell, or the one face), consistently oriented.
+fn sheet(st: &mut Store, faces: &mut [S]) -> R<S> {
+    orient_faces(st, faces);
+    match faces {
+        [] => fail(Code::Degenerate, NONE, 0.0),
+        [f] => Ok(*f),
+        _ => st.shell(faces),
+    }
+}
+
+/// A profile to sweep: a face, a wire or an edge.
+fn profile(st: &Store, prof: S) -> R<bool> {
+    st.chk(prof, None)?;
+    match prof.kind() {
+        Kind::Face => Ok(true),
+        Kind::Wire | Kind::Edge => Ok(false),
+        _ => fail(Code::WrongKind, prof.0, Kind::Face as u32 as f64),
+    }
+}
+
+/// A swept profile's far end: edge `e` moved by tr, on the far vertices `vs`.
+fn far_edge(st: &mut Store, op: u32, e: S, tr: &Tr, vs: &M) -> R<S> {
+    let ed = st.e[e.i()];
+    let c = xform::curve(&mut st.g, ed.c, tr)?;
+    let v = |k: usize| S::new(Kind::Vertex, vs.get(ed.v[k]).unwrap());
+    let ne = st.edge(c, ed.t[0], ed.t[1], v(0), v(1), ed.tol)?;
+    st.op_gen(op, e, ne)?;
+    Ok(ne)
+}
+
+/// The far cap: planar face `prof` moved by tr, on the far edges `es`.
+fn far_cap(st: &mut Store, op: u32, prof: S, tr: &Tr, edges: &[S], es: &M) -> R<S> {
+    let ps = st.f[prof.i()].s;
+    let s = xform::surf(&mut st.g, ps, tr)?;
+    let far = |e: S| S::new(Kind::Edge, es.get(e.idx()).unwrap());
+    for &e in edges {
+        let pc = st.pcurve(e, ps).ok_or(Error::new(Code::Geometry, e.0, 0.0))?;
+        st.add_pcurve(far(e), s, pc)?;
+    }
+    let mut ws = Vec::new();
+    for w in st.kids(prof).to_vec() {
+        let l: Vec<S> = st.kids(w).iter().map(|e| far(*e).xor(e.rev())).collect();
+        ws.push(st.wire(&l)?.xor(w.rev()));
+    }
+    let cap = st.face(s, &ws, st.f[prof.i()].tol)?;
+    st.op_gen(op, prof, cap)?;
+    Ok(cap)
+}
+
+/// Prism of a face, wire or edge along vector `vec` (see `sheet`). Lineage: the profile face is the
 /// bottom cap (shared); top cap, top edges and vertices are Generated from their
 /// profile counterparts; side faces from profile edges; vertical edges from vertices.
 pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
-    st.chk(prof, Some(Kind::Face))?;
+    let solid = profile(st, prof)?;
     let l = len(vec);
     if !(l > st.tol.lin) || !l.is_finite() {
         return fail(Code::Degenerate, NONE, l);
     }
     let d = scale(vec, 1.0 / l);
-    let ps = st.f[prof.i()].s;
-    let Surf::Plane { f: pf } = st.g.surfs[ps as usize] else { return fail(Code::Unsupported, prof.0, 1.0) };
-    if abs(dot(pf.z, d)) < 1e-9 {
-        return fail(Code::Degenerate, prof.0, dot(pf.z, d));
+    if solid {
+        let Surf::Plane { f: pf } = st.g.surfs[st.f[prof.i()].s as usize] else { return fail(Code::Unsupported, prof.0, 1.0) };
+        if abs(dot(pf.z, d)) < 1e-9 {
+            return fail(Code::Degenerate, prof.0, dot(pf.z, d));
+        }
     }
     let op = st.op_begin(1, &bytes(&vec), &[prof]);
     let tr = Tr::translate(vec);
@@ -329,30 +379,18 @@ pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
         let e = st.edge(c, 0.0, l, v, nv, 0.0)?;
         tv.set(v.idx(), nv.idx());
         ve.set(v.idx(), e.idx());
-        let (vt, nt, et) = (st.v[v.i()].tag, st.v[nv.i()].tag, st.e[e.i()].tag);
-        st.op_rec(op, H::Generated, vt, nt)?;
-        st.op_rec(op, H::Generated, vt, et)?;
+        st.op_gen(op, v, nv)?;
+        st.op_gen(op, v, e)?;
     }
-    let top_s = xform::surf(&mut st.g, ps, &tr)?;
     for &e in &edges {
-        let ed = st.e[e.i()];
-        let c = xform::curve(&mut st.g, ed.c, &tr)?;
-        let ne = st.edge(c, ed.t[0], ed.t[1], S::new(Kind::Vertex, tv.get(ed.v[0]).unwrap()), S::new(Kind::Vertex, tv.get(ed.v[1]).unwrap()), ed.tol)?;
-        let pc = st.pcurve(e, ps).ok_or(Error::new(Code::Geometry, e.0, 0.0))?;
-        st.add_pcurve(ne, top_s, pc)?;
+        let ne = far_edge(st, op, e, &tr, &tv)?;
         te.set(e.idx(), ne.idx());
-        let (a, b) = (ed.tag, st.e[ne.i()].tag);
-        st.op_rec(op, H::Generated, a, b)?;
     }
-    let mut top_w = Vec::new();
-    for w in st.kids(prof).to_vec() {
-        let es: Vec<S> = st.kids(w).iter().map(|e| S::new(Kind::Edge, te.get(e.idx()).unwrap()).xor(e.rev())).collect();
-        top_w.push(st.wire(&es)?.xor(w.rev()));
+    let mut faces = Vec::new();
+    if solid {
+        faces.push(prof);
+        faces.push(far_cap(st, op, prof, &tr, &edges, &te)?);
     }
-    let top = st.face(top_s, &top_w, st.f[prof.i()].tol)?;
-    let (a, b) = (st.f[prof.i()].tag, st.f[top.i()].tag);
-    st.op_rec(op, H::Generated, a, b)?;
-    let mut faces = alloc::vec![prof, top];
     for &e in &edges {
         let ed = st.e[e.i()];
         let tes = S::new(Kind::Edge, te.get(e.idx()).unwrap());
@@ -410,40 +448,65 @@ pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
         };
         let w = st.wire(&lp)?;
         let sf = st.face(s, &[w], 0.0)?;
-        let (a, b) = (ed.tag, st.f[sf.i()].tag);
-        st.op_rec(op, H::Generated, a, b)?;
+        st.op_gen(op, e, sf)?;
         faces.push(sf);
     }
-    let sh = oriented_shell(st, &mut faces, false)?;
-    let so = st.solid(&[sh])?;
+    let so = if solid {
+        let sh = oriented_shell(st, &mut faces, false)?;
+        st.solid(&[sh])?
+    } else {
+        sheet(st, &mut faces)?
+    };
     st.op_end(op, so);
     Ok(so)
 }
 
 // ------------------------------------------------------------------ revolve
 
-/// Revolve a planar face about the axis (o, a) by `ang` (0 < ang <= 2 pi). The axis must
-/// lie in the profile's plane and the profile on one side of it.
+/// Revolve a planar face, wire or edge about the axis (o, a) by `ang` (0 < ang <= 2 pi).
+/// The axis must lie in the profile's plane and the profile on one side of it.
 pub fn revolve(st: &mut Store, prof: S, ao: V3, axis: V3, ang: f64) -> R<S> {
-    st.chk(prof, Some(Kind::Face))?;
+    let solid = profile(st, prof)?;
     let a = unit(axis, 1e-300).ok_or(deg(0.0))?;
     if !(ang > 1e-9) || ang > TAU + 1e-9 {
         return fail(Code::InvalidArg, NONE, ang);
     }
     let full = ang >= TAU - 1e-9;
     let th = if full { TAU } else { ang };
-    let ps = st.f[prof.i()].s;
-    let Surf::Plane { f: pf } = st.g.surfs[ps as usize] else { return fail(Code::Unsupported, prof.0, 1.0) };
     let tol = st.tol.lin;
-    if abs(dot(pf.z, a)) > 1e-9 || abs(dot(sub(ao, pf.o), pf.z)) > tol.max(1e-9) {
-        return fail(Code::Unsupported, prof.0, 2.0);
-    }
-    // radial direction: towards the profile
-    let mut x = cross(a, pf.z);
+    let pwires = match prof.kind() {
+        Kind::Face => st.kids(prof).to_vec(),
+        Kind::Wire => alloc::vec![prof],
+        _ => alloc::vec![st.wire(&[prof])?],
+    };
     let mut smp = Vec::new();
-    for w in st.kids(prof).to_vec() {
+    for &w in &pwires {
         smp.extend(wire_samples(st, w, 8));
     }
+    // radial direction: towards the profile
+    let mut x = if solid {
+        let Surf::Plane { f: pf } = st.g.surfs[st.f[prof.i()].s as usize] else { return fail(Code::Unsupported, prof.0, 1.0) };
+        if abs(dot(pf.z, a)) > 1e-9 || abs(dot(sub(ao, pf.o), pf.z)) > tol.max(1e-9) {
+            return fail(Code::Unsupported, prof.0, 2.0);
+        }
+        cross(a, pf.z)
+    } else {
+        // the plane through the axis and the profile's farthest point holds all of it
+        let mut far = [0.0; 3];
+        for p in &smp {
+            let q = sub(*p, ao);
+            let q = madd(q, a, -dot(q, a));
+            if len(q) > len(far) {
+                far = q;
+            }
+        }
+        let x = unit(far, tol).ok_or(deg(1.0))?;
+        let n = cross(a, x);
+        if smp.iter().any(|p| abs(dot(sub(*p, ao), n)) > tol.max(1e-9)) {
+            return fail(Code::Unsupported, prof.0, 2.0);
+        }
+        x
+    };
     let far = smp.iter().map(|p| dot(sub(*p, ao), x)).fold(0.0, |m: f64, r| if abs(r) > abs(m) { r } else { m });
     if far < 0.0 {
         x = scale(x, -1.0);
@@ -473,11 +536,9 @@ pub fn revolve(st: &mut Store, prof: S, ao: V3, axis: V3, ang: f64) -> R<S> {
         let cf = Frame { o: madd(ao, a, hgt(p)), x, z: a };
         let e = arc_edge(st, cf, rho(p), 0.0, th, v, nv)?;
         arc.set(v.idx(), e.idx());
-        let (vt, et) = (st.v[v.i()].tag, st.e[e.i()].tag);
-        st.op_rec(op, H::Generated, vt, et)?;
+        st.op_gen(op, v, e)?;
         if !full {
-            let nt = st.v[nv.i()].tag;
-            st.op_rec(op, H::Generated, vt, nt)?;
+            st.op_gen(op, v, nv)?;
         }
     }
     let is_axis_edge = |st: &Store, e: S| {
@@ -485,20 +546,11 @@ pub fn revolve(st: &mut Store, prof: S, ao: V3, axis: V3, ang: f64) -> R<S> {
         on_axis(st.v[ed.v[0] as usize].p) && on_axis(st.v[ed.v[1] as usize].p) && matches!(st.g.curves[ed.c as usize], Curve::Line { .. })
     };
     for &e in &edges {
-        let ed = st.e[e.i()];
-        if full || is_axis_edge(st, e) {
-            re.set(e.idx(), e.idx());
-            continue;
-        }
-        let c = xform::curve(&mut st.g, ed.c, &rot)?;
-        let ne = st.edge(c, ed.t[0], ed.t[1], S::new(Kind::Vertex, rv.get(ed.v[0]).unwrap()), S::new(Kind::Vertex, rv.get(ed.v[1]).unwrap()), ed.tol)?;
+        let ne = if full || is_axis_edge(st, e) { e } else { far_edge(st, op, e, &rot, &rv)? };
         re.set(e.idx(), ne.idx());
-        let (a1, b1) = (ed.tag, st.e[ne.i()].tag);
-        st.op_rec(op, H::Generated, a1, b1)?;
     }
     let mut dgn = M::default(); // degenerate edges at on-axis vertices, created on demand
     let mut groups: Vec<Vec<S>> = Vec::new();
-    let pwires = st.kids(prof).to_vec();
     for (wi, w) in pwires.iter().enumerate() {
         groups.push(Vec::new());
         let wedges: Vec<S> = st.kids(*w).iter().map(|e| e.fwd()).collect();
@@ -509,26 +561,18 @@ pub fn revolve(st: &mut Store, prof: S, ao: V3, axis: V3, ang: f64) -> R<S> {
             let ed = st.e[e.i()];
             let res = S::new(Kind::Edge, re.get(e.idx()).unwrap());
             let f = side_face(st, e, res, &ed, ao, a, x, th, full, &arc, &mut dgn, &rho, &hgt)?;
-            let (t1, t2) = (ed.tag, st.f[f.i()].tag);
-            st.op_rec(op, H::Generated, t1, t2)?;
+            st.op_gen(op, e, f)?;
             groups[if full { wi } else { 0 }].push(f);
         }
     }
+    if !solid {
+        let so = sheet(st, &mut groups[0])?;
+        st.op_end(op, so);
+        return Ok(so);
+    }
     if !full {
         // caps: profile (shared) and its rotated copy
-        let rs = xform::surf(&mut st.g, ps, &rot)?;
-        for &e in &edges {
-            let pc = st.pcurve(e, ps).ok_or(Error::new(Code::Geometry, e.0, 0.0))?;
-            st.add_pcurve(S::new(Kind::Edge, re.get(e.idx()).unwrap()), rs, pc)?;
-        }
-        let mut cw = Vec::new();
-        for w in &pwires {
-            let es: Vec<S> = st.kids(*w).iter().map(|e| S::new(Kind::Edge, re.get(e.idx()).unwrap()).xor(e.rev())).collect();
-            cw.push(st.wire(&es)?.xor(w.rev()));
-        }
-        let cap = st.face(rs, &cw, st.f[prof.i()].tol)?;
-        let (t1, t2) = (st.f[prof.i()].tag, st.f[cap.i()].tag);
-        st.op_rec(op, H::Generated, t1, t2)?;
+        let cap = far_cap(st, op, prof, &rot, &edges, &re)?;
         groups[0].push(prof);
         groups[0].push(cap);
         groups.truncate(1);
@@ -669,6 +713,68 @@ fn side_face(
     let lp = if up { [r0, res, r1.flip(), e.flip()] } else { [r1, res.flip(), r0.flip(), e] };
     let w = st.wire(&lp)?;
     st.face(s, &[w], 0.0)
+}
+
+// ------------------------------------------------------------------ projection
+
+/// Edge or wire `prof` projected onto `target` along `dir`: a compound of wires, one per
+/// connected run of the image, in order along `dir` (BRepProj_Projection: the profile's
+/// sheet through the target, sectioned with it). Empty when nothing is met.
+pub fn project(st: &mut Store, target: S, prof: S, dir: V3) -> R<S> {
+    if profile(st, prof)? {
+        return fail(Code::WrongKind, prof.0, Kind::Wire as u32 as f64);
+    }
+    let d = unit(dir, 1e-300).ok_or(deg(0.0))?;
+    // extents along dir
+    let ext = |st: &Store, s: S| -> R<(f64, f64)> {
+        let b = mass::bbox(st, s)?;
+        let (mut lo, mut hi) = (0.0, 0.0);
+        for k in 0..3 {
+            lo += min(b[k] * d[k], b[k + 3] * d[k]);
+            hi += max(b[k] * d[k], b[k + 3] * d[k]);
+        }
+        Ok((lo, hi))
+    };
+    let ((t0, t1), (p0, p1)) = (ext(st, target)?, ext(st, prof)?);
+    let l = (t1 - t0) + (p1 - p0);
+    let m = 0.01 * l + 100.0 * st.tol.lin;
+    let start = xform::shape(st, prof, &Tr::translate(scale(d, t0 - p1 - m)))?;
+    let sh = extrude(st, start, scale(d, l + 2.0 * m))?;
+    let r = crate::boolean::boolean(st, crate::boolean::Op::Section, &[target, sh], 0.0)?;
+    let mut left: Vec<S> = st.explore(r, Kind::Edge).iter().map(|e| e.fwd()).collect();
+    let mut runs: Vec<(f64, S)> = Vec::new();
+    while !left.is_empty() {
+        // from a free end if there is one, else anywhere on a closed run
+        let ends = |st: &Store, e: S| st.e[e.i()].v;
+        let mut first = (0, false);
+        for i in 0..2 * left.len() {
+            let v = ends(st, left[i / 2])[i % 2];
+            let mut n = 0;
+            for &e in &left {
+                let w = ends(st, e);
+                n += (w[0] == v) as u32 + (w[1] == v) as u32;
+            }
+            if n == 1 {
+                first = (i / 2, i % 2 == 1);
+                break;
+            }
+        }
+        let e = left.swap_remove(first.0).xor(first.1);
+        let mut run = alloc::vec![e];
+        let mut at = ends(st, e)[if first.1 { 0 } else { 1 }];
+        while let Some(i) = left.iter().position(|&e| ends(st, e).contains(&at)) {
+            let e = left.swap_remove(i);
+            let v = ends(st, e);
+            run.push(e.xor(v[0] != at));
+            at = if v[0] == at { v[1] } else { v[0] };
+        }
+        let w = st.wire(&run)?;
+        let pts = wire_samples(st, w, 4);
+        runs.push((pts.iter().map(|p| dot(*p, d)).sum::<f64>() / pts.len() as f64, w));
+    }
+    crate::math::sort_by(&mut runs, |a, b| a.0 < b.0);
+    let ws: Vec<S> = runs.iter().map(|r| r.1).collect();
+    st.compound(&ws)
 }
 
 // ------------------------------------------------------------------ primitives

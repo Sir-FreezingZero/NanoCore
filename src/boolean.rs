@@ -506,6 +506,9 @@ pub enum Op {
     /// each closed region bounded by the object's pieces and the tools' pieces inside it,
     /// a tool piece left dangling dropped (in the spirit of OCCT's MakerVolume)
     Cells,
+    /// the object (a solid, shell or face) with its faces divided where the tools cross
+    /// them, nothing removed and no tool kept (BRepFeat_SplitShape)
+    Imprint,
 }
 
 #[derive(Clone, Copy)]
@@ -1768,7 +1771,10 @@ impl<'a> B<'a> {
                 let mut rho = sep;
                 let mut ex: Vec<(V2, bool)>;
                 loop {
-                    ex = core::iter::once(exit(&h, true, p, un, rho)).chain(cs.iter().map(|&c| exit(&hs[c], false, p, un, rho))).collect();
+                    ex = alloc::vec![exit(&h, true, p, un, rho)];
+                    for &c in &cs {
+                        ex.push(exit(&hs[c], false, p, un, rho));
+                    }
                     let d = |a: V2, b: V2| { let (x, y) = ((a[0] - b[0]) / un[0], (a[1] - b[1]) / un[1]); sqrt(x * x + y * y) };
                     let open = (0..ex.len()).any(|i| (i + 1..ex.len()).any(|j| d(ex[i].0, ex[j].0) <= sep && !(ex[i].1 && ex[j].1)));
                     if !open || rho > 1e300 {
@@ -1903,6 +1909,9 @@ impl<'a> B<'a> {
         // rebuilt faces with their origin and state against every other argument
         let mut rf: Vec<(S, usize)> = Vec::new();
         for fi in 0..self.faces.len() {
+            if op == Op::Imprint && self.faces[fi].owner != 0 {
+                continue;
+            }
             for nf in self.rebuild(fi)? {
                 rf.push((nf, fi));
             }
@@ -1987,7 +1996,7 @@ impl<'a> B<'a> {
             // outside (wholly outside their box, farther than the classification's reach)
             let own = self.faces[fi].owner as usize;
             // (cells: only the tools' pieces are classified, and only against the object)
-            let near: Vec<usize> = (0..nargs).filter(|&k| k != own && (op != Op::Cells || k == 0) && rng[k].0 != usize::MAX && (0..3).all(|j| info.b3[j] <= abox[k][j + 3] + reach && abox[k][j] <= info.b3[j + 3] + reach)).collect();
+            let near: Vec<usize> = (0..nargs).filter(|&k| k != own && op != Op::Imprint && (op != Op::Cells || k == 0) && rng[k].0 != usize::MAX && (0..3).all(|j| info.b3[j] <= abox[k][j + 3] + reach && abox[k][j] <= info.b3[j + 3] + reach)).collect();
             if near.is_empty() {
                 state.push(alloc::vec![0u8; nargs]);
                 continue;
@@ -2193,6 +2202,14 @@ impl<'a> B<'a> {
                     }
                 }
                 self.st.compound(&kids)?
+            }
+            Op::Imprint => {
+                let fs: Vec<S> = rf.iter().map(|x| x.0).collect();
+                match (self.st.explore(self.args[0], Kind::Solid).is_empty(), fs.as_slice()) {
+                    (false, _) => self.sew(fs)?,
+                    (_, [f]) => *f,
+                    _ => self.st.shell(&fs)?,
+                }
             }
             Op::Section => unreachable!(),
         };
@@ -2429,7 +2446,9 @@ pub fn boolean_skip(st: &mut Store, op: Op, args: &[S], fuzzy: f64, skip: &[(usi
         let parts = if op == Op::Cells { st.explore(r, Kind::Solid) } else { alloc::vec![r] };
         for x in parts {
             let rep = st.check(x);
-            if !cfg!(feature = "debug") && (rep.free_edges > 0 || rep.nonmanifold_edges > 0 || rep.bad_orientation > 0) {
+            // (an open face or shell imprinted keeps its own border)
+            let free = rep.free_edges > 0 && !(op == Op::Imprint && st.explore(args[0], Kind::Solid).is_empty());
+            if !cfg!(feature = "debug") && (free || rep.nonmanifold_edges > 0 || rep.bad_orientation > 0) {
                 return Err(rep.first.unwrap_or(Error::new(Code::NotClosed, x.0, 0.0)));
             }
         }

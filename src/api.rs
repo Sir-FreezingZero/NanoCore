@@ -527,6 +527,11 @@ pub extern "C" fn nk_planar_face(n: u32) -> u32 {
 pub extern "C" fn nk_extrude(face: u32, x: f64, y: f64, z: f64) -> u32 {
     ret(guard().and_then(|_| crate::build::extrude(k(), S(face), [x, y, z])))
 }
+/// Edge or wire projected onto a shape along a direction: a compound of wires.
+#[no_mangle]
+pub extern "C" fn nk_project(target: u32, prof: u32, x: f64, y: f64, z: f64) -> u32 {
+    ret(guard().and_then(|_| crate::build::project(k(), S(target), S(prof), [x, y, z])))
+}
 #[no_mangle]
 pub extern "C" fn nk_revolve(face: u32, ox: f64, oy: f64, oz: f64, ax: f64, ay: f64, az: f64, ang: f64) -> u32 {
     ret(guard().and_then(|_| crate::build::revolve(k(), S(face), [ox, oy, oz], [ax, ay, az], ang)))
@@ -784,6 +789,7 @@ pub extern "C" fn nk_bool(op: u32, n: u32, fuzzy: f64) -> u32 {
         4 => Op::Split,
         5 => Op::General,
         6 => Op::Cells,
+        7 => Op::Imprint,
         _ => return ret(Err(Error::new(Code::InvalidArg, NONE, op as f64))),
     };
     ret(guard().and_then(|_| crate::boolean::boolean(k(), op, &args, fuzzy)))

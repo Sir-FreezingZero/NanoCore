@@ -225,9 +225,12 @@ export class Kernel {
   cone(r1: number, r2: number, h: number, frame?: Frame): Shape;
   sphere(r: number, frame?: Frame): Shape;
   torus(R: number, r: number, frame?: Frame): Shape;
-  extrude(face: Shape, v: Vec3): Shape;
-  /** angle in radians, default a full turn; the axis lies in the profile's plane */
-  revolve(face: Shape, origin: Vec3, axis: Vec3, angle?: number): Shape;
+  /** a planar face gives a solid; a wire or an edge a sheet (shell or face) */
+  extrude(profile: Shape, v: Vec3): Shape;
+  /** an edge or wire projected onto a shape along dir: a compound of wires in order along dir (every side of the shape it meets; empty when it misses) */
+  project(shape: Shape, profile: Shape, dir: Vec3): Shape;
+  /** profile as for extrude; angle in radians, default a full turn; the axis lies in the profile's plane */
+  revolve(profile: Shape, origin: Vec3, axis: Vec3, angle?: number): Shape;
   loft(wires: Shape[], options?: { ruled?: boolean; solid?: boolean }): Shape;
   sweep(profile: Shape, spine: Shape, options?: { mode?: SweepMode }): Shape;
 
@@ -270,6 +273,8 @@ export class Kernel {
   cut(a: Shape, b: Shape | Shape[], options?: BooleanOptions): Shape;
   section(a: Shape, b: Shape | Shape[], options?: BooleanOptions): Shape;
   split(a: Shape, b: Shape | Shape[], options?: BooleanOptions): Shape;
+  /** a's faces divided where b (sheets, faces, solids) crosses them; a stays one body and no part of b is kept */
+  imprint(a: Shape, b: Shape | Shape[], options?: BooleanOptions): Shape;
   generalFuse(shapes: Shape[], options?: BooleanOptions): Shape;
 
   // ---- intersection engine

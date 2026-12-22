@@ -53,7 +53,7 @@ pub(crate) fn edge_params(st: &Store, e: S, defl: f64, ang: f64) -> Vec<f64> {
         Curve::Conic { a, .. } => {
             let step = ang.min(2.0 * acos(max(-1.0, 1.0 - 0.6 * defl / a)));
             let n = (ceil((t1 - t0) / step) as usize).clamp(1, 100_000);
-            (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect()
+            crate::math::spread(t0, t1, n)
         }
         Curve::Nurbs(h) => {
             // start from the distinct knots inside the range (a fitted curve's runs of

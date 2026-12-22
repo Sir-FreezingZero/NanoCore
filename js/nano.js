@@ -168,6 +168,7 @@ export class Kernel {
   arc3(v0, mid, v1) { return this._h(this.x.nk_arc3(v0, mid[0], mid[1], mid[2], v1)); }
   planarFace(wires) { return this._h(this.x.nk_planar_face(this._u32(wires))); }
   extrude(face, v) { return this._h(this.x.nk_extrude(face, v[0], v[1], v[2])); }
+  project(shape, profile, dir) { return this._h(this.x.nk_project(shape, profile, ...dir)); }
   revolve(face, origin, axis, angle = 2 * Math.PI) { return this._h(this.x.nk_revolve(face, ...origin, ...axis, angle)); }
 
   // ---- properties and display
@@ -206,6 +207,7 @@ export class Kernel {
   /** Split the object by the tool(s): compound of the pieces (sharing their cut faces). */
   split(a, b, { fuzzy = 0 } = {}) { return this._bool(4, [a, ...[b].flat()], fuzzy); }
   /** General fuse: every piece of every argument, as a compound sharing faces. */
+  imprint(a, b, { fuzzy = 0 } = {}) { return this._bool(7, [a, ...[b].flat()], fuzzy); }
   generalFuse(args, { fuzzy = 0 } = {}) { return this._bool(5, args, fuzzy); }
   /** Point in solid: 'in', 'out' or 'on' (within tol of the boundary). */
   classify(s, p, tol = 0) { return ['out', 'in', 'on'][this._h(this.x.nk_classify(s, p[0], p[1], p[2], tol))]; }

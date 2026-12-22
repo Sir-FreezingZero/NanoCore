@@ -75,7 +75,7 @@ impl Ent {
             Ent::P(_) => alloc::vec![[0.0; 2]],
             Ent::C(c, r) => {
                 let n = isect::nsamples(&st.g, c, r[0], r[1]);
-                (0..=n).map(|i| [r[0] + (r[1] - r[0]) * i as f64 / n as f64, 0.0]).collect()
+                spread(r[0], r[1], n).iter().map(|t| [*t, 0.0]).collect()
             }
             Ent::F(_, b) => {
                 const N: usize = 14;
