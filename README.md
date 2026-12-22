@@ -304,3 +304,5 @@ Written from scratch; no code is copied from OCCT or other kernels. OCCT (LGPL-2
 for ideas, its precision values and history semantics, and as the reference in tests. Test
 models come from FreeCAD, OCCT, pythonocc-demos, trimesh and CadQuery; their licences are
 in `tests/models/SOURCES.md`.
+
+What is left to do: [ROADMAP.md](ROADMAP.md).
