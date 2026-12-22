@@ -156,7 +156,15 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     let center = [lo[0] + 0.5 * dx[0], lo[1] + 0.5 * dx[1], lo[2] + 0.5 * dx[2]];
     let reach = len(dx);
     let mut tools: Vec<S> = feat.to_vec();
-    for &a in nbrs {
+    // neighbours on one surface (a rim a notch splits in two) are extended once: two
+    // extensions would lie on each other across the gap
+    let mut at_tool: Vec<usize> = Vec::new();
+    for (k, &a) in nbrs.iter().enumerate() {
+        if let Some(j) = (0..k).find(|&j| one_surface(st, nbrs[j], a, tol)) {
+            at_tool.push(at_tool[j]);
+            continue;
+        }
+        at_tool.push(1 + tools.len());
         tools.push(extended(st, a, center, reach, fedges, limited)?);
     }
     let mut args = alloc::vec![bx];
@@ -167,8 +175,8 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     let mut skip: Vec<(usize, usize)> = Vec::new();
     for (i, &f) in feat.iter().enumerate() {
         for (k, &a) in nbrs.iter().enumerate() {
-            if tangent_along(st, f, a, tol)? {
-                skip.push((1 + i, 1 + feat.len() + k));
+            if tangent_along(st, f, a, tol)? && !skip.contains(&(1 + i, at_tool[k])) {
+                skip.push((1 + i, at_tool[k]));
             }
         }
     }
@@ -182,6 +190,8 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         ninfo.push(boolean::finfo(st, a, 0, tol)?);
     }
     let mut found = false;
+    // (cell, added, its pieces on neighbours' surfaces: (face, whether it continues the neighbour))
+    let mut cand: Vec<(S, bool, Vec<(u32, bool)>)> = Vec::new();
     for c in st.explore(cells, Kind::Solid) {
         let uses = mass::face_uses(st, c);
         if uses.iter().any(|f| bsurf.contains(&st.f[f.i()].s)) {
@@ -215,7 +225,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         // also reaches past the neighbours as they are (some piece is an extension),
         // where the inside of a part whose every edge is rounded does not.
         let mut ext_any = false;
-        let mut fits = true;
+        let mut pieces: Vec<(u32, bool)> = Vec::new();
         for &f in &uses {
             if fsurf.contains(&st.f[f.i()].s) {
                 continue;
@@ -239,24 +249,54 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
             }
             let Some((ext, c)) = on else { continue };
             ext_any |= ext;
-            if (c > 0.0) != (add == ext) {
-                fits = false;
+            pieces.push((f.idx(), (c > 0.0) == (add == ext)));
+        }
+        if ext_any {
+            cand.push((c, add, pieces));
+        }
+    }
+    // The cells are judged together: a piece two kept cells share, both added or both
+    // cut, lies inside what they make and need not continue its neighbour (an extension
+    // wrapping past a neighbour's axis splits the feature's volume in three, and only
+    // the three together are the feature's). Cells that still break the rule go, until
+    // the rest agree.
+    let mut keep = alloc::vec![true; cand.len()];
+    loop {
+        let mut changed = false;
+        for i in 0..cand.len() {
+            if keep[i] && !cand[i].2.iter().all(|&(fx, ok)| ok || (0..cand.len()).any(|j| j != i && keep[j] && cand[j].1 == cand[i].1 && cand[j].2.iter().any(|q| q.0 == fx))) {
+                keep[i] = false;
+                changed = true;
             }
         }
-        if !ext_any || !fits {
-            continue;
+        if !changed {
+            break;
         }
-        found = true;
-        if add {
-            adds.push(c);
-        } else {
-            cuts.push(c);
+    }
+    for (i, (c, add, _)) in cand.into_iter().enumerate() {
+        if keep[i] {
+            found = true;
+            if add {
+                adds.push(c);
+            } else {
+                cuts.push(c);
+            }
         }
     }
     if !found {
         return fail(Code::Unsupported, feat[0].0, 0.0);
     }
     Ok((adds, cuts))
+}
+
+/// Whether faces a and b lie on one surface: the same surface, or planes through each
+/// other facing the same way.
+fn one_surface(st: &Store, a: S, b: S, tol: f64) -> bool {
+    let (sa, sb) = (&st.g.surfs[st.f[a.i()].s as usize], &st.g.surfs[st.f[b.i()].s as usize]);
+    match (sa, sb) {
+        (Surf::Plane { f: p }, Surf::Plane { f: q }) => dot(p.z, q.z) > 1.0 - 1e-12 && abs(dot(sub(q.o, p.o), p.z)) <= tol,
+        _ => sa == sb,
+    }
 }
 
 /// Face a's surface over enough of it to reach `reach` around `c`: a square on a plane,

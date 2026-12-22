@@ -1326,7 +1326,12 @@ fn trace(g: &mut Geo, p: u32, bp: [f64; 4], q: u32, b3: &[f64; 6], tol: f64, at:
     // seeds: sign changes along the lines of an nu x nv grid, refined by bisection
     let scan = |nu: usize, nv: usize, hint: &mut Option<V2>| -> Vec<V2> {
         let (hu, hv) = (du / nu as f64, dv / nv as f64);
-        let grid: Vec<f64> = (0..=nu).flat_map(|i| (0..=nv).map(move |j| (i, j))).map(|(i, j)| gv(bp[0] + hu * i as f64, bp[2] + hv * j as f64, hint).0).collect();
+        let mut grid: Vec<f64> = Vec::with_capacity((nu + 1) * (nv + 1));
+        for i in 0..nu + 1 {
+            for j in 0..nv + 1 {
+                grid.push(gv(bp[0] + hu * i as f64, bp[2] + hv * j as f64, hint).0);
+            }
+        }
         let at = |i: usize, j: usize| grid[i * (nv + 1) + j];
         let mut seeds: Vec<V2> = Vec::new();
         for i in 0..nu + 1 {

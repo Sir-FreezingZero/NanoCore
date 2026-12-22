@@ -53,6 +53,12 @@ const box = () => k.box(40, 30, 20);
 { const pipe = k.cut(k.cylinder(20, 60), k.translate(k.cylinder(15, 80), [0, 0, -10]));
   const s = k.cut(pipe, k.translate(k.rotate(k.cylinder(4, 40), [0, 0, 0], [0, 1, 0], Math.PI / 2), [0, 0, 30]));
   healed('radial hole in a pipe', s, k.explore(s, 'face').filter(f => { const b = bb(f); return b.max[2] - b.min[2] < 8.01 && b.max[2] - b.min[2] > 1 && b.min[2] > 25.99; }), Math.PI * (400 - 225) * 60, null); }
+{ // one of four mitred top fillets: the neighbouring fillets' extensions split its volume
+  // in three cells, added together; the same as filleting the other three edges
+  const top = (b) => k.explore(b, 'edge').filter(e => bb(e).min[2] > 19.9);
+  const front = (e) => bb(e).max[0] - bb(e).min[0] > 39 && bb(e).max[1] < 1e-9;
+  const b0 = box(), s = k.fillet(b0, top(b0), 4), b1 = box();
+  healed('one of four mitred fillets', s, k.explore(s, 'face').filter(f => { const x = bb(f); return x.max[1] < 4.001 && x.min[2] > 15.99 && x.max[0] - x.min[0] > 30; }), vol(k.fillet(b1, top(b1).filter(e => !front(e)), 4)), 9); }
 { const b0 = box(); refused('box side (its neighbours never meet beyond it)', b0, [k.explore(b0, 'face').find(f => bb(f).max[0] < 1e-9)]); }
 
 // ---------------------------------------------------------------- STEP parts
@@ -81,10 +87,10 @@ const at = (s, c) => {
   const s = part('b05_pocket_all_edges');
   refused('pocket rim fillet between corner blends', s, [at(s, [40, 9.273239544735164, 14.273239544735166])]); }
 
-{ // an outer edge fillet of a shelled box, ending in corner blends: the old result kept the
-  // fillet and added only the corner cells (volume +8.7 where OCCT's heal adds 70)
+{ // an outer edge fillet of a shelled box, ending in corner blends: once returned with the
+  // fillet kept and only the end cells added (+8.7); the cells together add 70.036, as OCCT
   const s = part('e18_fillet_all_then_shell');
-  refused('shelled box, edge fillet between corner blends', s, [at(s, [20, 1.0838870964797775, 1.083887096479767])]); }
+  healed('shelled box, edge fillet between corner blends (OCCT)', s, [at(s, [20, 1.0838870964797775, 1.083887096479767])], 5282.8570316692285, null); }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

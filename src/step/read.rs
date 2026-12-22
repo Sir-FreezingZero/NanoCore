@@ -2060,7 +2060,12 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut depth = alloc::vec![0usize; pieces.len()];
         let mut qs: Vec<Option<Vec<V3>>> = alloc::vec![None; pieces.len()];
         for j in 0..pieces.len() {
-            let cand: Vec<usize> = (0..pieces.len()).filter(|&k| k != j && boxed(&boxes[k], &boxes[j], tol)).collect();
+            let mut cand: Vec<usize> = Vec::new();
+            for k in 0..pieces.len() {
+                if k != j && boxed(&boxes[k], &boxes[j], tol) {
+                    cand.push(k);
+                }
+            }
             if cand.is_empty() {
                 continue;
             }

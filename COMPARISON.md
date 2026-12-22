@@ -211,7 +211,7 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
 | Regular (14) | 12, plus one in part: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views; repair (partial) | IGES |
-| Occasional (4) | defeaturing in part (541 of 1,117 test removals; OCCT 556) | text, projecting wires, filling surfaces |
+| Occasional (4) | defeaturing in part (591 of 1,117 test removals; OCCT 556) | text, projecting wires, filling surfaces |
 
 Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
 of scope.
@@ -278,24 +278,24 @@ for Nano only when the result is valid and none of the removed faces is left in 
 
 | | Cases |
 |---|---|
-| Both heal | 439 |
-| Only OCCT heals | 117 |
-| Only Nano heals | 102 |
-| Neither | 459 |
+| Both heal | 487 |
+| Only OCCT heals | 69 |
+| Only Nano heals | 104 |
+| Neither | 457 |
 
-Nano heals 541, OCCT 556. Where both heal, the volumes agree to 1e-3 on 413 of 439 and to
-1e-6 on 381. Of the 102 only Nano heals, OCCT returns 12 unchanged and fails or gives an
+Nano heals 591, OCCT 556. Where both heal, the volumes agree to 1e-3 on 461 of 487 and to
+1e-6 on 428. Of the 104 only Nano heals, OCCT returns 14 unchanged and fails or gives an
 invalid shape on 90. Disagreements are mostly corner patches between fillets, whose healed
 shape is not unique, and countersinks (OCCT continues the cone through its apex, leaving
 an hourglass hole; Nano closes it at the apex). On one chamfer tangent to a bore fillet
 Nano's result equals the analytic volume and OCCT adds 234 mm^3.
 
-Until 21 December Nano counted 41 removals as healed that had kept the fillet and added
-only the cells at its ends; these are now refused. Most of OCCT's lead is there: fillets
-that end in corner blends, and tees and cross holes whose neighbours are B-spline saddle
-fillets (Nano does not yet extend B-spline neighbours).
+Most of what only OCCT heals is now tees and cross holes whose neighbours are B-spline
+saddle fillets (Nano does not yet extend B-spline neighbours), and holes and bosses whose
+filling would cap a through hole facing the opposite way to the floor it extends (Nano
+refuses those; OCCT fills them).
 
-Time (wasm, 1,117 cases): 64 s in all, median 6 ms, slowest 3.2 s.
+Time (wasm, 1,117 cases): about 85 s in all, median 7 ms, slowest 4.4 s.
 
 ## Hidden-line views
 

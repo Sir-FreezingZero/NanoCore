@@ -1830,3 +1830,30 @@ loses tee cases that match OCCT, so the skip stays.
 - Next: fillets ending in corner blends (the cell between the fillet and the extended
   blends does not close: the blend's extension crosses the fillet, a crossing the skip
   hides) and B-spline neighbours (saddle fillets of tees and cross holes).
+
+## 2026-12-21: defeaturing: cells chosen together, one extension per surface
+
+- **Cells chosen together.** Removing one of four mitred fillets on a box: each
+  neighbouring fillet's limited extension grows a quarter turn round its axis and so
+  wraps past it, splitting the feature's volume in three cells. Judged one by one, the
+  middle cell broke the orientation rule on the wrapped pieces (which it shares with the
+  end cells) and only the end cells were added: the fillet stayed (since this morning
+  refused). Now a piece that two kept cells share, both added or both cut, lies inside
+  what they make and is exempt; cells that still break the rule are dropped until the
+  rest agree. The box heals to the volume of filleting the other three edges
+  (23668.908464917877 against 23668.908464917888). In the sweep, 39 more heals, all equal
+  to OCCT's to 1e-3 (e18, e23, e33, e34, k7, k8, r01, w08, b03), none lost.
+- **One extension per surface.** A knob's rim cut by eight notches is eight faces on one
+  cylinder; removing a notch, its two rim neighbours were each extended and the two
+  extensions lay on each other across the gap (NotManifold). Neighbours on one surface
+  (equal surfaces, or planes through each other facing the same way) now share one
+  extension. 11 more heals (the eight notches equal OCCT's 34.418), none lost.
+- Synthetic corner cases against OCCT: mitred box equal; a box with every edge filleted
+  (sphere corners, which only touch the planes) and a pocket floor fillet between
+  corner tori are refused by both (OCCT returns the part unchanged); a pocket rim fillet
+  between corner tori equal to 4e-10.
+- Sweep: Nano 591, OCCT 556; both 487, only OCCT 69, only Nano 104, neither 457; volumes
+  agree to 1e-3 on 461 of 487. Old and new builds timed back to back: 83 s and 86 s
+  (median 7.2 and 7.1 ms); single runs on this machine vary by up to 1.7 times.
+- Tests: m14 adds the mitred box (exact oracle) and the shelled box fillet now healed to
+  OCCT's volume; test_all otherwise unchanged; regression 20/20 same.

@@ -1007,10 +1007,14 @@ impl<'a> B<'a> {
                 let at: Vec<V3> = {
                     let ea: Vec<u32> = self.st.explore(fa.f, Kind::Edge).iter().map(|e| e.idx()).collect();
                     let eb: Vec<u32> = self.st.explore(fb.f, Kind::Edge).iter().map(|e| e.idx()).collect();
-                    self.hits.iter().filter(|h| {
+                    let mut at = Vec::new();
+                    for h in &self.hits {
                         let ei = self.edges[h.0 as usize].0.idx();
-                        (h.1 as usize == b && ea.contains(&ei)) || (h.1 as usize == a && eb.contains(&ei))
-                    }).map(|h| self.st.v[h.2 as usize].p).collect()
+                        if (h.1 as usize == b && ea.contains(&ei)) || (h.1 as usize == a && eb.contains(&ei)) {
+                            at.push(self.st.v[h.2 as usize].p);
+                        }
+                    }
+                    at
                 };
                 let res = isect::surf_surf_at(&mut self.st.g, sa, ba, sb, bb, &bx, tol, &at)?;
                 let Ss::Curves(brs) = res else { continue };

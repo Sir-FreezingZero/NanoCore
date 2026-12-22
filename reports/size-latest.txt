@@ -1,54 +1,54 @@
-Nano Kernel size report: latest  (2026-12-21T13:52:51)
+Nano Kernel size report: latest  (2026-12-21T19:41:05)
 Command: tools/size.py latest   (runs tools/build.sh: cargo --profile wasm -Oz LTO panic=immediate-abort, wasm-opt -Oz, terser)
 
 Shipped files (uncompressed bytes):
-  dist/nano.wasm     884,367   gzip -9:  385,594
+  dist/nano.wasm     884,149   gzip -9:  385,452
   dist/nano.js        15,006   gzip -9:    4,887
-  TOTAL              899,373   gzip -9:  390,481
-  Hard limit 1,000,000: headroom 100,627 bytes (10.1%)
-  Target     900,000: headroom 627 bytes
+  TOTAL              899,155   gzip -9:  390,339
+  Hard limit 1,000,000: headroom 100,845 bytes (10.1%)
+  Target     900,000: headroom 845 bytes
   Add-on (not in the core): dist/nanodraw.js 7,712   gzip -9: 3,487
 
-wasm sections: code 872,702, data 8,123, function 1,428, type 941, export 910, elem 229, global 11, table 7, memory 5, datacount 3
+wasm sections: code 872,486, data 8,123, function 1,426, type 941, export 910, elem 229, global 11, table 7, memory 5, datacount 3
 
 Per-module budget (estimated shipped bytes; see tools/size.py docstring):
   module            used    budget   use%
   js_glue         15,006    25,000  60.0%
-  runtime         75,482    30,000 251.6%  OVER
+  runtime         76,459    30,000 254.9%  OVER
   math             6,038     8,000  75.5%
   core_types         508     3,000  16.9%
-  topo            33,046    30,000 110.2%  OVER
-  lineage          5,587    20,000  27.9%
-  api             15,263    20,000  76.3%
-  geom            62,600    95,000  65.9%
+  topo            33,161    30,000 110.5%  OVER
+  lineage          5,583    20,000  27.9%
+  api             15,267    20,000  76.3%
+  geom            63,125    95,000  66.4%
   build           42,492    60,000  70.8%
-  isect           54,587    90,000  60.7%
-  bool            73,955    95,000  77.8%
-  blend          166,554    70,000 237.9%  OVER
-  offset          80,593    75,000 107.5%  OVER
-  heal            33,516    45,000  74.5%
+  isect           53,588    90,000  59.5%
+  bool            73,511    95,000  77.4%
+  blend          166,556    70,000 237.9%  OVER
+  offset          80,585    75,000 107.4%  OVER
+  heal            33,522    45,000  74.5%
   mesh            33,074    35,000  94.5%
-  query           47,877    45,000 106.4%  OVER
-  step           122,786   125,000  98.2%
+  query           47,878    45,000 106.4%  OVER
+  step           122,395   125,000  97.9%
   io              30,408    25,000 121.6%  OVER
   reserve              0     4,000   0.0%
-  sum            899,372   900,000
+  sum            899,156   900,000
 
 twiggy top (shipped code with names, after inlining):
  Shallow Bytes │ Shallow % │ Item
 ───────────────┼───────────┼────────────────────────────────────────────────────────────
-        137436 ┊    13.44% ┊ "function names" subsection
-         64762 ┊     6.33% ┊ nano_kernel[fc223c7c32f6194b]::blend::direct
-         48845 ┊     4.78% ┊ nano_kernel[fc223c7c32f6194b]::boolean::boolean_skip
-         30501 ┊     2.98% ┊ nano_kernel[fc223c7c32f6194b]::blend::run
+        136460 ┊    13.36% ┊ "function names" subsection
+         64762 ┊     6.34% ┊ nano_kernel[fc223c7c32f6194b]::blend::direct
+         48739 ┊     4.77% ┊ nano_kernel[fc223c7c32f6194b]::boolean::boolean_skip
+         30501 ┊     2.99% ┊ nano_kernel[fc223c7c32f6194b]::blend::run
          29235 ┊     2.86% ┊ <nano_kernel[fc223c7c32f6194b]::step::read::Reader>::face_d
          28374 ┊     2.78% ┊ nk_io
-         19884 ┊     1.94% ┊ nano_kernel[fc223c7c32f6194b]::offset::resurface
-         19841 ┊     1.94% ┊ nano_kernel[fc223c7c32f6194b]::blend::free_form
+         19884 ┊     1.95% ┊ nano_kernel[fc223c7c32f6194b]::offset::resurface
+         19843 ┊     1.94% ┊ nano_kernel[fc223c7c32f6194b]::blend::free_form
          18113 ┊     1.77% ┊ nano_kernel[fc223c7c32f6194b]::isect::surf_surf_at
          17146 ┊     1.68% ┊ nano_kernel[fc223c7c32f6194b]::mesh::tessellate
-         17045 ┊     1.67% ┊ nk_offset
-         16994 ┊     1.66% ┊ nk_query
-        574221 ┊    56.16% ┊ ... and 1643 more.
-       1022397 ┊   100.00% ┊ Σ [1655 Total Rows]
+         17037 ┊     1.67% ┊ nk_offset
+         16996 ┊     1.66% ┊ nk_query
+        574113 ┊    56.22% ┊ ... and 1641 more.
+       1021203 ┊   100.00% ┊ Σ [1653 Total Rows]
 
