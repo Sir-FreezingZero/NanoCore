@@ -65,7 +65,7 @@ pub fn check(st: &Store, root: S) -> Report {
     if r.free_edges == 0 && r.bad_orientation == 0 && r.nonmanifold_edges == 0 {
         for so in st.explore(root, Kind::Solid) {
             if let Some(&sh) = st.kids(so).first() {
-                if mass::volume_sign(st, sh.xor(so.rev())).map_or(false, |v| v < 0.0) {
+                if mass::volume_sign(st, sh.xor(so.rev()), false).map_or(false, |v| v < 0.0) {
                     r.inside_out += 1;
                     r.note(Code::Orientation, so.0, -1.0);
                 }

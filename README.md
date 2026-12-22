@@ -286,8 +286,8 @@ Requirements:
   little slower in WebAssembly (a 4,121-face robot arm 4.1 s against OCCT's 3.8 s; 1.5 s
   native), as are exact mass properties of its solids. See COMPARISON.md.
 - **Missing features:** IGES files, text;
-  defeaturing heals 591 of the 1,117 single curved faces of the
-  test parts against OCCT's 556. Damaged imports: 2,106 of 2,128 test files give the part
+  defeaturing heals 635 of the 1,117 single curved faces of the
+  test parts against OCCT's 556. Damaged imports: 2,107 of 2,128 test files give the part
   back, OCCT 1,660.
 - **Failures shared with OCCT:** an equal-diameter pipe cross shelled 1 mm fails in both
   kernels. Nano reports the cross's failure after

@@ -35,7 +35,7 @@ pub fn settle_tol(st: &mut Store, root: S) {
                 gap = gap.max(dist(eval::point(&st.g, s, q[0], q[1]), eval::curve_pt(&st.g, ed.c, t)));
             }
             if gap > st.tol.eff(ed.tol) {
-                st.e[u.e.i()].tol = gap * 1.05;
+                st.set_tol(u.e, gap * 1.05);
                 for v in ed.v {
                     raise_vtol(st, S::new(Kind::Vertex, v), gap * 1.06);
                 }
@@ -45,10 +45,8 @@ pub fn settle_tol(st: &mut Store, root: S) {
 }
 
 pub fn raise_vtol(st: &mut Store, v: S, d: f64) {
-    let lin = st.tol.lin;
-    let t = &mut st.v[v.i()].tol;
-    if d > *t && d > lin {
-        *t = d * 1.001;
+    if d > st.v[v.i()].tol && d > st.tol.lin {
+        st.set_tol(v, d * 1.001);
     }
 }
 
@@ -109,7 +107,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                 }
                 if gap < 0.1 {
                     if gap > st.tol.eff(ed.tol) {
-                        st.e[e.i()].tol = gap * 1.05;
+                        st.set_tol(e, gap * 1.05);
                         for k in 0..2 {
                             raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), gap * 1.06);
                         }
@@ -310,7 +308,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
                     // the 3D curve may sit off the surface: tolerance covers the gap
                     let gap = smp.iter().map(|x| dist(eval::point(g, s, x.1[0], x.1[1]), x.2)).fold(0.0, max);
                     if gap > st.tol.eff(st.e[e.i()].tol) {
-                        st.e[e.i()].tol = gap * 1.05;
+                        st.set_tol(e, gap * 1.05);
                         for kk in 0..2 {
                             raise_vtol(st, S::new(Kind::Vertex, ed.v[kk]), gap * 1.06);
                         }
@@ -367,7 +365,7 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
         }
         let (c2, err) = best.unwrap();
         if err > st.tol.eff(st.e[e.i()].tol) {
-            st.e[e.i()].tol = err * 1.05;
+            st.set_tol(e, err * 1.05);
             for k in 0..2 {
                 let v = S::new(Kind::Vertex, ed.v[k]);
                 raise_vtol(st, v, err * 1.06);
@@ -426,7 +424,7 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
     
     if same {
         if sgap > st.tol.eff(ed.tol) {
-            st.e[e.i()].tol = sgap * 1.05;
+            st.set_tol(e, sgap * 1.05);
             for k in 0..2 {
                 raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), sgap * 1.06);
             }
@@ -529,7 +527,7 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
     }
     let (r, gap) = best.unwrap();
     if gap > st.tol.eff(st.e[e.i()].tol) {
-        st.e[e.i()].tol = gap * 1.05;
+        st.set_tol(e, gap * 1.05);
         for k in 0..2 {
             raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), gap * 1.06);
         }

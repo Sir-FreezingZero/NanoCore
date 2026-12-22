@@ -866,12 +866,7 @@ impl<'a> B<'a> {
                 } else {
                     let vs = S::new(Kind::Vertex, v0);
                     let x = self.st.edge(NONE, ed.t[0], ed.t[1], vs, vs, ed.tol)?;
-                    let mut i = ed.pc;
-                    while i != NONE {
-                        let pc = self.st.pc[i as usize];
-                        self.st.add_pcurve(x, pc.s, pc.c)?;
-                        i = pc.next;
-                    }
+                    self.st.copy_pcurves(e, x)?;
                     x
                 };
                 let id = self.pieces.len() as u32;
@@ -882,6 +877,18 @@ impl<'a> B<'a> {
             // a split at the edge's own end vertex is no split (tangential contacts give
             // only approximate parameters there)
             let mut sp: Vec<(f64, u32)> = self.splits[slot].iter().copied().filter(|&(_, v)| v != v0 && v != v1).collect();
+            // a contact where the edge only touches gives its parameter to the root of the
+            // tolerance: there the vertex says where on the edge it is
+            for x in sp.iter_mut() {
+                let p = self.st.v[x.1 as usize].p;
+                let q = eval::curve_pt(&self.st.g, ed.c, x.0);
+                if dist(p, q) > self.tol {
+                    let (t, d) = eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], p);
+                    if d < 0.1 * dist(p, q) && abs(t - x.0) < 1e-2 * (ed.t[1] - ed.t[0]) {
+                        x.0 = t;
+                    }
+                }
+            }
             sp.retain(|&(t, _)| t > ed.t[0] && t < ed.t[1]);
             crate::math::sort_by(&mut sp, |a, b| a.0 < b.0);
             sp.dedup_by(|a, b| a.1 == b.1);
@@ -915,12 +922,7 @@ impl<'a> B<'a> {
                                 crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), ed.tol);
                             }
                             // pcurves: same parameter, so the original 2D curves serve
-                            let mut i = ed.pc;
-                            while i != NONE {
-                                let pc = self.st.pc[i as usize];
-                                self.st.add_pcurve(x, pc.s, pc.c)?;
-                                i = pc.next;
-                            }
+                            self.st.copy_pcurves(e, x)?;
                             self.piece(x, [va, vb], m, e.idx())
                         }
                     }
@@ -1423,14 +1425,7 @@ impl<'a> B<'a> {
             let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
             let c2 = crate::pcurve::shifted(&mut self.st.g, pc[0], sh)?;
             let pair = if reversed { [pc[0], c2] } else { [c2, pc[0]] };
-            let mut i = self.st.e[pe.i()].pc;
-            while i != NONE {
-                if self.st.pc[i as usize].s == s {
-                    self.st.pc[i as usize].c = pair;
-                    break;
-                }
-                i = self.st.pc[i as usize].next;
-            }
+            self.st.set_pcurve(pe, s, pair);
             return Ok(c2);
         }
         // the first lift: the one starting where this use starts (a boundary use's start
@@ -2299,7 +2294,7 @@ impl<'a> B<'a> {
         let mut voids: Vec<S> = Vec::new();
         for (_, fs) in comps {
             let sh = self.st.shell(&fs)?;
-            let v = mass::volume_sign(self.st, sh)?;
+            let v = mass::volume_sign(self.st, sh, true)?;
             if v >= 0.0 {
                 outers.push((sh, v));
             } else {

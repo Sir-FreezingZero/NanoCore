@@ -614,17 +614,8 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
             let a = arcs[ix];
             match st.pcurve(a, sf) {
                 None => st.add_pcurve(a, sf, [lp, NONE])?,
-                Some(_) => {
-                    // a single closed edge: the arc is the patch's seam (u = 1 first)
-                    let mut i2 = st.e[a.i()].pc;
-                    while i2 != NONE {
-                        if st.pc[i2 as usize].s == sf {
-                            let first = st.pc[i2 as usize].c[0];
-                            st.pc[i2 as usize].c = if u == 1.0 { [lp, first] } else { [first, lp] };
-                        }
-                        i2 = st.pc[i2 as usize].next;
-                    }
-                }
+                // a single closed edge: the arc is the patch's seam (u = 1 first)
+                Some([first, _]) => st.set_pcurve(a, sf, if u == 1.0 { [lp, first] } else { [first, lp] }),
             }
         }
         let w = st.wire(&[cs[0], arcs[ib], cs[1].flip(), arcs[ia].flip()])?;

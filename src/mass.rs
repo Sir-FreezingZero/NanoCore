@@ -689,12 +689,16 @@ pub fn volume_change_q(st: &Store, before: S, after: S, fast: bool) -> R<f64> {
     Ok(a[1] - b[1])
 }
 
-/// Coarse signed volume, for deciding a closed shell's orientation.
-pub fn volume_sign(st: &Store, root: S) -> R<f64> {
+/// Coarse signed volume, for deciding a closed shell's orientation. `thin`: worked out in
+/// full where it is small for the surface (a thin shell's sides nearly cancel).
+pub fn volume_sign(st: &Store, root: S, thin: bool) -> R<f64> {
     let c0 = st.explore(root, Kind::Vertex).first().map(|v| st.v[v.i()].p).unwrap_or([0.0; 3]);
     let mut a: Acc = [0.0; 14];
     for f in face_uses(st, root) {
         face(st, f, c0, &mut a, true)?;
+    }
+    if thin && abs(a[1]) < 0.01 * a[0] * sqrt(abs(a[0])) {
+        return volume(st, root);
     }
     Ok(a[1])
 }

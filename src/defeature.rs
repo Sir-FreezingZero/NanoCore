@@ -67,6 +67,7 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         dist([b[0], b[1], b[2]], [b[3], b[4], b[5]])
     };
     let (mut adds, mut cuts): (Vec<S>, Vec<S>) = (Vec::new(), Vec::new());
+    let mut r = s;
     let mut gs: Vec<usize> = Vec::new();
     for &g in &group {
         if !gs.contains(&g) {
@@ -97,10 +98,17 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
             Ok(x) => x,
             Err(_) => feature(st, s, &feat, &nbrs, &fedges, tol, size, false)?,
         };
+        let mark = st.mark();
+        match swap(st, r, &feat, &a, &c, &fedges, tol, size) {
+            Ok(x) => {
+                r = x;
+                continue;
+            }
+            Err(_) => st.rollback(mark)?,
+        }
         adds.extend(a);
         cuts.extend(c);
     }
-    let mut r = s;
     if !adds.is_empty() {
         let mut a = alloc::vec![r];
         a.extend_from_slice(&adds);
@@ -131,6 +139,85 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         }
     }
     Ok(r)
+}
+
+/// Solid r with the feature's faces exchanged for the other faces of its cells: what adding
+/// and cutting them comes to where the cells border on the solid along the feature alone
+/// (a fillet, a chamfer). No surfaces are intersected: the Boolean would lay each cell's
+/// side on the feature's own face, tangent to all around it. Fails unless the volume comes
+/// out as the cells say.
+#[allow(clippy::too_many_arguments)]
+fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32], tol: f64, size: f64) -> R<S> {
+    let fsurf: Vec<u32> = feat.iter().map(|f| st.f[f.i()].s).collect();
+    let mut faces: Vec<S> = mass::face_uses(st, r);
+    faces.retain(|f| !feat.iter().any(|x| x.idx() == f.idx()));
+    let mut fedges = fedges.to_vec();
+    // a whole face of the solid that is a cell's side too (the other half of a fillet
+    // split in two) goes with the feature
+    let mut gone: Vec<u32> = Vec::new();
+    for c in adds.iter().chain(cuts) {
+        for f in mass::face_uses(st, *c) {
+            let same = |st: &Store, g: S| -> R<bool> {
+                if st.f[g.i()].s != st.f[f.i()].s {
+                    return Ok(false);
+                }
+                let (a, b) = (mass::props(st, f)?, mass::props(st, g)?);
+                Ok(abs(a.area - b.area) <= 1e-6 * b.area && dist(a.area_center, b.area_center) <= 10.0 * tol)
+            };
+            for k in 0..faces.len() {
+                if same(st, faces[k])? {
+                    fedges.extend(st.explore(faces[k], Kind::Edge).iter().map(|e| e.idx()));
+                    faces.remove(k);
+                    gone.push(f.idx());
+                    break;
+                }
+            }
+        }
+    }
+    let n = faces.len();
+    let mut want = mass::volume(st, r)?;
+    for (k, c) in adds.iter().chain(cuts).enumerate() {
+        // nothing else of the solid in the cell or on its sides: no face's inside, no edge
+        // but the feature's (a bore through a boss, a step's rim: those take the Boolean)
+        let cb = mass::bbox(st, *c)?;
+        let mut ps: Vec<V3> = Vec::new();
+        for f in &faces[..n] {
+            let b = mass::bbox(st, *f)?;
+            if (0..3).any(|j| b[j] > cb[j + 3] + 10.0 * tol || cb[j] > b[j + 3] + 10.0 * tol) {
+                continue;
+            }
+            let fi = boolean::finfo(st, *f, 0, tol)?;
+            ps.extend(boolean::interior_uvs(&fi, false).iter().map(|x| eval::point(&st.g, fi.s, x.1[0], x.1[1])));
+            for e in st.explore(*f, Kind::Edge) {
+                let ed = st.e[e.i()];
+                if ed.c != crate::err::NONE && !fedges.contains(&e.idx()) {
+                    ps.extend(spread(ed.t[0], ed.t[1], 6)[1..6].iter().map(|t| eval::curve_pt(&st.g, ed.c, *t)));
+                }
+            }
+        }
+        ps.retain(|p| (0..3).all(|j| p[j] >= cb[j] - 10.0 * tol && p[j] <= cb[j + 3] + 10.0 * tol));
+        if boolean::classify_all(st, *c, &ps, tol)?.iter().any(|x| *x != 0) {
+            return fail(Code::Unsupported, c.0, 3.0);
+        }
+        want += mass::volume(st, *c)? * if k < adds.len() { 1.0 } else { -1.0 };
+        for f in mass::face_uses(st, *c) {
+            if fsurf.contains(&st.f[f.i()].s) || gone.contains(&f.idx()) {
+                continue;
+            }
+            // (a side two of the cells share is inside what they make)
+            if let Some(j) = (n..faces.len()).find(|&j| faces[j].idx() == f.idx()) {
+                faces.remove(j);
+                continue;
+            }
+            faces.push(f);
+        }
+    }
+    let x = crate::heal::sew(st, &faces, min(1e-4, 1e-5 * size))?;
+    let v = mass::volume(st, x)?;
+    if !crate::heal::sound(st, x) || abs(v - want) > 1e-6 * abs(want) {
+        return fail(Code::NotClosed, x.0, v - want);
+    }
+    Ok(x)
 }
 
 /// The cells of one feature to add and to cut (curved neighbours grown a little across
@@ -190,8 +277,8 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         ninfo.push(boolean::finfo(st, a, 0, tol)?);
     }
     let mut found = false;
-    // (cell, added, its pieces on neighbours' surfaces: (face, whether it continues the neighbour))
-    let mut cand: Vec<(S, bool, Vec<(u32, bool)>)> = Vec::new();
+    // (cell, added, its pieces on neighbours' surfaces: (face, whether it continues the neighbour, whether it is an extension))
+    let mut cand: Vec<(S, bool, Vec<(u32, bool, bool)>)> = Vec::new();
     for c in st.explore(cells, Kind::Solid) {
         let uses = mass::face_uses(st, c);
         if uses.iter().any(|f| bsurf.contains(&st.f[f.i()].s)) {
@@ -225,7 +312,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         // also reaches past the neighbours as they are (some piece is an extension),
         // where the inside of a part whose every edge is rounded does not.
         let mut ext_any = false;
-        let mut pieces: Vec<(u32, bool)> = Vec::new();
+        let mut pieces: Vec<(u32, bool, bool)> = Vec::new();
         for &f in &uses {
             if fsurf.contains(&st.f[f.i()].s) {
                 continue;
@@ -249,7 +336,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
             }
             let Some((ext, c)) = on else { continue };
             ext_any |= ext;
-            pieces.push((f.idx(), (c > 0.0) == (add == ext)));
+            pieces.push((f.idx(), (c > 0.0) == (add == ext), ext));
         }
         if ext_any {
             cand.push((c, add, pieces));
@@ -264,7 +351,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     loop {
         let mut changed = false;
         for i in 0..cand.len() {
-            if keep[i] && !cand[i].2.iter().all(|&(fx, ok)| ok || (0..cand.len()).any(|j| j != i && keep[j] && cand[j].1 == cand[i].1 && cand[j].2.iter().any(|q| q.0 == fx))) {
+            if keep[i] && !cand[i].2.iter().all(|&(fx, ok, _)| ok || (0..cand.len()).any(|j| j != i && keep[j] && cand[j].1 == cand[i].1 && cand[j].2.iter().any(|q| q.0 == fx))) {
                 keep[i] = false;
                 changed = true;
             }
@@ -272,6 +359,13 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         if !changed {
             break;
         }
+    }
+    // The only cell the gap closes is the feature's whatever way its sides face (a
+    // counterbore's plug closes the hole under it by the step's plane, seen from below),
+    // if some neighbour does go on across the gap. None does round a flange's rim: that
+    // cell is the flange, and taking the rim away has no healing.
+    if !limited && cand.len() == 1 && cand[0].2.iter().any(|q| q.1 && q.2) {
+        keep[0] = true;
     }
     for (i, (c, add, _)) in cand.into_iter().enumerate() {
         if keep[i] {

@@ -62,7 +62,7 @@ pub struct Reader<'a, 'b> {
     placed: Vec<(u32, S, Tr)>,
     /// edge splits a face's assembly asked for (edge, parameter), applied before it is
     /// assembled again
-    want_split: Vec<(S, f64)>,
+    want_split: Vec<(S, f64, f64)>,
     /// whether assembly may still ask for splits (bounded retries)
     split_ok: bool,
     /// edge index -> number of oriented uses in the current shell
@@ -796,8 +796,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                 // face of the shell) and assemble again
                 self.st.rollback(mark)?;
                 let req = core::mem::take(&mut self.want_split);
-                for (e, t) in req {
-                    self.split_edge(e, t)?;
+                for (e, t, tol) in req {
+                    self.split_edge(e, t, tol)?;
                 }
                 return self.face_d(id, depth + 1);
             }
@@ -874,8 +874,9 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
     }
 
-    /// Split edge e (forward) at parameter t, for every face that uses it from now on.
-    fn split_edge(&mut self, e: S, t: f64) -> R<()> {
+    /// Split edge e (forward) at parameter t, for every face that uses it from now on. `tol`:
+    /// the tolerance the face asking for it needed on e.
+    fn split_edge(&mut self, e: S, t: f64, tol: f64) -> R<()> {
         let e = e.fwd();
         if self.esplit.get(e.idx()).is_some() {
             return Ok(());
@@ -886,7 +887,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         let p = eval::curve_pt(&self.st.g, ed.c, t);
         // never a sliver next to an existing vertex
-        let near = 10.0 * self.st.tol.eff(ed.tol);
+        let near = 10.0 * self.st.tol.eff(ed.tol.max(tol));
         if ed.v.iter().any(|&v| dist(self.st.v[v as usize].p, p) <= near) {
             return Ok(());
         }
@@ -1924,7 +1925,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                         }
                     }
                     if !req.is_empty() {
-                        self.want_split = req;
+                        self.want_split = req.into_iter().map(|(e, t): (S, f64)| (e, t, self.st.e[e.i()].tol)).collect();
                         return fail(Code::Topology, NONE, 40.0);
                     }
                 }
@@ -2094,7 +2095,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             continue;
                         }
                         if let Some(x) = self.crossing_at(&uses[li], 0, uc, per[0]) {
-                            self.want_split = alloc::vec![x];
+                            self.want_split = alloc::vec![(x.0, x.1, self.st.e[x.0.i()].tol)];
                             return fail(Code::Topology, NONE, 41.0);
                         }
                     }
@@ -2348,7 +2349,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 None => groups.push((r, alloc::vec![*f])),
             }
         }
-        if groups.len() == 1 && shells.len() == 1 && crate::mass::volume_sign(self.st, shells[0]).map_or(true, |v| v >= 0.0) {
+        if groups.len() == 1 && shells.len() == 1 && crate::mass::volume_sign(self.st, shells[0], false).map_or(true, |v| v >= 0.0) {
             return Ok(shells.to_vec());
         }
         let mut pieces: Vec<S> = Vec::new();
@@ -2394,7 +2395,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         for (k, &pc) in pieces.iter().enumerate() {
             let depth = depth[k];
-            let vol = crate::mass::volume_sign(self.st, pc).unwrap_or(0.0);
+            let vol = crate::mass::volume_sign(self.st, pc, false).unwrap_or(0.0);
             let want = if depth % 2 == 0 { 1.0 } else { -1.0 };
             out.push(if vol * want < 0.0 {
                 let fs: Vec<S> = self.st.kids(pc).iter().map(|f| f.flip()).collect();

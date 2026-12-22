@@ -285,7 +285,7 @@ pub fn orient_faces(st: &Store, faces: &mut [S]) {
 pub fn oriented_shell(st: &mut Store, faces: &mut [S], void: bool) -> R<S> {
     orient_faces(st, faces);
     let sh = st.shell(faces)?;
-    let v = mass::volume_sign(st, sh)?;
+    let v = mass::volume_sign(st, sh, false)?;
     if (v < 0.0) != void {
         for f in faces.iter_mut() {
             *f = f.flip();

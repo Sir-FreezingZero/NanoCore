@@ -82,15 +82,39 @@ const at = (s, c) => {
   // (sliver area 2.93524e-4 at radius 15.9721505); OCCT adds 234 here
   const s = part('r16_stepped_bore_block');
   healed('stepped bore, tangent chamfer (analytic)', s, [at(s, [25, 25, 29.93941677947161])], 63785.667749285734 - 0.029456913120171704, null); }
-{ // a pocket rim fillet ending in corner blends: no heal found, and the removal must not
-  // return the rim with only the corner cells added (as it once did)
+{ // a pocket rim fillet between two corner blends (the blend tori touch its extension's
+  // planes): OCCT 45066.59264862056
   const s = part('b05_pocket_all_edges');
-  refused('pocket rim fillet between corner blends', s, [at(s, [40, 9.273239544735164, 14.273239544735166])]); }
+  healed('pocket rim fillet between corner blends (OCCT)', s, [at(s, [40, 9.273239544735164, 14.273239544735166])], 45066.59256421, null); }
 
 { // an outer edge fillet of a shelled box, ending in corner blends: once returned with the
   // fillet kept and only the end cells added (+8.7); the cells together add 70.036, as OCCT
   const s = part('e18_fillet_all_then_shell');
   healed('shelled box, edge fillet between corner blends (OCCT)', s, [at(s, [20, 1.0838870964797775, 1.083887096479767])], 5282.8570316692285, null); }
 
+{ // the fillet round a pipe's branch (a B-spline between two cylinders): back to the sharp
+  // edge, the branch and the pipe one face each: OCCT 20599.508247
+  const s = part('b10_cross_cylinders_saddle');
+  healed('branch fillet to a sharp edge (OCCT)', s, [at(s, [29.9999999998618, 7.910342343221916e-15, 9.618500200470903])], 20599.508, 5); }
+{ // the rim fillet of a slanted hole: OCCT 15289.138741
+  const s = part('ff3_angled_hole_in_plate');
+  healed('slanted hole rim fillet (OCCT)', s, [at(s, [22.757697295675776, 19.99999999985815, 9.578884353924419])], 15289.13874, 8); }
+{ // a slot's two straight rim fillets, mirror images: OCCT 15886.818029
+  const s = part('e13_slot_fillet_top');
+  healed('slot rim fillet, one side (OCCT)', s, [at(s, [30.000000000000004, 10.636619772367583, 9.636619772367581])], 15886.818, null);
+  healed('slot rim fillet, other side (OCCT)', s, [at(s, [30.000000000000007, 19.363380227632423, 9.63661977236758])], 15886.818, null); }
+{ // the wall of a boss with a screw hole through it: OCCT 21387.849224
+  const s = part('r07_enclosure_bosses');
+  healed('screw boss wall (OCCT)', s, [at(s, [8.000000000000002, 8, 11.499999999999996])], 21387.849224, null); }
+{ // a counterbore's wall alone: the counterbore filled, the hole under it blind
+  const s = k.cut(k.cut(box(), k.translate(k.cylinder(4, 40), [20, 15, -10])), k.translate(k.cylinder(7, 20), [20, 15, 15]));
+  healed('counterbore wall alone', s, k.explore(s, 'face').filter(f => { const b = bb(f); return Math.abs(b.max[0] - b.min[0] - 14) < 0.01 && b.max[2] - b.min[2] > 1; }), 24000 - Math.PI * 16 * 15, null); }
+{ // a flange's rim: no neighbour goes on across the gap, so nothing is healed
+  const s = k.fuse(k.cylinder(20, 5), k.cylinder(8, 30));
+  refused("a flange's rim", s, [k.explore(s, 'face').find(f => { const b = bb(f); return b.max[0] - b.min[0] > 39 && b.max[2] - b.min[2] > 1; })]); }
+{ // a removal undone leaves the solid as it was, tolerances and all
+  const s = part('r07_enclosure_bosses'), h = k.hash(), m = k.mark();
+  k.removeFaces(s, [at(s, [8.000000000000002, 8, 11.499999999999996])]); k.rollback(m);
+  ok(k.check(s).valid && k.hash() === h, 'rolled back: the store is bit for bit as it was'); }
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

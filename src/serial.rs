@@ -203,14 +203,11 @@ pub fn write(st: &Store, root: S) -> R<Vec<u8>> {
     // pcurves on the shape's faces' surfaces
     let mut pw = W(Vec::new());
     for &e in &topo[Kind::Edge as usize].list {
-        let mut k = st.e[e as usize].pc;
         let mut recs = Vec::new();
-        while k != NONE {
-            let p = st.pc[k as usize];
+        for p in st.pcurves(S::new(Kind::Edge, e)) {
             if let Some(ls) = sf.map.get(p.s) {
                 recs.push((ls, p.c));
             }
-            k = p.next;
         }
         recs.reverse(); // oldest first, as they were added
         pw.u(recs.len() as u32);

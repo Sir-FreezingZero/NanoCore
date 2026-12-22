@@ -440,10 +440,10 @@ impl<'a> W<'a> {
         let c3 = self.curve(ed.c)?;
         let mut pcs: Vec<u32> = Vec::new();
         let mut seam = false;
-        let mut i = ed.pc;
-        while i != NONE && pcs.len() < 2 {
-            let pc = self.st.pc[i as usize];
-            i = pc.next;
+        for pc in self.st.pcurves(e) {
+            if pcs.len() >= 2 {
+                break;
+            }
             let ok_surf = same_uv(&self.st.g.surfs, pc.s);
             let ccw_ok = pc.c.iter().filter(|c| **c != NONE).all(|c| !matches!(self.st.g.curves2[*c as usize], crate::geom::Curve2::Conic { ccw: false, .. }));
             if !ok_surf || !ccw_ok || !self.surfs.get(pc.s).is_some() {

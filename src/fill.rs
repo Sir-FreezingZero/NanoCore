@@ -188,7 +188,7 @@ pub(crate) fn trimmed(st: &mut Store, s: u32, w: S) -> R<S> {
         }
     }
     let f = st.face(s, &[if newell(&uv)[2] < 0.0 { w.flip() } else { w }], 0.0)?;
-    if !st.check(f).ok() {
+    if !crate::valid::check(st, f).ok() {
         return fail(Code::Unsupported, w.0, 1.0);
     }
     Ok(f)
@@ -416,7 +416,7 @@ fn plate(st: &mut Store, w: S, by: &[Option<S>], thru: &[V3], tol: f64) -> R<S> 
             let c2 = st.g.nurbs_curve2(3, &c2, None, &k)?;
             st.add_pcurve(e, s, [c2, NONE])?;
             if err > ed.tol {
-                st.e[e.i()].tol = err * 1.05;
+                st.set_tol(e, err * 1.05);
                 for k in 0..2 {
                     pcurve::raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), err * 1.06);
                 }

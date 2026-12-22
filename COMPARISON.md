@@ -16,9 +16,9 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 842 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 849 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 387 KB against 17.9 MB.
+  downloads it: 390 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
   loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
@@ -193,8 +193,8 @@ Nano.
 
 | What | OCCT | Nano |
 |---|---|---|
-| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 842 KB |
-| Same, gzipped | 17.9 MB | 387 KB |
+| Library: modelling, mesh and STEP | 65.9 MB (58.1 MB stripped) | 849 KB |
+| Same, gzipped | 17.9 MB | 390 KB |
 | STEP files, 118 parts | 7.90 MB | 7.00 MB (74% of OCCT's at the median, smaller on 99) |
 | Native files, 118 parts, geometry only | 2.85 MB text, 2.36 MB binary | 2.17 MB (75% of OCCT's binary at the median, smaller on 98) |
 
@@ -210,7 +210,7 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
 | Regular (14) | 13: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views, repair of damaged imports | IGES |
-| Occasional (5) | projecting wires, dividing faces by curves, filling surfaces; defeaturing in part (591 of 1,117 test removals; OCCT 556) | text |
+| Occasional (5) | projecting wires, dividing faces by curves, filling surfaces; defeaturing (635 of 1,117 test removals; OCCT 556) | text |
 
 Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
 of scope.
@@ -297,7 +297,7 @@ ShapeFix_Solid for OCCT.
 | No shared edges, corners off by 5e-3 | 124 | 0 | 122 | 0 | 106 |
 | Tiny stray edges | 124 | 124 | 124 | 119 | 123 |
 | Vertices off their curves by 1e-3 | 124 | 124 | 124 | 88 | 88 |
-| **All** | 2128 | 1520 | 2106 | 1301 | 1660 |
+| **All** | 2128 | 1520 | 2107 | 1301 | 1660 |
 
 Neither kernel returns every failure as an error: a valid solid of the wrong volume comes
 back from Nano for 5 files, from OCCT for 67. Those 5 openings fit more than one surface: a
@@ -326,30 +326,26 @@ Nano's free-form fill needs an opening that is seen whole from one side (no clos
 ## Defeaturing
 
 Each curved face of 124 parts removed on its own (1,117 cases), from OCCT's STEP exports
-of the battery parts (21 December 2026). A removal counts for OCCT only when it changes the
+of the battery parts (22 December 2026). A removal counts for OCCT only when it changes the
 part (BRepAlgoAPI_Defeaturing often reports success and returns the input unchanged), and
 for Nano only when the result is valid and none of the removed faces is left in it:
 
 | | Cases |
 |---|---|
-| Both heal | 487 |
-| Only OCCT heals | 69 |
-| Only Nano heals | 104 |
-| Neither | 457 |
+| Both heal | 530 |
+| Only OCCT heals | 26 |
+| Only Nano heals | 105 |
+| Neither | 456 |
 
-Nano heals 591, OCCT 556. Where both heal, the volumes agree to 1e-3 on 461 of 487 and to
-1e-6 on 428. Of the 104 only Nano heals, OCCT returns 14 unchanged and fails or gives an
-invalid shape on 90. Disagreements are mostly corner patches between fillets, whose healed
-shape is not unique, and countersinks (OCCT continues the cone through its apex, leaving
-an hourglass hole; Nano closes it at the apex). On one chamfer tangent to a bore fillet
-Nano's result equals the analytic volume and OCCT adds 234 mm^3.
+Nano heals 635, OCCT 556. Where both heal, the volumes agree to 1e-4 on 472 of 530; the
+others are mostly corner patches between fillets and two chamfers meeting, whose healed
+shape is not unique.
 
-Most of what only OCCT heals is now tees and cross holes whose neighbours are B-spline
-saddle fillets (Nano does not yet extend B-spline neighbours), and holes and bosses whose
-filling would cap a through hole facing the opposite way to the floor it extends (Nano
-refuses those; OCCT fills them).
+Of the 26 only OCCT heals, most have no sensible answer: a tee's whole main pipe removed
+(OCCT returns a part of 0.03 mm^3 in one case), or the wall of a hole removed but not the
+fillet round it. "Neither" is mostly the same kind: a shaft's or flange's outside.
 
-Time (wasm, 1,117 cases): about 85 s in all, median 7 ms, slowest 4.4 s.
+Time (wasm, 1,117 cases): about 95 s in all.
 
 ## Hidden-line views
 

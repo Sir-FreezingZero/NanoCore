@@ -144,6 +144,10 @@ pub struct Store {
     pub redo: Vec<Tail>,
     /// names and colours of shapes (latest entry wins)
     pub attrs: Vec<Attr>,
+    /// tolerances changed: (edge or vertex, what it was), and how many vertices and edges
+    /// there were at the latest mark
+    pub tlog: Vec<(S, f64)>,
+    pub marked: core::cell::Cell<[u32; 2]>,
 }
 
 /// Everything an `undo` removed, so `redo` can put it back exactly.
@@ -167,6 +171,8 @@ pub struct Tail {
     hist: Vec<HRec>,
     ops: Vec<OpRec>,
     bytes: Vec<u8>,
+    /// tolerances of older edges and vertices before the undo
+    tols: Vec<(S, f64)>,
     /// pcurve list heads of older edges before the undo
     heads: Vec<(u32, u32)>,
 }
@@ -180,7 +186,7 @@ impl Default for Tol {
 /// Snapshot of arena lengths; `rollback` returns the store to it (kernel undo).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mark([u32; NM]);
-const NM: usize = 17;
+const NM: usize = 18;
 
 /// A user attribute of a shape: a name (bytes in `Store::bytes`) or an RGBA colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -372,6 +378,66 @@ impl Store {
             i = p.next;
         }
         None
+    }
+
+    /// Give edge e the pcurve pair c2 on s in place of the one it has there. The new entry
+    /// goes before the old one, which stays: a rollback brings it back.
+    pub fn set_pcurve(&mut self, e: S, s: u32, c2: [u32; 2]) {
+        let next = self.e[e.i()].pc;
+        self.pc.push(Pc { s, c: c2, next });
+        self.e[e.i()].pc = self.pc.len() as u32 - 1;
+    }
+
+    /// The pcurves of edge e, latest first, one for each surface.
+    pub fn pcurves(&self, e: S) -> Vec<Pc> {
+        let mut v: Vec<Pc> = Vec::new();
+        let mut i = self.e[e.i()].pc;
+        while i != NONE {
+            let p = self.pc[i as usize];
+            if !v.iter().any(|q| q.s == p.s) {
+                v.push(p);
+            }
+            i = p.next;
+        }
+        v
+    }
+
+    /// Give the new edge `to` (same parameter) the pcurves of `from`.
+    pub fn copy_pcurves(&mut self, from: S, to: S) -> R<()> {
+        for p in self.pcurves(from) {
+            self.add_pcurve(to, p.s, p.c)?;
+        }
+        Ok(())
+    }
+
+    fn tol_of(&self, s: S) -> f64 {
+        if s.kind() == Kind::Edge { self.e[s.i()].tol } else { self.v[s.i()].tol }
+    }
+    /// Change the tolerance of an edge or vertex; a rollback past here brings the old one
+    /// back (noted only for what is older than the latest mark).
+    pub fn set_tol(&mut self, s: S, t: f64) {
+        let k = (s.kind() == Kind::Edge) as usize;
+        if s.idx() < self.marked.get()[k] {
+            let old = self.tol_of(s);
+            self.tlog.push((s.fwd(), old));
+        }
+        if k == 1 {
+            self.e[s.i()].tol = t;
+        } else {
+            self.v[s.i()].tol = t;
+        }
+    }
+    /// The tolerances as they were when the log had n entries.
+    fn untol(&mut self, n: usize) {
+        while self.tlog.len() > n {
+            if let Some((s, t)) = self.tlog.pop() {
+                if s.kind() == Kind::Edge {
+                    self.e[s.i()].tol = t;
+                } else {
+                    self.v[s.i()].tol = t;
+                }
+            }
+        }
     }
 
     /// First and last vertex of an oriented edge.
@@ -711,7 +777,9 @@ impl Store {
             self.ops.len(),
             self.bytes.len(),
             self.attrs.len(),
+            self.tlog.len(),
         ];
+        self.marked.set([self.v.len() as u32, self.e.len() as u32]);
         let mut m = [0u32; NM];
         for i in 0..NM {
             m[i] = l[i] as u32;
@@ -734,6 +802,7 @@ impl Store {
             }
         }
         let t = |i: usize| m.0[i] as usize;
+        self.untol(t(17));
         self.v.truncate(t(0));
         self.e.truncate(t(1));
         self.pc.truncate(t(2));
@@ -789,6 +858,8 @@ impl Store {
         }
         let heads: Vec<(u32, u32)> = self.e.iter().take(m.0[1] as usize).enumerate().filter(|(_, e)| e.pc != NONE && e.pc >= m.0[2]).map(|(i, e)| (i as u32, e.pc)).collect();
         let t = |i: usize| m.0[i] as usize;
+        let tols = self.tlog[t(17)..].iter().map(|x| (x.0, self.tol_of(x.0))).collect();
+        self.untol(t(17));
         let tail = Tail {
             at: m.0,
             v: self.v.split_off(t(0)),
@@ -808,6 +879,7 @@ impl Store {
             ops: self.ops.split_off(t(14)),
             bytes: self.bytes.split_off(t(15)),
             attrs: self.attrs.split_off(t(16)),
+            tols,
             heads,
         };
         // unlink pcurves added to older edges after the mark
@@ -827,6 +899,9 @@ impl Store {
         if self.mark().0 != t.at {
             self.redo.clear();
             return fail(Code::InvalidArg, NONE, 1.0);
+        }
+        for (x, tol) in t.tols {
+            self.set_tol(x, tol);
         }
         self.v.extend(t.v);
         self.e.extend(t.e);

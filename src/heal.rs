@@ -51,10 +51,10 @@ pub fn sew(st: &mut Store, shapes: &[S], tol: f64) -> R<S> {
 }
 
 /// Whether s is good solids and nothing else.
-fn sound(st: &Store, s: S) -> bool {
+pub(crate) fn sound(st: &Store, s: S) -> bool {
     let mut n = 0;
     for x in st.explore(s, Kind::Solid) {
-        if !st.check(x).ok() {
+        if !crate::valid::check(st, x).ok() {
             return false;
         }
         n += st.explore(x, Kind::Face).len();
@@ -414,12 +414,7 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                 for k in 0..ts.len() - 1 {
                     let ((ta, va), (tb, vb)) = (ts[k], ts[k + 1]);
                     let x = st.edge(ed.c, ta, tb, S::new(Kind::Vertex, va), S::new(Kind::Vertex, vb), ed.tol)?;
-                    let mut i = ed.pc;
-                    while i != NONE {
-                        let pc = st.pc[i as usize];
-                        st.add_pcurve(x, pc.s, pc.c)?;
-                        i = pc.next;
-                    }
+                    st.copy_pcurves(e, x)?;
                     let m = eval::curve_pt(&st.g, ed.c, 0.5 * (ta + tb));
                     let key = ((va.min(vb) as u64) << 32) | va.max(vb) as u64;
                     let hit = reg.iter().find(|r| r.0 == key && dist(r.2, m) <= tol + ed.tol + st.e[r.1.i()].tol).map(|r| r.1);
@@ -448,7 +443,7 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                     let ce = st.e[c.i()];
                     let d = dist(eval::curve_pt(&st.g, ce.c, 0.5 * (ce.t[0] + ce.t[1])), m);
                     if d > st.e[c.i()].tol {
-                        st.e[c.i()].tol = d * 1.01;
+                        st.set_tol(c, d * 1.01);
                     }
                     if ce.v[0] == a && (a != b || dot(eval::curve(&st.g, ce.c, ce.t[0]).d1, eval::curve(&st.g, ed.c, ed.t[0]).d1) >= 0.0) { c } else { c.flip() }
                 }
@@ -487,6 +482,12 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                 }
             }
             for e in items {
+                // (an edge the merging of its ends shrank to a point is gone)
+                let ed = st.e[e.i()];
+                if ed.c != NONE && ed.v[0] != ed.v[1] && cv(ed.v[0]) == cv(ed.v[1]) && dist(eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])), st.v[cv(ed.v[0]) as usize].p) <= tol {
+                    changed = true;
+                    continue;
+                }
                 let c = S(emap.get(e.idx()).unwrap());
                 let ne = c.xor(e.rev());
                 if ne.idx() != e.idx() {
@@ -540,14 +541,7 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                                 // a surface closed only to tolerance)
                                 if (0..2).any(|k| abs(a[k] - b[k]) > if per[k] > 0.0 { 0.5 * per[k] } else { 1e-6 * (1.0 + abs(a[k]) + abs(b[k])) }) {
                                     let slots = if ne.rev() { [pc[0], dl] } else { [dl, pc[0]] };
-                                    let mut i = st.e[ne.i()].pc;
-                                    while i != NONE {
-                                        if st.pc[i as usize].s == s {
-                                            st.pc[i as usize].c = slots;
-                                            break;
-                                        }
-                                        i = st.pc[i as usize].next;
-                                    }
+                                    st.set_pcurve(ne, s, slots);
                                 }
                             }
                         }
@@ -555,7 +549,12 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                 }
                 es.push(ne.xor(u_w.rev()));
             }
-            ws.push(st.wire(&es)?);
+            if !es.is_empty() {
+                ws.push(st.wire(&es)?);
+            }
+        }
+        if ws.is_empty() && changed {
+            continue;
         }
         out.push(if changed { st.face(s, &ws, fd.tol)?.xor(f.rev()) } else { f });
     }
@@ -579,7 +578,7 @@ fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
                     }
                 }
                 if dev > st.tol.eff(ed.tol) {
-                    st.e[e.i()].tol = dev * 1.05;
+                    st.set_tol(e, dev * 1.05);
                 }
             }
             let et = st.e[e.i()].tol;
@@ -723,12 +722,7 @@ fn carry(st: &mut Store, ne: S, s: u32, l: u32, o: S, same: bool, tol: f64) -> R
 fn copy_edge(st: &mut Store, e: S, a: u32, b: u32) -> R<S> {
     let ed = st.e[e.i()];
     let x = st.edge(ed.c, ed.t[0], ed.t[1], S::new(Kind::Vertex, a), S::new(Kind::Vertex, b), ed.tol)?;
-    let mut i = ed.pc;
-    while i != NONE {
-        let pc = st.pc[i as usize];
-        st.add_pcurve(x, pc.s, pc.c)?;
-        i = pc.next;
-    }
+    st.copy_pcurves(e, x)?;
     Ok(x)
 }
 
@@ -950,141 +944,158 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         i = j;
     }
     let mut newf: Vec<Option<S>> = alloc::vec![None; n];
-    let mut merged = false;
-    for r in 0..n {
-        let grp: Vec<usize> = (0..n).filter(|&k| root(&mut par, k) == r).collect();
-        if grp.len() < 2 {
-            continue;
-        }
-        let r0 = grp[0];
-        let rf = faces[r0];
-        let s = st.f[rf.i()].s;
-        // boundary half-edges as traversed counter-clockwise about the reference face
-        let mut hs: Vec<S> = Vec::new();
-        for &k in &grp {
-            let f = faces[k];
-            let flip = st.f[f.i()].s != s && match (st.g.surfs[s as usize], st.g.surfs[st.f[f.i()].s as usize]) {
-                (crate::geom::Surf::Plane { f: p }, crate::geom::Surf::Plane { f: q }) => dot(p.z, q.z) < 0.0,
-                _ => false,
-            };
-            for &w in st.kids(f.fwd()) {
-                for &e in st.kids(w) {
-                    let inner = keys.iter().filter(|k| (**k >> 32) as u32 == e.idx()).all(|k| grp.contains(&((k & 0xffff_ffff) as usize)));
-                    let twice = st.kids(f.fwd()).iter().flat_map(|w2| st.kids(*w2)).filter(|x| x.idx() == e.idx()).count() > 1;
-                    // (an edge between two of the faces along the merged surface's seam stays:
-                    // the merged face runs up it on one side of the period and down the other)
-                    if inner && !twice && !on_seam(st, e.idx(), s) {
-                        continue;
-                    }
-                    hs.push(e.xor(w.rev() ^ flip));
-                }
-            }
-        }
-        let mut used = alloc::vec![false; hs.len()];
-        let mut loops: Vec<Vec<S>> = Vec::new();
-        for st0 in 0..hs.len() {
-            if used[st0] {
-                continue;
-            }
-            let mut lp = alloc::vec![hs[st0]];
-            used[st0] = true;
-            let start = st.ends(hs[st0])[0];
-            loop {
-                let end = st.ends(*lp.last().unwrap())[1];
-                if end == start {
-                    break;
-                }
-                // (not back along the edge just taken, where another leaves the vertex: a
-                // seam split at a vertex goes on up the next piece, not down the same one)
-                let last = lp.last().unwrap().idx();
-                let k = (0..hs.len())
-                    .find(|&k| !used[k] && st.ends(hs[k])[0] == end && hs[k].idx() != last)
-                    .or_else(|| (0..hs.len()).find(|&k| !used[k] && st.ends(hs[k])[0] == end))
-                    .ok_or(Error::new(Code::Topology, rf.0, 1.0))?;
-                used[k] = true;
-                lp.push(hs[k]);
-            }
-            loops.push(lp);
-        }
-        // pcurves on the reference surface; outer loop = largest signed uv area
-        let mut ws: Vec<(f64, S)> = Vec::new();
-        let per = eval::periods(&st.g, s);
-        for lp in &loops {
-            lift_missing(st, lp, s, per)?;
-        }
-        let loops = join_uv(st, loops, s, per);
-        for lp in loops {
-            let mut a = 0.0;
-            let mut prev: Option<V2> = None;
-            let mut first: Option<V2> = None;
-            for &e in &lp {
-                let ed = st.e[e.i()];
-                let Some(pc) = st.pcurve(e, s) else { continue };
-                let c2 = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
-                for k in 0..8 {
-                    let x = k as f64 / 8.0;
-                    let t = if e.rev() { ed.t[1] + (ed.t[0] - ed.t[1]) * x } else { ed.t[0] + (ed.t[1] - ed.t[0]) * x };
-                    let q = eval::curve2_pt(&st.g, c2, t);
-                    if let Some(p) = prev {
-                        a += p[0] * q[1] - q[0] * p[1];
-                    } else {
-                        first = Some(q);
-                    }
-                    prev = Some(q);
-                }
-            }
-            if let (Some(p), Some(q)) = (prev, first) {
-                a += p[0] * q[1] - q[0] * p[1];
-            }
-            ws.push((a, st.wire(&lp)?));
-        }
-        // one outer loop (counter-clockwise), the rest holes: a boundary that pinches at a
-        // vertex traces as two outer loops, which no face can carry
-        if ws.iter().filter(|x| x.0 > 0.0).count() != 1 {
-            continue;
-        }
-        let oi = (0..ws.len()).fold(0, |b, k| if ws[k].0 > ws[b].0 { k } else { b });
-        ws.swap(0, oi);
-        let wl: Vec<S> = ws.iter().map(|x| x.1).collect();
-        // a merge the surface cannot carry in one piece (pcurves of another surface's
-        // faces wrapping its period) leaves the faces as they are
-        let nf = match st.face(s, &wl, st.f[rf.i()].tol) {
-            // (and only if it covers what its pieces did: a merged boundary that went
-            // wrong in (u, v) would still pass the topological check)
-            Ok(nf) if st.check(nf).ok() && {
-                let area = |st: &Store, f: S| mass::props(st, f).map_or(f64::NAN, |m| m.area);
-                let (a, b) = (area(st, nf), grp.iter().map(|&k| area(st, faces[k])).sum::<f64>());
-                abs(a - b) <= 1e-7 * b
-            } => nf,
-            _ => continue,
-        };
-        for &k in &grp {
-            newf[k] = Some(if k == r0 { nf.xor(rf.rev()) } else { S(u32::MAX) });
-        }
-        merged = true;
-    }
-    if !merged {
-        return Ok((shape, Vec::new()));
-    }
     let mut map = Vec::new();
     for r in 0..n {
-        if let Some(nf) = newf[r] {
-            if nf.0 != u32::MAX {
-                for k in 0..n {
-                    if root(&mut par, k) == root(&mut par, r) {
-                        map.push((faces[k].idx(), nf));
+        let mut grp: Vec<usize> = (0..n).filter(|&k| root(&mut par, k) == r).collect();
+        // all of them in one face; where they do not go into one (two halves of a bore
+        // with their seams on opposite sides), as many as do, one after the other
+        while grp.len() > 1 {
+            let mut take = grp.clone();
+            let mut one = merge(st, &faces, &keys, &grp).unwrap_or(None);
+            if one.is_none() && (3..9).contains(&grp.len()) {
+                take.truncate(1);
+                for &k in &grp[1..] {
+                    let mut t = take.clone();
+                    t.push(k);
+                    let touch = keys.windows(2).any(|w| w[0] >> 32 == w[1] >> 32 && {
+                        let (a, b) = ((w[0] & 0xffff_ffff) as usize, (w[1] & 0xffff_ffff) as usize);
+                        (a == k && take.contains(&b)) || (b == k && take.contains(&a))
+                    });
+                    if touch {
+                        if let Ok(Some(f)) = merge(st, &faces, &keys, &t) {
+                            one = Some(f);
+                            take = t;
+                        }
                     }
                 }
             }
+            if let Some(nf) = one {
+                for &k in &take {
+                    newf[k] = Some(if k == take[0] { nf.xor(faces[k].rev()) } else { S(u32::MAX) });
+                    map.push((faces[k].idx(), nf.xor(faces[take[0]].rev())));
+                }
+            }
+            grp.retain(|k| !take.contains(k));
         }
+    }
+    if map.is_empty() {
+        return Ok((shape, Vec::new()));
     }
     let mut it = 0usize;
     Ok((rebuild_with(st, shape, &faces, &newf, &mut it)?, map))
 }
 
+/// The faces `grp` (indices into `faces`, all on one surface) as one face on the first
+/// one's surface; None where they do not make one. `keys`: (edge, face index) of every use.
+fn merge(st: &mut Store, faces: &[S], keys: &[u64], grp: &[usize]) -> R<Option<S>> {
+    let r0 = grp[0];
+    let rf = faces[r0];
+    let s = st.f[rf.i()].s;
+    // boundary half-edges as traversed counter-clockwise about the reference face
+    let mut hs: Vec<S> = Vec::new();
+    for &k in grp {
+        let f = faces[k];
+        let flip = st.f[f.i()].s != s && match (st.g.surfs[s as usize], st.g.surfs[st.f[f.i()].s as usize]) {
+            (crate::geom::Surf::Plane { f: p }, crate::geom::Surf::Plane { f: q }) => dot(p.z, q.z) < 0.0,
+            _ => false,
+        };
+        for &w in st.kids(f.fwd()) {
+            for &e in st.kids(w) {
+                let inner = keys.iter().filter(|k| (**k >> 32) as u32 == e.idx()).all(|k| grp.contains(&((k & 0xffff_ffff) as usize)));
+                let twice = st.kids(f.fwd()).iter().flat_map(|w2| st.kids(*w2)).filter(|x| x.idx() == e.idx()).count() > 1;
+                // (an edge between two of the faces along the merged surface's seam stays:
+                // the merged face runs up it on one side of the period and down the other)
+                if inner && !twice && !on_seam(st, e.idx(), s) {
+                    continue;
+                }
+                hs.push(e.xor(w.rev() ^ flip));
+            }
+        }
+    }
+    let mut used = alloc::vec![false; hs.len()];
+    let mut loops: Vec<Vec<S>> = Vec::new();
+    for st0 in 0..hs.len() {
+        if used[st0] {
+            continue;
+        }
+        let mut lp = alloc::vec![hs[st0]];
+        used[st0] = true;
+        let start = st.ends(hs[st0])[0];
+        loop {
+            let end = st.ends(*lp.last().unwrap())[1];
+            if end == start {
+                break;
+            }
+            // (not back along the edge just taken, where another leaves the vertex: a
+            // seam split at a vertex goes on up the next piece, not down the same one)
+            let last = lp.last().unwrap().idx();
+            let k = (0..hs.len())
+                .find(|&k| !used[k] && st.ends(hs[k])[0] == end && hs[k].idx() != last)
+                .or_else(|| (0..hs.len()).find(|&k| !used[k] && st.ends(hs[k])[0] == end))
+                .ok_or(Error::new(Code::Topology, rf.0, 1.0))?;
+            used[k] = true;
+            lp.push(hs[k]);
+        }
+        loops.push(lp);
+    }
+    // pcurves on the reference surface; outer loop = largest signed uv area
+    let mut ws: Vec<(f64, S)> = Vec::new();
+    let per = eval::periods(&st.g, s);
+    for lp in &loops {
+        lift_missing(st, lp, s, per)?;
+    }
+    let loops = join_uv(st, loops, s, per);
+    for lp in loops {
+        let mut a = 0.0;
+        let mut prev: Option<V2> = None;
+        let mut first: Option<V2> = None;
+        for &e in &lp {
+            let ed = st.e[e.i()];
+            let Some(pc) = st.pcurve(e, s) else { continue };
+            let c2 = if e.rev() && pc[1] != NONE { pc[1] } else { pc[0] };
+            for k in 0..8 {
+                let x = k as f64 / 8.0;
+                let t = if e.rev() { ed.t[1] + (ed.t[0] - ed.t[1]) * x } else { ed.t[0] + (ed.t[1] - ed.t[0]) * x };
+                let q = eval::curve2_pt(&st.g, c2, t);
+                if let Some(p) = prev {
+                    a += p[0] * q[1] - q[0] * p[1];
+                } else {
+                    first = Some(q);
+                }
+                prev = Some(q);
+            }
+        }
+        if let (Some(p), Some(q)) = (prev, first) {
+            a += p[0] * q[1] - q[0] * p[1];
+        }
+        ws.push((a, st.wire(&lp)?));
+    }
+    // one outer loop (counter-clockwise), the rest holes: a boundary that pinches at a
+    // vertex traces as two outer loops, which no face can carry
+    if ws.iter().filter(|x| x.0 > 0.0).count() != 1 {
+        return Ok(None);
+    }
+    let oi = (0..ws.len()).fold(0, |b, k| if ws[k].0 > ws[b].0 { k } else { b });
+    ws.swap(0, oi);
+    let wl: Vec<S> = ws.iter().map(|x| x.1).collect();
+    // a merge the surface cannot carry in one piece (pcurves of another surface's
+    // faces wrapping its period) leaves the faces as they are
+    Ok(match st.face(s, &wl, st.f[rf.i()].tol) {
+        // (and only if it covers what its pieces did: a merged boundary that went
+        // wrong in (u, v) would still pass the topological check)
+        Ok(nf) if st.check(nf).ok() && {
+            let area = |st: &Store, f: S| mass::props(st, f).map_or(f64::NAN, |m| m.area);
+            let (a, b) = (area(st, nf), grp.iter().map(|&k| area(st, faces[k])).sum::<f64>());
+            abs(a - b) <= 1e-7 * b
+        } => Some(nf),
+        _ => None,
+    })
+}
+
 /// Loops chained by vertex that are open in (u, v) (on a periodic surface a chain closes
 /// on its vertex after going once round a period: a seam circle, or the edges along one
 /// side of the domain) joined end to start into the loops the face has in (u, v).
+/// Where a chain jumps in (u, v) at a vertex it passes twice it is taken apart there first.
 fn join_uv(st: &Store, loops: Vec<Vec<S>>, s: u32, per: [f64; 2]) -> Vec<Vec<S>> {
     let at = |e: S, end: bool| -> Option<V2> {
         let pc = st.pcurve(e, s)?;
@@ -1095,10 +1106,29 @@ fn join_uv(st: &Store, loops: Vec<Vec<S>>, s: u32, per: [f64; 2]) -> Vec<Vec<S>>
     };
     let eps = 1e-6 * per[0].max(per[1]).max(1.0);
     let same = |p: Option<V2>, q: Option<V2>| matches!((p, q), (Some(p), Some(q)) if abs(p[0] - q[0]) < eps && abs(p[1] - q[1]) < eps);
+    let given = loops;
+    let mut loops: Vec<Vec<S>> = Vec::new();
+    for l in &given {
+        let jump = |k: usize| at(l[k], true).is_some() && at(l[(k + 1) % l.len()], false).is_some() && !same(at(l[k], true), at(l[(k + 1) % l.len()], false));
+        // from after one jump to the next
+        match (0..l.len() - 1).find(|&k| jump(k)) {
+            None => loops.push(l.clone()),
+            Some(k0) => {
+                let mut c = Vec::new();
+                for i in 1..l.len() + 1 {
+                    let k = (k0 + i) % l.len();
+                    c.push(l[k]);
+                    if jump(k) {
+                        loops.push(core::mem::take(&mut c));
+                    }
+                }
+            }
+        }
+    }
     let ends: Vec<(Option<V2>, Option<V2>)> = loops.iter().map(|l| (at(l[0], false), at(*l.last().unwrap(), true))).collect();
     let open: Vec<bool> = ends.iter().map(|&(a, b)| a.is_some() && b.is_some() && !same(a, b)).collect();
     if open.iter().filter(|&&x| x).count() < 2 {
-        return loops;
+        return given;
     }
     let mut used = alloc::vec![false; loops.len()];
     let mut out = Vec::new();
@@ -1116,6 +1146,9 @@ fn join_uv(st: &Store, loops: Vec<Vec<S>>, s: u32, per: [f64; 2]) -> Vec<Vec<S>>
                 used[j] = true;
                 lp.extend_from_slice(&loops[j]);
                 end = ends[j].1;
+            }
+            if !same(end, start) && loops.len() != given.len() {
+                return given;
             }
         }
         out.push(lp);
@@ -1169,14 +1202,7 @@ pub(crate) fn lift_missing(st: &mut Store, lp: &[S], s: u32, per: [f64; 2]) -> R
                     }
                 }
                 let pair = if e.rev() { [pc[0], c] } else { [c, pc[0]] };
-                let mut i = st.e[e.i()].pc;
-                while i != NONE {
-                    if st.pc[i as usize].s == s {
-                        st.pc[i as usize].c = pair;
-                        break;
-                    }
-                    i = st.pc[i as usize].next;
-                }
+                st.set_pcurve(e, s, pair);
             }
             Some(_) => {}
         }

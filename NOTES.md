@@ -1973,3 +1973,40 @@ All seven build again, and ten random parts that never had. 13 of these shells c
 against the definition by Monte Carlo (tools/mc_hollow.mjs): no disagreement (one point in
 f11_93 is nearest to a wall only through the opened face, where the checker's definition
 does not hold).
+
+## Defeaturing finished (22 December 2026): 591 -> 635 of 1,117 (OCCT 556)
+
+- **The last step without a Boolean** (`swap`): where nothing else of the solid lies in or
+  on a feature's cell, the healed solid is its faces with the feature's exchanged for the
+  cell's others, sewn. The Boolean laid the cell's side on the B-spline fillet, tangent to
+  everything about it, and failed on every branch and slanted-hole fillet. Its guard
+  matters: without it a boss lost its screw hole's volume too, and the result was *valid*;
+  only the comparison with OCCT showed it.
+- **The only cell the gap closes** is taken even if a side faces the wrong way (a
+  counterbore's plug over the hole below), if some neighbour goes on across the gap; none
+  does round a flange's rim. Only after the full extensions were tried.
+- Boolean, general: where an edge only *touches* another, its split parameter was good to
+  the root of the tolerance (1e-4); it now comes from the vertex. One of two mirror-image
+  slot fillets failed on this.
+- A thin cell's shell was taken for a cavity: `volume_sign` integrates coarsely, and the
+  error was larger than the volume. Worked out in full where small for the surface.
+- `sew`: an edge whose ends merge into one point is dropped (it stayed as a loop of no
+  area). `sound` uses the full check (`valid::check`), which sees such loops; `Store::check`
+  does not.
+- `unify`: two round faces whose seams meet at a vertex join into one (the loops jump in
+  (u, v) there and are taken apart first); a group that does not go into one face is merged
+  as far as it goes. Volumes cannot show a leftover line: the picture did.
+- **Rollback was not complete:** `sew` rewrote pcurve entries of older edges in place
+  (dangling after a rollback: a crash), and tolerances raised on older edges and vertices
+  stayed raised. `Store::set_pcurve` puts a new entry before the old one, `Store::set_tol`
+  keeps a log; undo and redo carry both. One heal had only worked by leaked tolerances.
+- Tried without gain: repeating the cells with a wider (fuzzy) tolerance. It let wrong
+  limited cells through instead of moving on to the full extensions (120 heals lost).
+- With rollback complete, the reader's rule "no split next to a vertex" lost the edge
+  tolerance its failed assembly had found (17 micro-edges in the suspension assembly, then
+  invalid): the split request now carries it. The full volume in `volume_sign` is for the
+  Boolean's shells only; on import it cost 40% and changed nothing.
+
+Results: suite 588 pass, 2 fail (the two large assemblies' volumes, as before, both
+valid); regression 10 differ, all parts that did not build before; 142 of 143 clean files
+the same (suspension: 6 more vertices, volume within 1e-9); package 849,385 bytes.
