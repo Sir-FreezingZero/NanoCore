@@ -73,11 +73,7 @@ pub(crate) fn tool(st: &mut Store, e: S, range: [f64; 2], faces: &[EUse; 2], b: 
         faces.push(patch(st, plane, &around, m.tol)?);
     }
     crate::build::orient_faces(st, &mut faces);
-    let mut shell = st.shell(&faces)?;
-    if mass::volume(st, shell)? < 0.0 {
-        let turned: Vec<S> = faces.iter().map(|f| f.flip()).collect();
-        shell = st.shell(&turned)?;
-    }
+    let shell = crate::build::outward_shell(st, &faces)?;
     let out = st.solid(&[shell])?;
     let report = st.check(out);
     if report.ok() { Ok(out) } else { Err(report.first.unwrap_or(m.no(19.0))) }
@@ -90,7 +86,7 @@ impl Marching {
         let curve = st.e[edge.i()].c;
         let mut pcurves = [NONE; 2];
         for k in 0..2 {
-            pcurves[k] = used_pcurve(&faces[k], st.pcurve(edge, roll.sides[k].s).ok_or(no(13.0))?);
+            pcurves[k] = used_pcurve(st.pcurve(edge, roll.sides[k].s).ok_or(no(13.0))?, faces[k].rev);
         }
         let mut ends = [Spot { x: [[0.0; 2]; 2], p: [0.0; 3], d: [0.0; 3] }; 2];
         for k in 0..2 {

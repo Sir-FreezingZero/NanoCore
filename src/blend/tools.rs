@@ -100,7 +100,7 @@ pub(super) fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], r
     }
     mitre_tight_corners(st, &job, &mut tools)?;
     // History per edge goes by the surfaces of its own tool's faces.
-    let surfaces: Vec<(&OfEdge, Vec<u32>)> = tools.of_edge.iter().map(|x| (x, mass::face_uses(st, tools.of(x)).iter().map(|f| st.f[f.i()].s).collect())).collect();
+    let surfaces: Vec<(&OfEdge, Vec<u32>)> = tools.of_edge.iter().map(|x| (x, st.surfaces(&mass::face_uses(st, tools.of(x))))).collect();
     // The tools of a tangent chain as one solid each: consecutive tools meet on a shared
     // end cap and their curved faces are tangent along its edge; as separate Boolean
     // arguments they would be intersected there, a singular (tangential) problem.
@@ -219,13 +219,14 @@ fn apply(st: &mut Store, solid: S, cut: &[S], fuse: &[S]) -> R<Made> {
         if tools.is_empty() {
             continue;
         }
-        let mut args = alloc::vec![made.solid];
-        args.extend_from_slice(tools);
-        made.solid = boolean(st, op, &args, 0.0)?;
+        made.solid = boolean_on(st, op, made.solid, tools)?;
         made.ops.push(st.ops.len() as u32 - 1);
         last = tools;
     }
-    let on: Vec<u32> = last.iter().flat_map(|t| mass::face_uses(st, *t)).map(|f| st.f[f.i()].s).collect();
+    let mut on = Vec::new();
+    for t in last {
+        on.extend(st.surfaces(&mass::face_uses(st, *t)));
+    }
     let (one, merged) = crate::heal::unify_sel(st, made.solid, Some(&on))?;
     made.merged = merged.iter().map(|(old, new)| (st.f[*old as usize].tag, st.f[new.i()].tag)).collect();
     made.solid = one;
@@ -242,7 +243,7 @@ fn apply(st: &mut Store, solid: S, cut: &[S], fuse: &[S]) -> R<Made> {
 /// The history of the whole blend as one operation: faces trimmed or gone, the blend faces
 /// from their edges, the edges gone.
 fn record(st: &mut Store, job: &Job, edges: &[S], made: &Made, surfaces: &[(&OfEdge, Vec<u32>)], cut: &[S], fuse: &[S]) -> R<()> {
-    let there: Vec<u32> = st.explore(made.solid, Kind::Face).iter().map(|f| st.f[f.i()].tag).collect();
+    let there = st.tags(&st.explore(made.solid, Kind::Face));
     // what became of a face through the Booleans (Modified records, or unchanged)
     let images = |st: &Store, tag: u32| -> Vec<u32> {
         let mut now = alloc::vec![tag];
@@ -289,7 +290,7 @@ fn record(st: &mut Store, job: &Job, edges: &[S], made: &Made, surfaces: &[(&OfE
             }
         }
     }
-    let present: Vec<u32> = st.explore(made.solid, Kind::Edge).iter().map(|e| st.e[e.i()].tag).collect();
+    let present = st.tags(&st.explore(made.solid, Kind::Edge));
     records.extend(edges.iter().map(|e| st.e[e.i()].tag).filter(|t| !present.contains(t)).map(|t| (H::Deleted, t, 0)));
     record_blend(st, job.solid, edges, job.blend, &records, made.solid)
 }

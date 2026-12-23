@@ -14,7 +14,7 @@
 //!   (profile edge, spine edge). A straight spine (fixed or Frenet) is an exact
 //!   extrusion and a circular one (Frenet) an exact revolution.
 
-use crate::build::{self, oriented_shell, planar_face};
+use crate::build::{self, bytes, oriented_shell, planar_face};
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
 use crate::fit::{self, Hc};
@@ -25,19 +25,20 @@ use crate::math::*;
 use crate::topo::{Kind, Store, S};
 use alloc::vec::Vec;
 
-fn bytes(v: &[f64]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+/// A wire's edges in the order and sense it runs through them.
+fn walked(st: &Store, w: S) -> Vec<S> {
+    let mut edges = st.kids(w).to_vec();
+    if w.rev() {
+        edges.reverse();
+        edges.iter_mut().for_each(|e| *e = e.flip());
+    }
+    edges
 }
 
 /// Curves of a wire's edges in traversal order, with the edges' tags.
 fn wire_hcs(st: &Store, w: S) -> R<(Vec<Hc>, Vec<u32>)> {
-    let mut es: Vec<S> = st.kids(w).to_vec();
-    if w.rev() {
-        es.reverse();
-        es.iter_mut().for_each(|e| *e = e.flip());
-    }
     let (mut o, mut tags) = (Vec::new(), Vec::new());
-    for e in es {
+    for e in walked(st, w) {
         let ed = st.e[e.i()];
         if ed.c == NONE {
             continue;
@@ -104,7 +105,7 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
     let mut faces = Vec::new();
     for g in 0..breaks.len() - 1 {
         let (b0, b1) = (breaks[g], breaks[g + 1]);
-        let t = &v[b0..=b1];
+        let (v0, v1) = (v[b0], v[b1]);
         // pieces between C0 joints are interpolated separately and joined (knot
         // multiplicity q at a joint)
         let mut cuts = alloc::vec![b0];
@@ -165,23 +166,19 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
                 let ws: Vec<f64> = (0..m).map(|r| w[i * m + r]).collect();
                 st.g.nurbs_curve((kv.len() - m - 1) as u32, &ps, if rat { Some(&ws) } else { None }, &kv)
             };
-            // (a line runs by length from the bottom; a spline column by v)
-            let range = |st: &Store, c: u32, i: usize| -> [f64; 2] {
-                if matches!(st.g.curves[c as usize], Curve::Line { .. }) { [0.0, dist(cps[i * m], cps[i * m + 1])] } else { [t[0], t[t.len() - 1]] }
+            // the side edge in control column i, at end `end` of the section edges
+            let side_edge = |st: &mut Store, i: usize, end: usize| -> R<S> {
+                let c = col(st, i)?;
+                // (a line runs by length from the bottom; a spline column by v)
+                let r = if matches!(st.g.curves[c as usize], Curve::Line { .. }) { [0.0, dist(cps[i * m], cps[i * m + 1])] } else { [v0, v1] };
+                st.edge(c, r[0], r[1], ev[g][j].pick(st, end), ev[g + 1][j].pick(st, end), 0.0)
             };
-            let c0 = col(st, 0)?;
-            let r0 = range(st, c0, 0);
-            let e = st.edge(c0, r0[0], r0[1], ev[g][j].pick(st, 0), ev[g + 1][j].pick(st, 0), 0.0)?;
-            side.push(e);
+            side.push(side_edge(st, 0, 0)?);
             if j == ne - 1 && !cl {
-                let c1 = col(st, n - 1)?;
-                let r1 = range(st, c1, n - 1);
-                let e = st.edge(c1, r1[0], r1[1], ev[g][j].pick(st, 1), ev[g + 1][j].pick(st, 1), 0.0)?;
-                side.push(e);
+                side.push(side_edge(st, n - 1, 1)?);
             }
             surf.push(s);
         }
-        let _ = tol;
         for j in 0..ne {
             let s = surf[j];
             let (l0, l1) = (side[j], side[(j + 1) % nv]);
@@ -205,7 +202,6 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
                 faces.push(st.face(s, &[w], 0.0)?);
                 continue;
             }
-            let (v0, v1) = (t[0], t[t.len() - 1]);
             let pb = pc(st, e0, [0.0, v0], [1.0, v0])?;
             let pt = pc(st, e1, [0.0, v1], [1.0, v1])?;
             let pl = pc(st, l0, [0.0, v0], [0.0, v1])?;
@@ -568,11 +564,7 @@ pub fn sweep(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
 }
 
 fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
-    let mut uses: Vec<S> = if spine.kind() == Kind::Edge { alloc::vec![spine] } else { st.kids(spine).to_vec() };
-    if spine.rev() && spine.kind() == Kind::Wire {
-        uses.reverse();
-        uses.iter_mut().for_each(|e| *e = e.flip());
-    }
+    let uses = if spine.kind() == Kind::Edge { alloc::vec![spine] } else { walked(st, spine) };
     let sp = Spine {
         es: uses
             .iter()
@@ -728,14 +720,12 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
     let ctol = st.tol.lin * 10.0;
     for (li, mut secs) in secs_per_loop.into_iter().enumerate() {
         let cl = closed(&loops[li], ctol);
-        let nf0 = faces.len();
         let sk = skin(st, &mut secs, &v, &breaks, &joints, 3, cl)?;
         let k = loops[li].len();
         for (i, f) in sk.faces.iter().enumerate() {
             let (a, b) = (all_tags[li][i % k], st.f[f.i()].tag);
             st.op_rec(op, H::Generated, a, b)?;
         }
-        let _ = nf0;
         faces.extend(sk.faces);
         caps[0].push(sk.first);
         caps[1].push(sk.last);

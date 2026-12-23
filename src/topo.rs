@@ -82,6 +82,22 @@ impl S {
     }
 }
 
+/// Whether a list has x in it, whichever way used.
+pub fn holds(list: &[S], x: S) -> bool {
+    list.iter().any(|y| y.idx() == x.idx())
+}
+
+/// The numbers of the shapes in a list.
+pub fn ids(list: &[S]) -> Vec<u32> {
+    list.iter().map(|x| x.idx()).collect()
+}
+
+/// The pcurve of an edge for a use of it that goes (or not) against its direction in the face:
+/// a seam has two.
+pub fn used_pcurve(pc: [u32; 2], back: bool) -> u32 {
+    if back && pc[1] != NONE { pc[1] } else { pc[0] }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rng {
     pub off: u32,
@@ -566,6 +582,56 @@ impl Store {
             }
         });
         out
+    }
+
+    /// Whether x is a part of `root`, whichever way used.
+    pub fn touches(&self, root: S, x: S) -> bool {
+        holds(&self.explore(root, x.kind()), x)
+    }
+
+    /// The tags of vertices, edges or faces.
+    pub fn tags(&self, list: &[S]) -> Vec<u32> {
+        list.iter().map(|x| self.tag(*x)).collect()
+    }
+
+    /// The faces' surfaces.
+    pub fn surfaces(&self, faces: &[S]) -> Vec<u32> {
+        faces.iter().map(|f| self.f[f.i()].s).collect()
+    }
+
+    /// The point a share x of the way along an edge (which has a curve).
+    pub fn point_along(&self, e: &Edge, x: f64) -> V3 {
+        crate::eval::curve_pt(&self.g, e.c, e.t[0] + (e.t[1] - e.t[0]) * x)
+    }
+
+    /// The point half way along an edge (which has a curve).
+    pub fn middle_of(&self, e: &Edge) -> V3 {
+        crate::eval::curve_pt(&self.g, e.c, 0.5 * (e.t[0] + e.t[1]))
+    }
+
+    /// The containers from `s` down again, over other faces, given in the order of their uses
+    /// (None: a face that is gone; a container with nothing left is gone too).
+    pub fn over_faces(&mut self, s: S, faces: &mut dyn Iterator<Item = Option<S>>) -> R<Option<S>> {
+        match s.kind() {
+            Kind::Face => return faces.next().ok_or(Error::new(Code::Internal, s.0, 0.0)),
+            Kind::Shell | Kind::Solid | Kind::Compound => {}
+            _ => return fail(Code::WrongKind, s.0, 0.0),
+        }
+        let mut kids = Vec::new();
+        for k in self.kids(s.fwd()).to_vec() {
+            if let Some(x) = self.over_faces(k.xor(s.rev()), faces)? {
+                kids.push(x.xor(s.rev()));
+            }
+        }
+        if kids.is_empty() {
+            return Ok(None);
+        }
+        let new = match s.kind() {
+            Kind::Shell => self.shell(&kids)?,
+            Kind::Solid => self.solid(&kids)?,
+            _ => self.compound(&kids)?,
+        };
+        Ok(Some(new.xor(s.rev())))
     }
 
     /// Unique entity counts per kind under `root`.

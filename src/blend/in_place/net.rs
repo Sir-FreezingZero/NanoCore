@@ -175,6 +175,11 @@ impl Plan {
         self.corners.iter().find(|x| x.0 == (v, f.idx())).map(|x| x.1)
     }
 
+    /// Where the corners of face `side` of a blended edge go, at the edge's two ends.
+    pub fn corners_of(&self, st: &Store, n: &NetEdge, side: usize) -> [Option<V3>; 2] {
+        n.ends(st).map(|v| self.corner(v, n.faces[side].f))
+    }
+
     pub fn cut_back(&mut self, x: S, v: u32, to: V3) {
         self.cuts.push(((x.idx(), v), to));
     }

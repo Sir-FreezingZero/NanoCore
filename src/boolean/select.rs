@@ -246,8 +246,7 @@ impl Pipeline<'_> {
             1 => In,
             _ => {
                 let f = &others[on];
-                let (u, v, _) = eval::invert(&st.g, f.s, sample.p, None, ANYWHERE);
-                if dot(outward(st, f, [u, v]), sample.n) > 0.0 { Same } else { Opposite }
+                if dot(outward(st, f, st.g.nearest(f.s, sample.p, None).0), sample.n) > 0.0 { Same } else { Opposite }
             }
         }
     }
@@ -379,7 +378,7 @@ impl Pipeline<'_> {
             let s = self.st.f[f.i()].s;
             let Some(pc) = self.st.pcurve(S::new(Kind::Edge, e), s) else { continue };
             let intrinsic_rev = u.rev != f.rev();
-            let c2 = if intrinsic_rev && pc[1] != NONE { pc[1] } else { pc[0] };
+            let c2 = used_pcurve(pc, intrinsic_rev);
             let q = eval::curve2(&self.st.g, c2, tm);
             let se = eval::surf(&self.st.g, s, q[0][0], q[0][1]);
             let mut n = unit(eval::normal(&se), 1e-300).unwrap_or(x);
@@ -424,7 +423,7 @@ struct EdgeUse {
 
 
 /// A face's normal, away from the material.
-fn outward(st: &Store, f: &FInfo, uv: V2) -> V3 {
+pub(crate) fn outward(st: &Store, f: &FInfo, uv: V2) -> V3 {
     let n = unit(eval::normal(&eval::surf(&st.g, f.s, uv[0], uv[1])), 1e-300).unwrap_or([0.0; 3]);
     scale(n, if f.f.rev() { -1.0 } else { 1.0 })
 }

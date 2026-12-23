@@ -88,7 +88,7 @@ impl Rebuild<'_> {
         for n in &self.net.edges {
             let mut both = [S::NONE; 2];
             for side in 0..2 {
-                let [a, b] = n.ends(st).map(|v| self.plan.corner(v, n.faces[side].f));
+                let [a, b] = self.plan.corners_of(st, n, side);
                 let (a, b) = (self.vertex(st, or_decline(a)?)?, self.vertex(st, or_decline(b)?)?);
                 both[side] = match &n.shape {
                     Shape::Line(_) => build::line_edge(st, a, b)?,
@@ -117,8 +117,7 @@ impl Rebuild<'_> {
             // on curved faces it keeps its pcurves (a part of the same curve)
             let old = S::new(Kind::Edge, x);
             let mut surfaces: Vec<u32> = self.net.uses_of(old).iter().filter(|u| !is_plane(st, u.f)).map(|u| st.f[u.f.i()].s).collect();
-            crate::math::sort_by(&mut surfaces, |a, b| a < b);
-            surfaces.dedup();
+            sort_dedup(&mut surfaces);
             for s in surfaces {
                 if let Some(pc) = st.pcurve(old, s) {
                     st.add_pcurve(new, s, pc)?;
@@ -428,7 +427,7 @@ fn ball(st: &mut Store, centre: V3, r: f64, points: [V3; 3], pole: S, around: &m
 /// A face on a new surface within the loop `around` (either way round), its normal at the
 /// point `middle` of it the way `out` points (away from the material).
 fn new_face(st: &mut Store, surface: u32, mut around: Vec<S>, middle: V3, out: V3, plane: bool) -> R<S> {
-    let normal = or_decline(normal_near(st, surface, middle))?;
+    let normal = or_decline(st.g.normal_near(surface, middle))?;
     if dot(loop_area(st, &around), normal) < 0.0 {
         around = around.iter().rev().map(|x| x.flip()).collect();
     }

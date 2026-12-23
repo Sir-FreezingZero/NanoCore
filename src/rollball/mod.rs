@@ -35,8 +35,6 @@ use surface::*;
 /// faces (to check it on edges with exact answers).
 pub static FORCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-const ANYWHERE: [f64; 4] = [-1e9, 1e9, -1e9, 1e9];
-
 /// One side of the edge: the face use and its surface.
 #[derive(Clone, Copy)]
 struct Side {
@@ -200,10 +198,7 @@ impl Rolling {
         let row = |v: V3| [v[0], v[1], v[2], 0.0];
         let w = solve4(&mut [row(n[0]), row(n[1]), row(a.d), [0.0, 0.0, 0.0, 1.0]], &mut [-self.s * r, -self.s * r, 0.0, 0.0])?;
         let c = add(a.p, [w[0], w[1], w[2]]);
-        let foot = |k: usize| {
-            let (u, v, _) = eval::invert(&st.g, self.sides[k].s, madd(c, n[k], self.s * r), Some(a.x[k]), ANYWHERE);
-            [u, v]
-        };
+        let foot = |k: usize| st.g.nearest(self.sides[k].s, madd(c, n[k], self.s * r), Some(a.x[k])).0;
         Some(self.near([foot(0), foot(1)], a.x))
     }
 
@@ -235,8 +230,7 @@ impl Rolling {
     /// The point of side k in the normal plane at a for which g is nil, from q0.
     fn foot(&self, st: &Store, k: usize, a: &Spot, q0: V3, g: &dyn Fn(V3) -> f64) -> Option<(V2, V3)> {
         let sf = self.sides[k].s;
-        let (u, v, _) = eval::invert(&st.g, sf, q0, Some(a.x[k]), ANYWHERE);
-        let mut x = [u, v];
+        let (mut x, _) = st.g.nearest(sf, q0, Some(a.x[k]));
         for _ in 0..40 {
             let e = eval::surf(&st.g, sf, x[0], x[1]);
             let f = [dot(sub(e.p, a.p), a.d), g(e.p)];
@@ -325,12 +319,7 @@ fn solve4(a: &mut [[f64; 4]; 4], b: &mut [f64; 4]) -> Option<[f64; 4]> {
 fn params_on(st: &Store, faces: &[EUse; 2], e: S, t: f64) -> Option<Params> {
     let of = |u: &EUse| {
         let pc = st.pcurve(e, st.f[u.f.i()].s)?;
-        Some(eval::curve2_pt(&st.g, used_pcurve(u, pc), t))
+        Some(eval::curve2_pt(&st.g, used_pcurve(pc, u.rev), t))
     };
     Some([of(&faces[0])?, of(&faces[1])?])
-}
-
-/// The pcurve an edge has as a face uses it (a seam has two).
-fn used_pcurve(u: &EUse, pc: [u32; 2]) -> u32 {
-    if u.rev && pc[1] != NONE { pc[1] } else { pc[0] }
 }

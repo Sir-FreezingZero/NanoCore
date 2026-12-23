@@ -394,6 +394,12 @@ pub fn sort_dedup_u64(v: &mut alloc::vec::Vec<u64>) {
     v.dedup();
 }
 
+/// Sorts numbers and removes duplicates.
+pub fn sort_dedup(v: &mut alloc::vec::Vec<u32>) {
+    sort_by(v, |a, b| a < b);
+    v.dedup();
+}
+
 /// Index of the first element >= k in a sorted slice.
 pub fn lower_bound(v: &[u64], k: u64) -> usize {
     let (mut lo, mut hi) = (0, v.len());

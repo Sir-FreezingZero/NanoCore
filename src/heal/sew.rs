@@ -136,13 +136,12 @@ impl Sewing<'_> {
         let ed = self.st.e[e.i()];
         let [a, b] = ed.v.map(|v| self.vertex(v));
         let key = (a.min(b) as u64) << 32 | a.max(b) as u64;
-        let middle = |st: &Store, ed: &Edge| eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
-        let m = middle(self.st, &ed);
+        let m = self.st.middle_of(&ed);
         let known = self.edges.iter().find(|r| r.0 == key && dist(r.2, m) <= self.tol + ed.tol + self.st.e[r.1.i()].tol).map(|r| r.1);
         let new = match known {
             Some(c) => {
                 let cd = self.st.e[c.i()];
-                let d = dist(middle(self.st, &cd), m);
+                let d = dist(self.st.middle_of(&cd), m);
                 if d > cd.tol {
                     self.st.set_tol(c, d * 1.01);
                 }
@@ -206,7 +205,7 @@ impl Sewing<'_> {
     fn shrunk(&self, e: S) -> bool {
         let ed = self.st.e[e.i()];
         let [a, b] = ed.v.map(|v| self.vertex(v));
-        ed.c != NONE && ed.v[0] != ed.v[1] && a == b && dist(eval::curve_pt(&self.st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])), self.st.v[a as usize].p) <= self.tol
+        ed.c != NONE && ed.v[0] != ed.v[1] && a == b && dist(self.st.middle_of(&ed), self.st.v[a as usize].p) <= self.tol
     }
 
     /// Gives the edge `new` that takes the place of `old` its pcurves on that one's surface s.
@@ -245,7 +244,7 @@ impl Sewing<'_> {
         // sides of a closed surface's seam, given as two edges), it is a seam, each direction
         // of use with its own pcurve
         let (Some(given), NONE) = (given, have[1]) else { return Ok(()) };
-        let lift = if old.rev() && given[1] != NONE { given[1] } else { given[0] };
+        let lift = used_pcurve(given, old.rev());
         if let Some(c) = carry(self.st, new.fwd(), s, lift, old, same, self.tol)? {
             let (a, b) = (eval::curve2_pt(&self.st.g, c, nd.t[0]), eval::curve2_pt(&self.st.g, have[0], nd.t[0]));
             if (0..2).any(|k| abs(a[k] - b[k]) > if period[k] > 0.0 { 0.5 * period[k] } else { 1e-6 * (1.0 + abs(a[k]) + abs(b[k])) }) {

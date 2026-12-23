@@ -57,14 +57,8 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
         let s = st.g.plane(f)?;
         faces.push(build::face_auto(st, s, &[w], 0.0)?);
     }
-    let sh = st.shell(&faces)?;
-    let sh = if mass::volume(st, sh)? < 0.0 {
-        let fl: Vec<S> = faces.iter().map(|f| f.flip()).collect();
-        st.shell(&fl)?
-    } else {
-        sh
-    };
-    st.solid(&[sh])
+    let shell = build::outward_shell(st, &faces)?;
+    st.solid(&[shell])
 }
 
 /// The planes (outward normal, height along it) of the three faces at a corner of treated

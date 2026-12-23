@@ -15,12 +15,12 @@
 
 use crate::boolean::{self, Op};
 use crate::build;
-use crate::err::{fail, Code, R};
+use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
 use crate::geom::Surf;
 use crate::mass;
 use crate::math::*;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{holds, ids, Kind, Store, S};
 use alloc::vec::Vec;
 
 /// Solid `s` without `faces`, healed by its remaining faces.
@@ -34,7 +34,7 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         st.chk(f, Some(Kind::Face))?;
         match all.iter().find(|x| id(**x) == id(f)) {
             Some(&u) => {
-                if !rm.iter().any(|x| id(*x) == id(u)) {
+                if !holds(&rm, u) {
                     rm.push(u);
                 }
             }
@@ -45,8 +45,7 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         return Ok(s);
     }
     // edges of each face (as indices)
-    let edges = |st: &Store, f: S| -> Vec<u32> { st.explore(f, Kind::Edge).iter().map(|e| e.idx()).collect() };
-    let fe: Vec<Vec<u32>> = all.iter().map(|&f| edges(st, f)).collect();
+    let fe: Vec<Vec<u32>> = all.iter().map(|&f| ids(&st.explore(f, Kind::Edge))).collect();
     let at = |f: S| all.iter().position(|x| id(*x) == id(f)).unwrap();
     // features: removed faces connected through shared edges
     let mut group: Vec<usize> = (0..rm.len()).collect();
@@ -62,10 +61,7 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
             }
         }
     }
-    let size = {
-        let b = mass::bbox(st, s)?;
-        diagonal(&b)
-    };
+    let size = diagonal(&mass::bbox(st, s)?);
     let (mut adds, mut cuts): (Vec<S>, Vec<S>) = (Vec::new(), Vec::new());
     let mut r = s;
     let mut gs: Vec<usize> = Vec::new();
@@ -85,7 +81,7 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         }
         let mut nbrs: Vec<S> = Vec::new();
         for (i, f) in all.iter().enumerate() {
-            if !feat.iter().any(|x| id(*x) == id(*f)) && fe[i].iter().any(|e| fedges.contains(e)) {
+            if !holds(&feat, *f) && fe[i].iter().any(|e| fedges.contains(e)) {
                 nbrs.push(*f);
             }
         }
@@ -94,10 +90,8 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         }
         // grown a little first (curved neighbours a quarter turn across the gap), then,
         // if that closes no cell, all the way round
-        let (a, c) = match feature(st, s, &feat, &nbrs, &fedges, tol, size, true) {
-            Ok(x) => x,
-            Err(_) => feature(st, s, &feat, &nbrs, &fedges, tol, size, false)?,
-        };
+        let mut cells = |limited| feature(st, s, &feat, &nbrs, &fedges, tol, size, limited);
+        let (a, c) = cells(true).or_else(|_| cells(false))?;
         let mark = st.mark();
         match swap(st, r, &feat, &a, &c, &fedges, tol, size) {
             Ok(x) => {
@@ -110,14 +104,10 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         cuts.extend(c);
     }
     if !adds.is_empty() {
-        let mut a = alloc::vec![r];
-        a.extend_from_slice(&adds);
-        r = boolean::boolean(st, Op::Fuse, &a, 0.0)?;
+        r = boolean::boolean_on(st, Op::Fuse, r, &adds)?;
     }
     if !cuts.is_empty() {
-        let mut a = alloc::vec![r];
-        a.extend_from_slice(&cuts);
-        r = boolean::boolean(st, Op::Cut, &a, 0.0)?;
+        r = boolean::boolean_on(st, Op::Cut, r, &cuts)?;
     }
     let r = crate::heal::unify(st, r)?;
     // the removed faces are gone: no face of the result lies on a removed face's surface
@@ -129,7 +119,7 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
     let mut gone: Vec<u32> = Vec::new();
     for f in &rm {
         let x = st.f[f.i()].s;
-        if !all.iter().any(|g| !rm.iter().any(|f| id(*f) == id(*g)) && same(st, st.f[g.i()].s, x)) {
+        if !all.iter().any(|g| !holds(&rm, *g) && same(st, st.f[g.i()].s, x)) {
             gone.push(x);
         }
     }
@@ -148,9 +138,9 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
 /// out as the cells say.
 #[allow(clippy::too_many_arguments)]
 fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32], tol: f64, size: f64) -> R<S> {
-    let fsurf: Vec<u32> = feat.iter().map(|f| st.f[f.i()].s).collect();
+    let fsurf = st.surfaces(feat);
     let mut faces: Vec<S> = mass::face_uses(st, r);
-    faces.retain(|f| !feat.iter().any(|x| x.idx() == f.idx()));
+    faces.retain(|f| !holds(feat, *f));
     let mut fedges = fedges.to_vec();
     // a whole face of the solid that is a cell's side too (the other half of a fillet
     // split in two) goes with the feature
@@ -166,7 +156,7 @@ fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32]
             };
             for k in 0..faces.len() {
                 if same(st, faces[k])? {
-                    fedges.extend(st.explore(faces[k], Kind::Edge).iter().map(|e| e.idx()));
+                    fedges.extend(ids(&st.explore(faces[k], Kind::Edge)));
                     faces.remove(k);
                     gone.push(f.idx());
                     break;
@@ -190,7 +180,7 @@ fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32]
             ps.extend(boolean::inner_point(&fi).map(|x| eval::point(&st.g, fi.s, x[0], x[1])));
             for e in st.explore(*f, Kind::Edge) {
                 let ed = st.e[e.i()];
-                if ed.c != crate::err::NONE && !fedges.contains(&e.idx()) {
+                if ed.c != NONE && !fedges.contains(&e.idx()) {
                     ps.extend(spread(ed.t[0], ed.t[1], 6)[1..6].iter().map(|t| eval::curve_pt(&st.g, ed.c, *t)));
                 }
             }
@@ -234,8 +224,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     let w = diagonal(&b).max(1e-3 * size) + 100.0 * tol;
     let lo = [b[0] - w, b[1] - w, b[2] - w];
     let dx = [b[3] - b[0] + 2.0 * w, b[4] - b[1] + 2.0 * w, b[5] - b[2] + 2.0 * w];
-    let fr = Frame::new(lo, [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).unwrap();
-    let bx = build::make_box(st, fr, dx[0], dx[1], dx[2])?;
+    let bx = build::make_box(st, Frame { o: lo, ..Frame::WORLD }, dx[0], dx[1], dx[2])?;
     let center = [lo[0] + 0.5 * dx[0], lo[1] + 0.5 * dx[1], lo[2] + 0.5 * dx[2]];
     let reach = len(dx);
     let mut tools: Vec<S> = feat.to_vec();
@@ -250,23 +239,22 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         at_tool.push(1 + tools.len());
         tools.push(extended(st, a, center, reach, fedges, limited)?);
     }
-    let mut args = alloc::vec![bx];
-    args.extend_from_slice(&tools);
+    let args = [&[bx], &tools[..]].concat();
     // a feature face tangent to a neighbour all along the edges they share (a fillet's
     // border) meets its extension there only: that pair is not traced surface with
     // surface (tangential contact is where tracing is slowest and least sure)
     let mut skip: Vec<(usize, usize)> = Vec::new();
     for (i, &f) in feat.iter().enumerate() {
         for (k, &a) in nbrs.iter().enumerate() {
-            if tangent_along(st, f, a, tol)? && !skip.contains(&(1 + i, at_tool[k])) {
+            if tangent_along(st, f, a)? && !skip.contains(&(1 + i, at_tool[k])) {
                 skip.push((1 + i, at_tool[k]));
             }
         }
     }
     let cells = boolean::boolean_skip(st, Op::Cells, &args, 0.0, &skip)?;
     // the box's and the feature's surfaces tell the cells apart
-    let bsurf: Vec<u32> = st.explore(bx, Kind::Face).iter().map(|f| st.f[f.i()].s).collect();
-    let fsurf: Vec<u32> = feat.iter().map(|f| st.f[f.i()].s).collect();
+    let bsurf = st.surfaces(&st.explore(bx, Kind::Face));
+    let fsurf = st.surfaces(feat);
     // the neighbours as they are, to tell their own pieces from their extensions
     let mut ninfo: Vec<boolean::FInfo> = Vec::new();
     for &a in nbrs {
@@ -283,7 +271,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         let Some(&ff) = uses.iter().find(|f| fsurf.contains(&st.f[f.i()].s)) else { continue };
         // a point just inside the cell, off a feature face: in the solid or not
         let fi = boolean::finfo(st, ff, 0, tol)?;
-        let uv = boolean::inner_point(&fi).ok_or(crate::err::Error::new(Code::Topology, ff.0, 0.0))?;
+        let uv = boolean::inner_point(&fi).ok_or(Error::new(Code::Topology, ff.0, 0.0))?;
         let e = eval::surf(&st.g, fi.s, uv[0], uv[1]);
         let n = scale(unit(eval::normal(&e), 1e-300).unwrap_or([0.0, 0.0, 1.0]), if ff.rev() { -1.0 } else { 1.0 });
         let mut side = 2;
@@ -315,19 +303,16 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
             }
             let pi = boolean::finfo(st, f, 0, tol)?;
             let Some(uv) = boolean::inner_point(&pi) else { continue };
-            let pe = eval::surf(&st.g, pi.s, uv[0], uv[1]);
-            let np = scale(unit(eval::normal(&pe), 1e-300).unwrap_or([0.0; 3]), if f.rev() { -1.0 } else { 1.0 });
+            let (p, np) = (eval::point(&st.g, pi.s, uv[0], uv[1]), boolean::outward(st, &pi, uv));
             let mut on: Option<(bool, f64)> = None;
             for ni in &ninfo {
-                let (u, v, d) = eval::invert(&st.g, ni.s, pe.p, None, [-1e9, 1e9, -1e9, 1e9]);
-                if d > 10.0 * tol {
+                let (uv, off) = st.g.nearest(ni.s, p, None);
+                if off > 10.0 * tol {
                     continue;
                 }
-                let ne = eval::surf(&st.g, ni.s, u, v);
-                let na = scale(unit(eval::normal(&ne), 1e-300).unwrap_or([0.0; 3]), if ni.f.rev() { -1.0 } else { 1.0 });
-                let own = boolean::in_face(st, ni, [u, v], pe.p, tol) == 1;
+                let own = boolean::in_face(st, ni, uv, p, tol) == 1;
                 if on.is_none() || own {
-                    on = Some((!own, dot(np, na)));
+                    on = Some((!own, dot(np, boolean::outward(st, ni, uv))));
                 }
             }
             let Some((ext, c)) = on else { continue };
@@ -415,13 +400,13 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bo
             let mut grow = [false; 4];
             let ap = [0.1, 0.3, 0.5, 0.7, 0.9];
             for e in st.explore(a, Kind::Edge) {
-                if !fedges.contains(&e.idx()) || st.e[e.i()].c == crate::err::NONE {
+                if !fedges.contains(&e.idx()) || st.e[e.i()].c == NONE {
                     continue;
                 }
                 let ed = st.e[e.i()];
                 let mut on = [true; 4];
                 for x in ap.iter() {
-                    let p = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * x);
+                    let p = st.point_along(&ed, *x);
                     let (u, v, _) = eval::invert(&st.g, s, p, Some([0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])]), b);
                     let q = [u, v];
                     for k in 0..4 {
@@ -453,15 +438,7 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bo
                     b[2] = b[2].max(-0.5 * PI);
                     b[3] = b[3].min(0.5 * PI);
                 }
-                Surf::Cone { r, a: ang, .. } => {
-                    // not past the apex (v = -r / sin a)
-                    let apex = -r / sin(ang);
-                    if apex <= fi.uvb[2] {
-                        b[2] = b[2].max(apex);
-                    } else {
-                        b[3] = b[3].min(apex);
-                    }
-                }
+                Surf::Cone { r, a: ang, .. } => up_to_apex(&mut b, r, ang, fi.uvb[2]),
                 _ => {}
             }
             Some(patch(st, s, b)?)
@@ -482,12 +459,7 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bo
                 Surf::Cone { r, a: ang, .. } => {
                     b[2] /= cos(ang);
                     b[3] /= cos(ang);
-                    let apex = -r / sin(ang);
-                    if apex <= fi.uvb[2] {
-                        b[2] = b[2].max(apex);
-                    } else {
-                        b[3] = b[3].min(apex);
-                    }
+                    up_to_apex(&mut b, r, ang, fi.uvb[2]);
                 }
                 Surf::Torus { .. } => (b[2], b[3]) = (fi.uvb[2], fi.uvb[2] + TAU),
                 _ => {}
@@ -497,6 +469,17 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bo
         _ => None,
     };
     Ok(out.unwrap_or(a))
+}
+
+/// The (u, v) box b on a cone (radius r at v = 0, half angle ang) ended at the apex, on the side
+/// of it that the face starting at v0 is on.
+fn up_to_apex(b: &mut [f64; 4], r: f64, ang: f64, v0: f64) {
+    let apex = -r / sin(ang);
+    if apex <= v0 {
+        b[2] = b[2].max(apex);
+    } else {
+        b[3] = b[3].min(apex);
+    }
 }
 
 /// Face a goes (nearly) all the way round its surface: its (u, v) box spans more than
@@ -527,103 +510,71 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
         Ok(x)
     };
     let c = [corner(st, b[0], b[2])?, corner(st, b[1], b[2])?, corner(st, b[1], b[3])?, corner(st, b[0], b[3])?];
-    // the circle through the points of v = const (u from u0 to u1), or of u = const
-    let along_u = |st: &mut Store, v: f64, va: S, vb: S| -> R<Option<S>> {
-        let (fr, rad) = match sv {
-            Surf::Cyl { f, r } => (Frame { o: madd(f.o, f.z, v), x: f.x, z: f.z }, r),
-            Surf::Cone { f, r, a } => (Frame { o: madd(f.o, f.z, v * cos(a)), x: f.x, z: f.z }, r + v * sin(a)),
-            Surf::Sphere { f, r } => (Frame { o: madd(f.o, f.z, r * sin(v)), x: f.x, z: f.z }, r * cos(v)),
-            Surf::Torus { f, big, r } => (Frame { o: madd(f.o, f.z, r * sin(v)), x: f.x, z: f.z }, big + r * cos(v)),
+    // the circle of v = const (u from u0 to u1), at a pole or apex a degenerate edge, its pcurve
+    // closing the loop in (u, v)
+    let along_u = |st: &mut Store, v: f64, va: S, vb: S| -> R<S> {
+        let (f, h, rad) = match sv {
+            Surf::Cyl { f, r } => (f, v, r),
+            Surf::Cone { f, r, a } => (f, v * cos(a), r + v * sin(a)),
+            Surf::Sphere { f, r } => (f, r * sin(v), r * cos(v)),
+            Surf::Torus { f, big, r } => (f, r * sin(v), big + r * cos(v)),
             _ => return fail(Code::Unsupported, s, 0.0),
         };
-        // (a side that collapses to a pole or apex: a degenerate edge there, its pcurve
-        // closing the loop in (u, v))
-        if rad <= tol {
-            return Ok(Some(st.edge(crate::err::NONE, b[0], b[1], va, vb, 0.0)?));
-        }
-        Ok(Some(build::arc_edge(st, fr, rad, b[0], b[1], va, vb)?))
+        if rad <= tol { st.edge(NONE, b[0], b[1], va, vb, 0.0) } else { build::arc_edge(st, Frame { o: madd(f.o, f.z, h), ..f }, rad, b[0], b[1], va, vb) }
     };
+    // the line or circle of u = const
     let along_v = |st: &mut Store, u: f64, va: S, vb: S| -> R<Option<S>> {
         // ends at one vertex: a side of no length, except a torus's meridian all the way
         // round (a closed circle, the seam of a patch that is whole in v)
         if va == vb && !(matches!(sv, Surf::Torus { .. }) && b[3] - b[2] >= TAU * (1.0 - 1e-12)) {
             return Ok(None);
         }
-        let (o, z) = match sv {
-            Surf::Cyl { .. } | Surf::Cone { .. } => return Ok(Some(build::line_edge(st, va, vb)?)),
-            Surf::Sphere { f, .. } | Surf::Torus { f, .. } => (f.o, f.z),
+        let out = |f: &Frame| add(scale(f.x, cos(u)), scale(f.y(), sin(u)));
+        let (f, o, rad) = match sv {
+            Surf::Cyl { .. } | Surf::Cone { .. } => return build::line_edge(st, va, vb).map(Some),
+            Surf::Sphere { f, r } => (f, f.o, r),
+            Surf::Torus { f, big, r } => (f, madd(f.o, out(&f), big), r),
             _ => return fail(Code::Unsupported, s, 0.0),
         };
-        let (fx, fy) = match sv {
-            Surf::Sphere { f, .. } | Surf::Torus { f, .. } => (f.x, f.y()),
-            _ => unreachable!(),
-        };
-        let dir = add(scale(fx, cos(u)), scale(fy, sin(u)));
-        let (o, rad) = match sv {
-            Surf::Sphere { r, .. } => (o, r),
-            Surf::Torus { big, r, .. } => (madd(o, dir, big), r),
-            _ => unreachable!(),
-        };
-        // a circle in the plane of dir and the axis, its angle v measured from dir
-        let fr = Frame { o, x: dir, z: cross(dir, z) };
-        Ok(Some(build::arc_edge(st, fr, rad, b[2], b[3], va, vb)?))
+        // a circle in the plane of the way out and the axis, its angle v measured from the
+        // former
+        let x = out(&f);
+        build::arc_edge(st, Frame { o, x, z: cross(x, f.z) }, rad, b[2], b[3], va, vb).map(Some)
     };
     // each side with its exact pcurve, on the rectangle's own branch: a side along u at
     // v runs over the arc's angle u; one along v at u over v (the arc's angle, or the
-    // line's length from v0)
-    let mut es: Vec<S> = Vec::new();
-    let line_v = matches!(sv, Surf::Cyl { .. } | Surf::Cone { .. });
-    let side = |st: &mut Store, es: &mut Vec<S>, e: Option<S>, rev: bool, at: f64, along_u_dir: bool, from: f64| -> R<()> {
-        let Some(e) = e else { return Ok(()) };
-        let t0 = st.e[e.i()].t[0];
-        // (along v: a line's length runs from v0, an arc's angle is v itself)
-        let c2 = if along_u_dir { st.g.line2([0.0, at], [1.0, 0.0])? } else { st.g.line2([at, if line_v { from - t0 } else { 0.0 }], [0.0, 1.0])? };
-        st.add_pcurve(e, s, [c2, crate::err::NONE])?;
-        es.push(e.xor(rev));
-        Ok(())
+    // line's length from v0). A direction spanning a whole period closes on a seam: its two
+    // sides are one edge, used both ways, with a pcurve for each side
+    let straight = matches!(sv, Surf::Cyl { .. } | Surf::Cone { .. });
+    let add_side = |st: &mut Store, e: S, along_u: bool, at: f64, other: Option<f64>| -> R<()> {
+        let start = if straight { b[2] - st.e[e.i()].t[0] } else { 0.0 };
+        let mut line = |at: f64| if along_u { st.g.line2([0.0, at], [1.0, 0.0]) } else { st.g.line2([at, start], [0.0, 1.0]) };
+        let pair = [line(at)?, other.map_or(Ok(NONE), line)?];
+        st.add_pcurve(e, s, pair)
     };
-    let vfrom = if line_v { b[2] } else { 0.0 };
-    // a direction spanning a whole period closes on a seam: its two sides are one edge,
-    // used both ways, with a pcurve for each side
     let per = eval::periods(&st.g, s);
     let whole = |k: usize| per[k] > 0.0 && b[2 * k + 1] - b[2 * k] >= per[k] * (1.0 - 1e-12);
+    let mut es: Vec<S> = Vec::new();
     let e0 = along_u(st, b[2], c[0], c[1])?;
-    if whole(1) {
-        if let Some(e) = e0 {
-            let (p0, p1) = (st.g.line2([0.0, b[2]], [1.0, 0.0])?, st.g.line2([0.0, b[3]], [1.0, 0.0])?);
-            st.add_pcurve(e, s, [p0, p1])?;
-            es.push(e);
-        }
-    } else {
-        side(st, &mut es, e0, false, b[2], true, 0.0)?;
-    }
+    add_side(st, e0, true, b[2], whole(1).then_some(b[3]))?;
+    es.push(e0);
     let e1 = along_v(st, b[1], c[1], c[2])?;
-    if whole(0) {
-        if let Some(e) = e1 {
-            let t0 = st.e[e.i()].t[0];
-            let o = if line_v { vfrom - t0 } else { 0.0 };
-            let (p1, p0) = (st.g.line2([b[1], o], [0.0, 1.0])?, st.g.line2([b[0], o], [0.0, 1.0])?);
-            st.add_pcurve(e, s, [p1, p0])?;
-            es.push(e);
-        }
-    } else {
-        side(st, &mut es, e1, false, b[1], false, vfrom)?;
+    if let Some(e) = e1 {
+        add_side(st, e, false, b[1], whole(0).then_some(b[0]))?;
+        es.push(e);
     }
     if whole(1) {
-        if let Some(e) = e0 {
-            es.push(e.xor(true));
-        }
+        es.push(e0.flip());
     } else {
         let e = along_u(st, b[3], c[3], c[2])?;
-        side(st, &mut es, e, true, b[3], true, 0.0)?;
+        add_side(st, e, true, b[3], None)?;
+        es.push(e.flip());
     }
     if whole(0) {
-        if let Some(e) = e1 {
-            es.push(e.xor(true));
-        }
-    } else {
-        let e = along_v(st, b[0], c[0], c[3])?;
-        side(st, &mut es, e, true, b[0], false, vfrom)?;
+        es.extend(e1.map(|e| e.flip()));
+    } else if let Some(e) = along_v(st, b[0], c[0], c[3])? {
+        add_side(st, e, false, b[0], None)?;
+        es.push(e.flip());
     }
     let w = st.wire(&es)?;
     st.face(s, &[w], 0.0)
@@ -631,23 +582,19 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
 
 /// Faces f and a share at least one edge, and their surfaces are tangent all along the
 /// edges they share (normals parallel at sample points).
-fn tangent_along(st: &Store, f: S, a: S, tol: f64) -> R<bool> {
-    let ea: Vec<u32> = st.explore(a, Kind::Edge).iter().map(|e| e.idx()).collect();
+fn tangent_along(st: &Store, f: S, a: S) -> R<bool> {
+    let ea = st.explore(a, Kind::Edge);
     let (sf, sa) = (st.f[f.i()].s, st.f[a.i()].s);
     let mut any = false;
     for e in st.explore(f, Kind::Edge) {
-        if !ea.contains(&e.idx()) || st.e[e.i()].c == crate::err::NONE {
+        if !holds(&ea, e) || st.e[e.i()].c == NONE {
             continue;
         }
         any = true;
         let ed = st.e[e.i()];
         for x in [0.2, 0.5, 0.8] {
-            let p = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * x);
-            let n = |s: u32| {
-                let (u, v, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
-                unit(eval::normal(&eval::surf(&st.g, s, u, v)), 1e-300)
-            };
-            match (n(sf), n(sa)) {
+            let p = st.point_along(&ed, x);
+            match (st.g.normal_near(sf, p), st.g.normal_near(sa, p)) {
                 // (to 1e-4 rad: fillets read from files are B-spline approximations,
                 // tangent only to about 1e-5)
                 (Some(x), Some(y)) if len(cross(x, y)) <= 1e-4 => {}
@@ -655,7 +602,6 @@ fn tangent_along(st: &Store, f: S, a: S, tol: f64) -> R<bool> {
             }
         }
     }
-    let _ = tol;
     Ok(any)
 }
 

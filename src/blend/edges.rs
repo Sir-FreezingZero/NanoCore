@@ -47,8 +47,7 @@ pub(super) fn plane_of(st: &Store, f: S) -> Option<(V3, f64)> {
 pub(crate) fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
     let s = st.f[u.f.i()].s;
     let pc = st.pcurve(e, s).ok_or(Error::new(Code::Geometry, e.0, s as f64))?;
-    let c2 = if u.rev && pc[1] != NONE { pc[1] } else { pc[0] };
-    let q = eval::curve2(&st.g, c2, t);
+    let q = eval::curve2(&st.g, used_pcurve(pc, u.rev), t);
     let se = eval::surf(&st.g, s, q[0][0], q[0][1]);
     let mut n = unit(eval::normal(&se), 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 0.0))?;
     if u.f.rev() {
@@ -79,15 +78,9 @@ pub(super) fn leaving(st: &Store, e: S, t: f64) -> V3 {
     if t == ed.t[0] { d } else { scale(d, -1.0) }
 }
 
-/// Unit normal of surface s at its point nearest p.
-pub(super) fn normal_near(st: &Store, s: u32, p: V3) -> Option<V3> {
-    let (u, v, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
-    unit(eval::normal(&eval::surf(&st.g, s, u, v)), 1e-300)
-}
-
 /// The outward normal of face use f at its point nearest p.
 pub(super) fn face_normal(st: &Store, f: S, p: V3) -> Option<V3> {
-    let n = normal_near(st, st.f[f.i()].s, p)?;
+    let n = st.g.normal_near(st.f[f.i()].s, p)?;
     Some(if f.rev() { scale(n, -1.0) } else { n })
 }
 
@@ -113,7 +106,7 @@ pub(super) fn one_surface(st: &Store, solid: S, f: S) -> Vec<S> {
         for border in st.explore(out[i], Kind::Edge) {
             if not_an_edge(st, solid, border) {
                 for g in mass::face_uses(st, solid) {
-                    if !out.iter().any(|x| x.idx() == g.idx()) && st.explore(g, Kind::Edge).iter().any(|x| x.idx() == border.idx()) {
+                    if !holds(&out, g) && st.touches(g, border) {
                         out.push(g);
                     }
                 }
@@ -165,12 +158,12 @@ pub(super) fn tangent_chains_from(st: &Store, solid: S, edges: &[S], from: u32) 
         let e = sel[k];
         k += 1;
         let ed = st.e[e.i()];
-        let fe: Vec<u32> = edge_faces(st, solid, e)?.iter().map(|u| u.f.idx()).collect();
+        let fe = edge_faces(st, solid, e)?.map(|u| u.f.idx());
         for (end, t) in [(ed.v[0], ed.t[0]), (ed.v[1], ed.t[1])] {
             let d = leaving(st, e, t);
             for &o in &all {
                 let od = st.e[o.i()];
-                if sel.iter().any(|x| x.idx() == o.idx()) || !od.v.contains(&end) || od.c < from || not_an_edge(st, solid, o) {
+                if holds(&sel, o) || !od.v.contains(&end) || od.c < from || not_an_edge(st, solid, o) {
                     continue;
                 }
                 // (going on, not back: at a cusp two edges leave the vertex the same way)
@@ -206,7 +199,7 @@ pub(super) fn refind(st: &Store, solid: S, geo: &[(u32, [f64; 2])], rad: f64) ->
         if ed.c == NONE {
             continue;
         }
-        let ps = [0.2, 0.5, 0.8].map(|k| eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * k));
+        let ps = [0.2, 0.5, 0.8].map(|k| st.point_along(&ed, k));
         let on = geo.iter().any(|(c, t)| ps.iter().all(|p| {
             let (u, d) = eval::project_curve(&st.g, *c, t[0], t[1], *p);
             d <= tol && u >= min(t[0], t[1]) - 1e-9 && u <= max(t[0], t[1]) + 1e-9

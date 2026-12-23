@@ -14,7 +14,7 @@
 
 use crate::blend::{self, Blend};
 use crate::boolean::{self, Op};
-use crate::build::{oriented_shell, planar_face, M};
+use crate::build::{bytes, flat_face, oriented_shell, planar_face, M};
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
 use crate::fit;
@@ -22,15 +22,11 @@ use crate::geom::{Curve, Surf};
 use crate::mass;
 use crate::math::*;
 use crate::pcurve;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{holds, Kind, Store, S};
 use alloc::vec::Vec;
 
 mod resurface;
 pub use resurface::*;
-
-fn bytes(v: &[f64]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
 
 /// The surface at signed distance d along the natural normal (su x sv), with the same
 /// (u, v) parameterisation.
@@ -243,8 +239,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     // loops), not meeting one another
     let mut pairs: Vec<(S, S)> = Vec::new();
     let mut removed = removed.to_vec();
-    crate::math::sort_by(&mut removed, |a, b| a < b);
-    removed.dedup();
+    sort_dedup(&mut removed);
     for &r in &removed {
         let Some(&rf) = ofs.iter().find(|f| f.idx() == r) else { return Ok(None) };
         let s = st.f[rf.i()].s;
@@ -266,7 +261,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     for (i, a) in pairs.iter().enumerate() {
         let ea = st.explore(a.0, Kind::Edge);
         for b in &pairs[i + 1..] {
-            if st.explore(b.0, Kind::Edge).iter().any(|x| ea.iter().any(|y| y.idx() == x.idx())) {
+            if st.explore(b.0, Kind::Edge).iter().any(|x| holds(&ea, *x)) {
                 return Ok(None);
             }
         }
@@ -289,8 +284,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
             rims.push((rf, im, rim));
         }
     }
-    let im_ids: Vec<u32> = pairs.iter().map(|p| p.1.idx()).collect();
-    faces.extend(ifs.iter().filter(|f| !im_ids.contains(&f.idx())).map(|f| f.flip()));
+        faces.extend(ifs.iter().filter(|f| !pairs.iter().any(|p| p.1.idx() == f.idx())).map(|f| f.flip()));
     let shells = if pairs.is_empty() {
         // closed: the inner body's shell turned inside out is a void
         let a = st.shell(&ofs)?;
@@ -359,8 +353,7 @@ fn hollow_slabs(st: &mut Store, solid: S, removed: &[u32], t: f64) -> R<S> {
     }
     for v in balls {
         let p = st.v[v as usize].p;
-        let f = crate::math::Frame::new(p, [0.0, 0.0, 1.0], None).ok_or(Error::new(Code::Internal, v, 0.0))?;
-        cutters.push(crate::build::sphere(st, f, t)?);
+        cutters.push(crate::build::sphere(st, Frame { o: p, ..Frame::WORLD }, t)?);
     }
     // (the cavity does not depend on the order of the cuts, but an order can pass through
     // a shape where two cutters only just touch: then the other way round)
@@ -420,8 +413,7 @@ fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
 fn disk(st: &mut Store, f: Frame, x: V3, r: f64) -> R<S> {
     let v = st.vertex(madd(f.o, x, r), 0.0)?;
     let circle = crate::build::arc_edge(st, f, r, 0.0, TAU, v, v)?;
-    let w = st.wire(&[circle])?;
-    planar_face(st, &[w])
+    flat_face(st, &[circle])
 }
 
 /// Thicken a face or an open shell (smooth across its internal edges) by t along its
@@ -489,8 +481,7 @@ fn wall(st: &mut Store, a: S, b: S, s0: S, s1: S) -> R<S> {
     let loop_ = [a, s1, b.flip(), s0.flip()];
     let m = st.mark();
     let flat = if s0 != s1 {
-        let w = st.wire(&loop_)?;
-        planar_face(st, &[w])
+        flat_face(st, &loop_)
     } else {
         // the ring's boundary is a and b reversed; the larger one goes first (the outer
         // boundary sets the plane's normal, as the ruled wall's loop would orient it)

@@ -19,7 +19,7 @@ use crate::lineage::H;
 use crate::mass;
 use crate::math::*;
 use crate::pcurve;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{used_pcurve, Kind, Store, S};
 use alloc::vec::Vec;
 
 /// A face's new surface and the distance it moved along its outward normal (0 when the
@@ -43,8 +43,7 @@ pub(super) fn natural_normal(st: &Store, s: u32, uv: V2) -> V3 {
 
 /// uv of point p on face surface s (near `hint`).
 pub(super) fn uv_on(st: &Store, s: u32, p: V3, hint: Option<V2>) -> V2 {
-    let (u, v, _) = eval::invert(&st.g, s, p, hint, [-1e9, 1e9, -1e9, 1e9]);
-    [u, v]
+    st.g.nearest(s, p, hint).0
 }
 
 /// Point nearest x on all surfaces (signed distance functions; Gauss-Newton with
@@ -245,7 +244,7 @@ pub(super) fn side(st: &Store, e: S, u: &EUse, t: f64) -> Option<(V3, V3)> {
     let ed = st.e[e.i()];
     let s = st.f[u.f as usize].s;
     let pc = st.pcurve(e, s)?;
-    let c2 = if u.back && pc[1] != NONE { pc[1] } else { pc[0] };
+    let c2 = used_pcurve(pc, u.back);
     let q = eval::curve2_pt(&st.g, c2, t);
     let nn = natural_normal(st, s, q);
     let mut tg = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300)?;
@@ -310,7 +309,7 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
     r.collapse()?;
     r.move_edges()?;
     let faces = r.new_faces()?;
-    let shape = rebuild(r.st, shape, &mut faces.into_iter())?;
+    let shape = r.st.over_faces(shape, &mut faces.into_iter())?.ok_or(Error::new(Code::Degenerate, shape.0, 0.0))?;
     Ok(Rebuilt { shape, emap: r.edges })
 }
 
@@ -481,8 +480,7 @@ impl Resurfacing<'_> {
                 continue;
             }
             let mut left: Vec<u32> = edges.iter().flat_map(|e| self.st.e[e.i()].v).map(merged).collect();
-            crate::math::sort_by(&mut left, |a, b| a < b);
-            left.dedup();
+            sort_dedup(&mut left);
             if left.len() <= 2 {
                 self.gone_faces.push(f.idx());
             }
@@ -686,7 +684,7 @@ impl Resurfacing<'_> {
         let (sa, sb) = (self.surface(uses[0].f), self.surface(uses[1].f));
         let ends = ed.v.map(|v| self.vertex_point(v));
         // points of the old edge carried onto both new surfaces
-        let carried = |t: f64| solve_point(self.st, &[sa, sb], eval::curve_pt(&self.st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * t), self.ltol);
+        let carried = |t: f64| solve_point(self.st, &[sa, sb], self.st.point_along(&ed, t), self.ltol);
         let mut points = alloc::vec![ends[0], ends[1], carried(0.5)?];
         points.extend([1, 2, 3, 5, 6, 7].iter().filter_map(|i| carried(*i as f64 / 8.0).ok()));
         let found = self.branch_through(e, sa, sb, &points)?;
@@ -784,35 +782,5 @@ impl Resurfacing<'_> {
             out.push(Some(new.xor(f.rev())));
         }
         Ok(out)
-    }
-}
-
-/// The containers again over the new faces (None: a face that vanished).
-fn rebuild(st: &mut Store, s: S, faces: &mut dyn Iterator<Item = Option<S>>) -> R<S> {
-    Ok(rebuild_o(st, s, faces)?.ok_or(Error::new(Code::Degenerate, s.0, 0.0))?)
-}
-
-fn rebuild_o(st: &mut Store, s: S, faces: &mut dyn Iterator<Item = Option<S>>) -> R<Option<S>> {
-    match s.kind() {
-        Kind::Face => faces.next().ok_or(Error::new(Code::Internal, s.0, 0.0)),
-        Kind::Shell | Kind::Solid | Kind::Compound => {
-            let kids = st.kids(s.fwd()).to_vec();
-            let mut nk = Vec::new();
-            for k in kids {
-                if let Some(x) = rebuild_o(st, k.xor(s.rev()), faces)? {
-                    nk.push(x.xor(s.rev()));
-                }
-            }
-            if nk.is_empty() {
-                return Ok(None);
-            }
-            let r = match s.kind() {
-                Kind::Shell => st.shell(&nk)?,
-                Kind::Solid => st.solid(&nk)?,
-                _ => st.compound(&nk)?,
-            };
-            Ok(Some(r.xor(s.rev())))
-        }
-        _ => fail(Code::WrongKind, s.0, 0.0),
     }
 }

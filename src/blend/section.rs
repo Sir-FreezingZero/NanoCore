@@ -65,7 +65,12 @@ impl Sec {
 
     /// Point `[x, y]` of the section's plane in space.
     pub(super) fn place(&self, p: V2) -> V3 {
-        add(add(self.origin, scale(self.a, p[0])), scale(self.b, p[1]))
+        self.place_from(self.origin, p)
+    }
+
+    /// The same in the parallel plane whose origin is o.
+    pub(super) fn place_from(&self, o: V3, p: V2) -> V3 {
+        add(add(o, scale(self.a, p[0])), scale(self.b, p[1]))
     }
 
     /// Unit direction half way between the faces' outward normals (side 1) or against it (-1).
@@ -332,8 +337,7 @@ pub(super) fn profile_face(st: &mut Store, prof: &[ProfilePoint], lines: &[bool]
         };
         es.push(e);
     }
-    let w = st.wire(&es)?;
-    build::planar_face(st, &[w])
+    build::flat_face(st, &es)
 }
 
 /// The farthest a blend section's points lie from its edge point.

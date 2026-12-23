@@ -95,22 +95,23 @@ pub(super) fn fillet_var_raw(st: &mut Store, solid: S, e: S, r0: f64, r1: f64, l
         let vx = |st: &mut Store, p: V3| st.vertex(p, 0.0);
         let (va0, vb0, va1, vb1) = (vx(st, at(0, 0))?, vx(st, at(2, 0))?, vx(st, at(0, 3))?, vx(st, at(2, 3))?);
         let (ve0, ve1) = (vx(st, eb[0])?, vx(st, eb[3])?);
+        // a border of the patch: its curve (0 to 1), and the line it is in (u, v)
+        let border = |st: &mut Store, c: u32, v: [S; 2], o: V2, d: V2| -> R<S> {
+            let e = st.edge(c, 0.0, 1.0, v[0], v[1], 0.0)?;
+            let pc = st.g.line2(o, d)?;
+            st.add_pcurve(e, sf, [pc, NONE])?;
+            Ok(e)
+        };
         // end arcs (rows j = 0, 3) and contact curves (columns i = 0, 2)
         let mut arc = Vec::new();
-        for (j, a, b) in [(0usize, va0, vb0), (3, va1, vb1)] {
+        for (j, v) in [(0usize, [va0, vb0]), (3, [va1, vb1])] {
             let c = st.g.nurbs_curve(2, &[at(0, j), at(1, j), at(2, j)], Some(&ws), &k3)?;
-            let ae = st.edge(c, 0.0, 1.0, a, b, 0.0)?;
-            let pc = st.g.line2([0.0, j as f64 / 3.0], [1.0, 0.0])?;
-            st.add_pcurve(ae, sf, [pc, NONE])?;
-            arc.push(ae);
+            arc.push(border(st, c, v, [0.0, j as f64 / 3.0], [1.0, 0.0])?);
         }
         let mut side = Vec::new();
-        for (i, a, b) in [(0usize, va0, va1), (2, vb0, vb1)] {
-            let c = st.g.nurbs_curve(3, &[at(i, 0), at(i, 1), at(i, 2), at(i, 3)], None, &k4)?;
-            let se = st.edge(c, 0.0, 1.0, a, b, 0.0)?;
-            let pc = st.g.line2([i as f64 / 2.0, 0.0], [0.0, 1.0])?;
-            st.add_pcurve(se, sf, [pc, NONE])?;
-            side.push(se);
+        for (i, v) in [(0usize, [va0, va1]), (2, [vb0, vb1])] {
+            let c = st.g.nurbs_curve(3, &cps[i * 4..i * 4 + 4], None, &k4)?;
+            side.push(border(st, c, v, [i as f64 / 2.0, 0.0], [0.0, 1.0])?);
         }
         let wf = st.wire(&[arc[0], side[1], arc[1].flip(), side[0].flip()])?;
         let mut faces = alloc::vec![st.face(sf, &[wf], 0.0)?];
@@ -120,15 +121,12 @@ pub(super) fn fillet_var_raw(st: &mut Store, solid: S, e: S, r0: f64, r1: f64, l
             let (a, b) = if k == 0 { (va0, vb0) } else { (va1, vb1) };
             let ea = build::line_edge(st, ve, a)?;
             let eb_ = build::line_edge(st, b, ve)?;
-            let w = st.wire(&[ea, arc[k], eb_])?;
-            faces.push(build::planar_face(st, &[w])?);
+            faces.push(build::flat_face(st, &[ea, arc[k], eb_])?);
             ends.push((ea, eb_));
         }
         // strips on the two face planes
-        let w = st.wire(&[le, ends[1].0, side[0].flip(), ends[0].0.flip()])?;
-        faces.push(build::planar_face(st, &[w])?);
-        let w = st.wire(&[le, ends[1].1.flip(), side[1].flip(), ends[0].1])?;
-        faces.push(build::planar_face(st, &[w])?);
+        faces.push(build::flat_face(st, &[le, ends[1].0, side[0].flip(), ends[0].0.flip()])?);
+        faces.push(build::flat_face(st, &[le, ends[1].1.flip(), side[1].flip(), ends[0].1])?);
         let sh = build::oriented_shell(st, &mut faces, false)?;
         let tool = st.solid(&[sh])?;
         boolean(st, Op::Cut, &[solid, tool], 0.0)

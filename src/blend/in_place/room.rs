@@ -28,7 +28,7 @@ impl Net {
     /// Each contact curve goes the edge's way between its corners.
     fn contact_runs_forward(&self, st: &Store, plan: &Plan, n: &NetEdge, side: usize) -> R<()> {
         let ends = n.ends(st);
-        let [a, b] = ends.map(|v| plan.corner(v, n.faces[side].f));
+        let [a, b] = plan.corners_of(st, n, side);
         let (a, b) = (or_decline(a)?, or_decline(b)?);
         let least = 10.0 * self.tol;
         let ok = match &n.shape {
@@ -84,7 +84,7 @@ impl Net {
     fn clear_of_strip(&self, st: &Store, plan: &Plan, x: S, n: &NetEdge, l: &Line, side: usize) -> bool {
         let along = |p: V3| dot(sub(p, l.start), l.dir);
         let Some(across) = unit(sub(l.contact[side], madd(l.start, l.dir, along(l.contact[side]))), 1e-300) else { return false };
-        let [a, b] = n.ends(st).map(|v| plan.corner(v, n.faces[side].f));
+        let [a, b] = plan.corners_of(st, n, side);
         let span = [min(0.0, a.map_or(0.0, along)), max(l.length, b.map_or(l.length, along))];
         in_strip(st, x, l.start, l.dir, span, across, n.reach[side], 100.0 * self.tol) == Some(false)
     }
@@ -128,8 +128,7 @@ impl Net {
     /// The new range of every edge that is cut back.
     pub fn shortened(&self, st: &Store, plan: &Plan) -> R<Shortened> {
         let mut edges: Vec<u32> = plan.cuts.iter().map(|c| c.0 .0).collect();
-        crate::math::sort_by(&mut edges, |a, b| a < b);
-        edges.dedup();
+        sort_dedup(&mut edges);
         let mut out = Vec::new();
         for x in edges {
             let xd = st.e[x as usize];

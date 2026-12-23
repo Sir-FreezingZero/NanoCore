@@ -31,17 +31,12 @@ pub(super) fn plan(st: &Store, net: &Net) -> R<Plan> {
     let mut plan = Plan::default();
     let all = st.explore(net.solid, Kind::Edge);
     let mut vertices: Vec<u32> = net.edges.iter().flat_map(|n| n.ends(st)).collect();
-    crate::math::sort_by(&mut vertices, |a, b| a < b);
-    vertices.dedup();
+    sort_dedup(&mut vertices);
     for v in vertices {
         let edges: Vec<S> = all.iter().copied().filter(|x| st.e[x.i()].v.contains(&v)).collect();
         net.at_vertex(st, v, edges, &mut plan)?;
     }
     Ok(plan)
-}
-
-fn has(faces: &[S], f: S) -> bool {
-    faces.iter().any(|g| g.idx() == f.idx())
 }
 
 /// The angle of a point about an ellipse's frame.
@@ -123,7 +118,7 @@ impl Net {
         let mut between = 0;
         for k in 0..2 {
             let (f, g) = (n.faces[k].f, m.faces[of_m[k]].f);
-            let borders = |x: &S, sides: [S; 2]| self.blended(*x).is_none() && matches!(self.uses_of(*x)[..], [a, b] if has(&sides, a.f) && has(&sides, b.f) && has(&[a.f, b.f], f) && has(&[a.f, b.f], g));
+            let borders = |x: &S, sides: [S; 2]| self.blended(*x).is_none() && matches!(self.uses_of(*x)[..], [a, b] if holds(&sides, a.f) && holds(&sides, b.f) && holds(&[a.f, b.f], f) && holds(&[a.f, b.f], g));
             let edge = edges.iter().copied().find(|x| borders(x, [f, g]));
             plan.move_corner(v, f, q[k]);
             if f.idx() != g.idx() {
@@ -198,7 +193,7 @@ impl Net {
                 return decline();
             }
             for f in sides {
-                if !has(&faces, f) {
+                if !holds(&faces, f) {
                     faces.push(f);
                 }
             }
@@ -253,7 +248,7 @@ impl Net {
         let (Some(sn), Some(sm)) = (n.side_of(shared), m.side_of(shared)) else { return decline() };
         let wall = [n.faces[1 - sn].f, m.faces[1 - sm].f];
         let beside = self.uses_of(sharp).iter().map(|u| u.f).collect::<Vec<_>>();
-        if !wall.iter().all(|f| has(&beside, *f)) {
+        if !wall.iter().all(|f| holds(&beside, *f)) {
             return decline();
         }
         let (o, d, _) = or_decline(line_of(st, sharp))?;

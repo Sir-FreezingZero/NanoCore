@@ -49,8 +49,7 @@ impl Reach<'_> {
             return self.whole(st, tool, part, found);
         }
         // (carved, it can be in several pieces)
-        let args = [&[tool], &found.carried[..]].concat();
-        let carved = boolean(st, Op::Cut, &args, 0.0)?;
+        let carved = boolean_on(st, Op::Cut, tool, &found.carried)?;
         let pieces = st.explore(carved, Kind::Solid);
         let tool = self.at_edge(st, &pieces)?;
         let part = self.part_at_edge(st, tool)?;
@@ -66,7 +65,7 @@ impl Reach<'_> {
     fn whole(&self, st: &Store, tool: S, part: Part, found: Findings) -> R<S> {
         let ed = st.e[self.edge.i()];
         for k in 0..9 {
-            let p = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * (0.02 + 0.12 * k as f64));
+            let p = st.point_along(&ed, 0.02 + 0.12 * k as f64);
             if found.bad || classify(st, part.solid, p, 10.0 * st.tol.lin)? != 2 {
                 return self.no();
             }
@@ -83,7 +82,7 @@ impl Reach<'_> {
 
     /// Distance of a point from the surface of one of the edge's faces.
     fn off(&self, st: &Store, u: &EUse, p: V3) -> f64 {
-        eval::invert(&st.g, st.f[u.f.i()].s, p, None, [-1e9, 1e9, -1e9, 1e9]).2
+        st.g.nearest(st.f[u.f.i()].s, p, None).1
     }
 
     /// The planes the tool ends in past the edge's ends (`flush`: or in a face that ends the
@@ -108,8 +107,7 @@ impl Reach<'_> {
 
     /// Of several solids the one the middle of the edge is on.
     fn at_edge(&self, st: &Store, solids: &[S]) -> R<S> {
-        let ed = st.e[self.edge.i()];
-        let middle = eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
+        let middle = st.middle_of(&st.e[self.edge.i()]);
         solids.iter().copied().find(|s| matches!(classify(st, *s, middle, 10.0 * st.tol.lin), Ok(2))).map_or_else(|| self.no(), Ok)
     }
 
@@ -156,7 +154,7 @@ impl Reach<'_> {
         for x in st.explore(f, Kind::Edge) {
             let xd = st.e[x.i()];
             if xd.c != NONE {
-                let p = eval::curve_pt(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1]));
+                let p = st.middle_of(&xd);
                 if classify(st, self.solid, p, tol)? == 2 && classify(st, self.solid, madd(p, into, -1e-3 * size), tol)? != 2 {
                     return Ok(false);
                 }

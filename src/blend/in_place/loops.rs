@@ -82,7 +82,7 @@ pub(super) fn loop_pcurves(st: &mut Store, s: u32, lp: &[S], wrev: bool) -> R<()
     for x in lp {
         match st.pcurve(*x, s) {
             // (a seam's use against its own direction in the face goes by the second)
-            Some(c) => pc.push((if x.rev() ^ wrev && c[1] != NONE { c[1] } else { c[0] }, true)),
+            Some(c) => pc.push((used_pcurve(c, x.rev() ^ wrev), true)),
             None => {
                 if lp.iter().filter(|y| y.idx() == x.idx()).count() != 1 {
                     return decline();

@@ -30,7 +30,7 @@ use crate::isect::{self, Ss};
 use crate::lineage::H;
 use crate::mass;
 use crate::math::*;
-use crate::topo::{IdMap, Kind, Store, Tab, S};
+use crate::topo::{holds, used_pcurve, IdMap, Kind, Store, Tab, S};
 use alloc::vec::Vec;
 
 mod cut;
@@ -39,10 +39,9 @@ mod meet;
 mod rebuild;
 mod select;
 pub use face::*;
+pub(crate) use select::outward;
 
 const INF: f64 = f64::INFINITY;
-/// Everywhere on a surface.
-const ANYWHERE: [f64; 4] = [-1e9, 1e9, -1e9, 1e9];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Op {
@@ -238,6 +237,11 @@ impl Pipeline<'_> {
 /// `fuzzy` widens the tolerance for this operation only.
 pub fn boolean(st: &mut Store, op: Op, args: &[S], fuzzy: f64) -> R<S> {
     boolean_skip(st, op, args, fuzzy, &[])
+}
+
+/// `boolean` of an object with tools, at the store's tolerance.
+pub fn boolean_on(st: &mut Store, op: Op, object: S, tools: &[S]) -> R<S> {
+    boolean(st, op, &[&[object], tools].concat(), 0.0)
 }
 
 /// `boolean`, the faces of the argument pairs in `skip` not intersected surface with

@@ -357,10 +357,10 @@ pub(super) fn classify_in(st: &Store, faces: &[FInfo], p: V3, tol: f64) -> (u8, 
         }
         let mut h = None;
         if abs(isect::fval(&st.g, fi.s, p, &mut h).0) <= tol {
-            let (u, v, _) = eval::invert(&st.g, fi.s, p, h, [-1e9, 1e9, -1e9, 1e9]);
+            let (uv, _) = st.g.nearest(fi.s, p, h);
             // lenient: coincident faces agree only to within their loops' sampling, so
             // the sampled loops count here too
-            if in_face(st, fi, [u, v], p, tol) != 0 || in_poly(fi, [u, v]) {
+            if in_face(st, fi, uv, p, tol) != 0 || in_poly(fi, uv) {
                 return (2, i);
             }
         }

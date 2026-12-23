@@ -154,7 +154,7 @@ impl Rim {
         let circles = [circle(self.contact[0])?, circle(self.contact[1])?];
         let between = |f: &S| {
             let around = st.explore(*f, Kind::Edge);
-            circles.iter().all(|c| around.iter().any(|x| x.idx() == c.idx()))
+            circles.iter().all(|c| holds(&around, *c))
         };
         let face = or_decline(mass::face_uses(st, ring).into_iter().find(between))?;
         Ok((if sec.convex { face.flip() } else { face }, circles))

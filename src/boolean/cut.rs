@@ -160,7 +160,7 @@ impl Pipeline<'_> {
         for &(slot, face, v) in &self.hits {
             let e = self.edges[slot as usize].0;
             let edges = if face as usize == b { &ea } else if face as usize == a { &eb } else { continue };
-            if edges.iter().any(|x| x.idx() == e.idx()) {
+            if holds(edges, e) {
                 out.extend(on_branch(self.st.v[v as usize].p, v));
             }
         }
@@ -305,10 +305,8 @@ impl Pipeline<'_> {
             for &(pid, ..) in &self.epieces[slot as usize].clone() {
                 let pe = self.pieces[pid as usize].e;
                 let ed = self.st.e[pe.i()];
-                let m = eval::curve_pt(&self.st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
-                let fi = &self.faces[fidx as usize];
-                let (u, v, _) = eval::invert(&self.st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
-                if in_face(self.st, fi, [u, v], m, 10.0 * self.tol) != 0 && !self.inner[fidx as usize].contains(&pid) {
+                let m = self.st.middle_of(&ed);
+                if self.point_in(fidx as usize, m, 10.0 * self.tol) != 0 && !self.inner[fidx as usize].contains(&pid) {
                     self.inner[fidx as usize].push(pid);
                 }
             }

@@ -100,13 +100,13 @@ fn all_in_place(st: &mut Store, solid: S, given: &[S], b: Blend, refs: &[S], fro
             _ => return decline(),
         }
     }
-    let tags: Vec<u32> = mass::face_uses(st, solid).iter().map(|f| st.f[f.i()].tag).collect();
+    let tags = st.tags(&mass::face_uses(st, solid));
     let mut changes = Changes::default();
     // the blended edges' faces split from a neighbour on the same surface (the seams a
     // Boolean leaves) are merged with it first: a blend's strip may cross where a seam was
     let mut surfaces: Vec<u32> = Vec::new();
     for e in &edges {
-        surfaces.extend(edge_faces(st, solid, *e)?.iter().map(|x| st.f[x.f.i()].s));
+        surfaces.extend(st.surfaces(&edge_faces(st, solid, *e)?.map(|x| x.f)));
     }
     let (mut now, merged) = crate::heal::unify_sel(st, solid, Some(&surfaces))?;
     changes.replaced(st, &merged.iter().map(|&(old, new)| (S::new(Kind::Face, old), new)).collect::<Vec<_>>());
@@ -152,7 +152,7 @@ fn with_faces(st: &mut Store, solid: S, replaced: &[(S, S)], added: &[S]) -> R<S
             match replaced.iter().find(|r| r.0.idx() == f.idx()) {
                 Some((_, new)) => {
                     // (once for faces merged into one)
-                    if !faces.iter().any(|x| x.idx() == new.idx()) {
+                    if !holds(&faces, *new) {
                         faces.push(new.xor(f.rev()));
                     }
                     hit = true;

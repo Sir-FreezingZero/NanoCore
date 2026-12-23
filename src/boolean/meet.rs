@@ -109,8 +109,7 @@ impl Pipeline<'_> {
             let (t, vd) = (ed.t[k], self.st.v[ed.v[k] as usize]);
             let mut hint = None;
             if abs(isect::fval(&self.st.g, s, vd.p, &mut hint).0) <= reach + vd.tol && !hits.iter().any(|x| abs(x.t - t) < 1e-9 * (1.0 + abs(t))) {
-                let (u, v, _) = eval::invert(&self.st.g, s, vd.p, hint, ANYWHERE);
-                hits.push(isect::Hit { t, p: vd.p, uv: [u, v], tangent: false });
+                hits.push(isect::Hit { t, p: vd.p, uv: self.st.g.nearest(s, vd.p, hint).0, tangent: false });
             }
         }
         for h in hits {
@@ -124,7 +123,7 @@ impl Pipeline<'_> {
             let band = isect::band_curve_surf(&self.st.g, ed.c, h.t, s, h.uv, reach);
             let on_edge = |st: &Store, q: V3| eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], q);
             let off = |st: &Store, q: V3, vt: f64| -> Option<f64> {
-                let (a, b) = (on_edge(st, q).1, eval::invert(&st.g, s, q, None, ANYWHERE).2);
+                let (a, b) = (on_edge(st, q).1, st.g.nearest(s, q, None).1);
                 (a <= reach + vt && b <= tol + vt).then(|| a.max(b))
             };
             let (v, known) = self.vtx_meet(h.p, if band.is_finite() { band } else { reach }, &off)?;
@@ -178,8 +177,7 @@ impl Pipeline<'_> {
         let [ea, eb] = [fa, fb].map(|f| self.st.explore(f.f, Kind::Edge));
         let hits = self.hits.iter().filter(|h| {
             let e = self.edges[h.0 as usize].0;
-            let of = |edges: &[S]| edges.iter().any(|x| x.idx() == e.idx());
-            (h.1 as usize == b && of(&ea)) || (h.1 as usize == a && of(&eb))
+            (h.1 as usize == b && holds(&ea, e)) || (h.1 as usize == a && holds(&eb, e))
         });
         let known: Vec<V3> = hits.map(|h| self.st.v[h.2 as usize].p).collect();
         let (sa, sb) = (fa.s, fb.s);
@@ -244,8 +242,7 @@ impl Pipeline<'_> {
     /// Where a point near a face lies: 0 out, 1 in, 2 on the boundary.
     pub(super) fn point_in(&self, face: usize, p: V3, tol: f64) -> u8 {
         let f = &self.faces[face];
-        let (u, v, _) = eval::invert(&self.st.g, f.s, p, None, ANYWHERE);
-        in_face(self.st, f, [u, v], p, tol)
+        in_face(self.st, f, self.st.g.nearest(f.s, p, None).0, p, tol)
     }
 
     /// A vertex made where sections cross lies on an edge of one of `fs` when the

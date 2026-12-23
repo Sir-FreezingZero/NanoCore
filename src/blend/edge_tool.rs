@@ -185,8 +185,7 @@ impl<'a> EdgeTool<'a> {
             for f in one_surface(st, self.job.solid, self.faces[side].f) {
                 let fi = finfo(st, f, 0, tol)?;
                 let mid = madd(from, d, 0.5 * length);
-                let (u, v, _) = eval::invert(&st.g, fi.s, mid, None, [-1e9, 1e9, -1e9, 1e9]);
-                on |= in_face(st, &fi, [u, v], mid, tol) != 0;
+                on |= in_face(st, &fi, st.g.nearest(fi.s, mid, None).0, mid, tol) != 0;
                 for border in st.explore(f, Kind::Edge) {
                     let bd = st.e[border.i()];
                     // (edges at the blended edge's ends: its corners trim the line there)
@@ -218,10 +217,10 @@ impl<'a> EdgeTool<'a> {
         }
         let Ok(lines) = boolean(st, Op::Section, &[self.job.solid, tool], 0.0) else { return Ok(false) };
         Ok(st.explore(lines, Kind::Edge).iter().map(|x| st.e[x.i()]).filter(|x| x.c != NONE).any(|x| {
-            let mid = eval::curve_pt(&st.g, x.c, 0.5 * (x.t[0] + x.t[1]));
+            let mid = st.middle_of(&x);
             !near.iter().any(|fi| {
-                let (u, v, d) = eval::invert(&st.g, fi.s, mid, None, [-1e9, 1e9, -1e9, 1e9]);
-                d <= tol + x.tol && in_face(st, fi, [u, v], mid, tol + x.tol) != 0
+                let (uv, off) = st.g.nearest(fi.s, mid, None);
+                off <= tol + x.tol && in_face(st, fi, uv, mid, tol + x.tol) != 0
             })
         }))
     }
@@ -273,7 +272,7 @@ impl<'a> EdgeTool<'a> {
         let length = ed.t[1] - ed.t[0];
         let ends = if self.sec.convex { self.straight_convex_ends(st, d, plan, at_wall)? } else { self.straight_concave_ends(st, d, plan, tools, at_wall)? };
         let [m0, m1] = ends.beyond;
-        let start = |p: V2, along: f64| madd(add(add(madd(self.sec.origin, d, -m0), scale(self.sec.a, p[0])), scale(self.sec.b, p[1])), d, along);
+        let start = |p: V2, along: f64| madd(self.sec.place_from(madd(self.sec.origin, d, -m0), p), d, along);
         let piece = |st: &mut Store, from: f64, l: f64| -> R<S> {
             let face = profile_face(st, &self.profile, &self.lines, &|p| start(p, from))?;
             build::extrude(st, face, scale(d, l))
@@ -481,7 +480,7 @@ impl<'a> EdgeTool<'a> {
         let outline = [(q1, prof[1].1), (q2, None), (at(0.0, far), None), (at(far, far), None), (at(far, 0.0), None)];
         let half = overlap + reach + radius;
         let from = madd(sec.origin, d, dot(sub(st.v[v as usize].p, sec.origin), d) - half);
-        let face = profile_face(st, &outline, &[!matches!(self.job.blend, Blend::Fillet(_))], &|p: V2| add(add(from, scale(sec.a, p[0])), scale(sec.b, p[1])))?;
+        let face = profile_face(st, &outline, &[!matches!(self.job.blend, Blend::Fillet(_))], &|p| sec.place_from(from, p))?;
         build::extrude(st, face, scale(d, 2.0 * half))
     }
 

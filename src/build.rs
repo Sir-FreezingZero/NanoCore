@@ -185,6 +185,12 @@ pub fn face_auto(st: &mut Store, s: u32, wires: &[S], tol: f64) -> R<S> {
     Ok(f)
 }
 
+/// Planar face within one loop of edges.
+pub fn flat_face(st: &mut Store, edges: &[S]) -> R<S> {
+    let w = st.wire(edges)?;
+    planar_face(st, &[w])
+}
+
 /// Planar face from closed wires (first = outer). The plane normal is chosen so the
 /// outer wire runs counter-clockwise; inner wires are reversed if needed.
 pub fn planar_face(st: &mut Store, wires: &[S]) -> R<S> {
@@ -295,9 +301,20 @@ pub fn oriented_shell(st: &mut Store, faces: &mut [S], void: bool) -> R<S> {
     Ok(sh)
 }
 
+/// Closed shell from faces consistently oriented already, turned if it is inside out.
+pub(crate) fn outward_shell(st: &mut Store, faces: &[S]) -> R<S> {
+    let shell = st.shell(faces)?;
+    if mass::volume(st, shell)? < 0.0 {
+        let turned: Vec<S> = faces.iter().map(|f| f.flip()).collect();
+        return st.shell(&turned);
+    }
+    Ok(shell)
+}
+
 // ------------------------------------------------------------------ extrude
 
-fn bytes(v: &[f64]) -> Vec<u8> {
+/// Numbers as an operation's stored parameters.
+pub(crate) fn bytes(v: &[f64]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
@@ -395,26 +412,26 @@ pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
         let ed = st.e[e.i()];
         let tes = S::new(Kind::Edge, te.get(e.idx()).unwrap());
         let vv = |k: usize| S::new(Kind::Edge, ve.get(ed.v[k]).unwrap());
-        // surface, sign of u along t, pcurves of bottom/top edges, uv of a vertex
-        let (s, sg, pb, pt, frame) = match st.g.curves[ed.c as usize] {
+        // surface, sign of u along t, where u starts on the top edge, the frame of a plane
+        let (s, sg, top, frame) = match st.g.curves[ed.c as usize] {
             Curve::Line { o, d: ld } => {
                 let z = unit(cross(ld, d), 1e-12).ok_or(deg(2.0))?;
                 let f = Frame { o, x: ld, z };
                 let s = st.g.plane(f)?;
                 let y = f.y();
-                (s, 1.0, st.g.line2([0.0, 0.0], [1.0, 0.0])?, st.g.line2([dot(vec, ld), dot(vec, y)], [1.0, 0.0])?, Some(f))
+                (s, 1.0, [dot(vec, ld), dot(vec, y)], Some(f))
             }
             Curve::Conic { f, a, b } if a == b && abs(abs(dot(f.z, d)) - 1.0) < 1e-12 => {
                 let sg = if dot(f.z, d) > 0.0 { 1.0 } else { -1.0 };
                 let s = st.g.cylinder(Frame { o: f.o, x: f.x, z: d }, a)?;
-                (s, sg, st.g.line2([0.0, 0.0], [sg, 0.0])?, st.g.line2([0.0, l], [sg, 0.0])?, None)
+                (s, sg, [0.0, l], None)
             }
             _ => {
                 let s = st.g.extrusion(ed.c, d)?;
-                (s, 1.0, st.g.line2([0.0, 0.0], [1.0, 0.0])?, st.g.line2([0.0, l], [1.0, 0.0])?, None)
+                (s, 1.0, [0.0, l], None)
             }
         };
-        let cyl = matches!(st.g.surfs[s as usize], Surf::Cyl { .. });
+        let (pb, pt) = (st.g.line2([0.0, 0.0], [sg, 0.0])?, st.g.line2(top, [sg, 0.0])?);
         // pcurve of the vertical edge at the vertex with curve parameter t
         let vert_pc = |st: &mut Store, t: f64, k: usize| -> R<u32> {
             match frame {
@@ -422,30 +439,21 @@ pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
                     let q = f.to_local(st.v[ed.v[k] as usize].p);
                     st.g.line2([q[0], q[1]], [dot(d, f.x), dot(d, f.y())])
                 }
-                None => st.g.line2([if cyl { sg * t } else { t }, 0.0], [0.0, 1.0]),
+                None => st.g.line2([sg * t, 0.0], [0.0, 1.0]),
             }
         };
         let (p0, p1) = (vert_pc(st, ed.t[0], 0)?, vert_pc(st, ed.t[1], 1)?);
         st.add_pcurve(e, s, [pb, NONE])?;
         st.add_pcurve(tes, s, [pt, NONE])?;
-        let closed = ed.v[0] == ed.v[1];
-        let lp = if sg > 0.0 {
-            if closed {
-                st.add_pcurve(vv(0), s, [p1, p0])?;
-            } else {
-                st.add_pcurve(vv(1), s, [p1, NONE])?;
-                st.add_pcurve(vv(0), s, [p0, NONE])?;
-            }
-            [e, vv(1), tes.flip(), vv(0).flip()]
+        // the vertical edges in the order the loop takes them (one, used twice, on a closed edge)
+        let (first, second) = if sg > 0.0 { ((vv(1), p1), (vv(0), p0)) } else { ((vv(0), p0), (vv(1), p1)) };
+        if first.0 == second.0 {
+            st.add_pcurve(first.0, s, [first.1, second.1])?;
         } else {
-            if closed {
-                st.add_pcurve(vv(0), s, [p0, p1])?;
-            } else {
-                st.add_pcurve(vv(0), s, [p0, NONE])?;
-                st.add_pcurve(vv(1), s, [p1, NONE])?;
-            }
-            [e.flip(), vv(0), tes, vv(1).flip()]
-        };
+            st.add_pcurve(first.0, s, [first.1, NONE])?;
+            st.add_pcurve(second.0, s, [second.1, NONE])?;
+        }
+        let lp = [e.xor(sg < 0.0), first.0, tes.xor(sg > 0.0), second.0.flip()];
         let w = st.wire(&lp)?;
         let sf = st.face(s, &[w], 0.0)?;
         st.op_gen(op, e, sf)?;
@@ -809,8 +817,7 @@ pub fn cylinder(st: &mut Store, f: Frame, r: f64, h: f64) -> R<S> {
     }
     let v = st.vertex(f.to_world([r, 0.0, 0.0]), 0.0)?;
     let e = arc_edge(st, f, r, 0.0, TAU, v, v)?;
-    let w = st.wire(&[e])?;
-    let face = planar_face(st, &[w])?;
+    let face = flat_face(st, &[e])?;
     extrude(st, face, scale(f.z, h))
 }
 
