@@ -428,8 +428,7 @@ fn ball(st: &mut Store, centre: V3, r: f64, points: [V3; 3], pole: S, around: &m
 /// A face on a new surface within the loop `around` (either way round), its normal at the
 /// point `middle` of it the way `out` points (away from the material).
 fn new_face(st: &mut Store, surface: u32, mut around: Vec<S>, middle: V3, out: V3, plane: bool) -> R<S> {
-    let (u, v, _) = eval::invert(&st.g, surface, middle, None, [-1e9, 1e9, -1e9, 1e9]);
-    let normal = or_decline(unit(eval::normal(&eval::surf(&st.g, surface, u, v)), 1e-300))?;
+    let normal = or_decline(normal_near(st, surface, middle))?;
     if dot(loop_area(st, &around), normal) < 0.0 {
         around = around.iter().rev().map(|x| x.flip()).collect();
     }

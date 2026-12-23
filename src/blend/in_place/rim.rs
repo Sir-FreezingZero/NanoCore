@@ -57,7 +57,6 @@ impl Rim {
         if !sec.revolved || profile.len() != 3 {
             return decline();
         }
-        let place = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
         let mut rim = Rim {
             edge: e,
             vertex: ed.v[0],
@@ -65,8 +64,8 @@ impl Rim {
             axis: sec.b,
             radius,
             faces,
-            start: place(sec.e),
-            contact: [place(profile[1].0), place(profile[2].0)],
+            start: sec.place(sec.e),
+            contact: [sec.place(profile[1].0), sec.place(profile[2].0)],
             sec,
             profile,
             seam: [None; 2],
@@ -142,8 +141,7 @@ impl Rim {
     /// the section revolved about the axis.
     fn blend_face(&self, st: &mut Store, b: Blend) -> R<(S, [S; 2])> {
         let sec = &self.sec;
-        let place = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
-        let section = profile_face(st, &self.profile, &sec.lines(b), &place)?;
+        let section = profile_face(st, &self.profile, &sec.lines(b), &|p| sec.place(p))?;
         let ring = build::revolve(st, section, sec.origin, self.axis, TAU)?;
         let (vertices, edges) = (st.explore(ring, Kind::Vertex), st.explore(ring, Kind::Edge));
         let circle = |p: V3| -> R<S> {

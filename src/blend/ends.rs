@@ -29,7 +29,7 @@ pub(super) fn square_to(st: &Store, f: S, d: V3) -> bool {
 
 /// How squarely direction d runs into a wall at p: the cosine between d and its normal.
 pub(super) fn slant(st: &Store, wall: S, p: V3, d: V3) -> Option<f64> {
-    Some(abs(dot(normal_near(st, wall, p)?, d)))
+    Some(abs(dot(normal_near(st, st.f[wall.i()].s, p)?, d)))
 }
 
 /// Length that takes a section reaching `reach` from its edge through a wall of that slant,
@@ -54,7 +54,7 @@ pub(super) fn tangent_end(st: &Store, uses: &[EUse; 2], e: S, t: f64, walls: &[S
     let p = eval::curve_pt(&st.g, st.e[e.i()].c, t);
     for u in uses {
         let (no, _) = frame_at(st, u, e, t)?;
-        if walls.iter().any(|w| normal_near(st, *w, p).map_or(false, |n| abs(dot(no, n)) > 1.0 - 1e-9)) {
+        if walls.iter().any(|w| normal_near(st, st.f[w.i()].s, p).map_or(false, |n| abs(dot(no, n)) > 1.0 - 1e-9)) {
             return Ok(true);
         }
     }

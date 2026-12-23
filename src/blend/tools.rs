@@ -316,9 +316,8 @@ pub(super) fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
     let tol = st.tol.lin;
     // a planar face's plane (outward), centroid and area
     let key = |st: &Store, f: S| -> Option<(V3, V3, f64)> {
-        let Surf::Plane { f: pf } = st.g.surfs[st.f[f.i()].s as usize] else { return None };
+        let (n, _) = plane_of(st, f)?;
         let m = mass::props(st, f).ok()?;
-        let n = if f.rev() { scale(pf.z, -1.0) } else { pf.z };
         Some((n, m.area_center, m.area))
     };
     // (each face's key worked out once: the search starts over after every merge)

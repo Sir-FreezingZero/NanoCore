@@ -519,6 +519,13 @@ pub fn unit(a: V3, eps: f64) -> Option<V3> {
         Some(scale(a, 1.0 / l))
     }
 }
+/// The point on three planes (normal, height along it), and the determinant of their normals:
+/// nil where they have no single point in common.
+pub fn common_point([(a, h), (b, i), (c, j)]: [(V3, f64); 3]) -> (V3, f64) {
+    let det = dot(a, cross(b, c));
+    (scale(add(add(scale(cross(b, c), h), scale(cross(c, a), i)), scale(cross(a, b), j)), 1.0 / det), det)
+}
+
 /// Any unit vector perpendicular to unit vector `z`.
 pub fn perp(z: V3) -> V3 {
     let a = if abs(z[0]) < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };

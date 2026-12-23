@@ -63,6 +63,11 @@ impl Sec {
         [matches!(self.tr[0], T2::L(..)), !matches!(b, Blend::Fillet(_)), matches!(self.tr[1], T2::L(..))]
     }
 
+    /// Point `[x, y]` of the section's plane in space.
+    pub(super) fn place(&self, p: V2) -> V3 {
+        add(add(self.origin, scale(self.a, p[0])), scale(self.b, p[1]))
+    }
+
     /// Unit direction half way between the faces' outward normals (side 1) or against it (-1).
     pub(super) fn between(&self, side: f64) -> V3 {
         let w = [side * (self.nout[0][0] + self.nout[1][0]), side * (self.nout[0][1] + self.nout[1][1])];
@@ -87,55 +92,47 @@ pub(super) fn free_section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
     Ok(Sec { origin: q.p, a: i1, b, revolved: true, e: [0.0; 2], tr: into.map(|d| T2::L([0.0; 2], d)), nout: [to(n1), to(n2)], into, convex: dot(n1, i2) < 0.0, free: true })
 }
 
+/// The section across an edge that has the same one all along: a straight edge between planes
+/// and cylinders along it, or a circle between surfaces of revolution about its axis.
 pub(super) fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
     let ed = st.e[e.i()];
-    let c = ed.c;
-    let t0 = ed.t[0];
-    let p0 = eval::curve_pt(&st.g, c, t0);
-    let (n1, i1) = frame_at(st, &uses[0], e, t0)?;
-    let (n2_, i2) = frame_at(st, &uses[1], e, t0)?;
-    let convex = dot(i1, n2_) < 0.0;
-    let unsup = || Error::new(Code::Unsupported, e.0, 0.0);
-    match st.g.curves[c as usize] {
-        Curve::Line { d, .. } => {
-            let a = i1;
-            let b = cross(d, a);
-            let to2 = |x: V3| [dot(sub(x, p0), a), dot(sub(x, p0), b)];
-            let dir2 = |x: V3| [dot(x, a), dot(x, b)];
-            let mut tr = [T2::L([0.0; 2], [1.0, 0.0]); 2];
-            for (k, (u, into)) in [(uses[0], i1), (uses[1], i2)].iter().enumerate() {
-                tr[k] = match st.g.surfs[st.f[u.f.i()].s as usize] {
-                    Surf::Plane { .. } => T2::L([0.0, 0.0], u2(dir2(*into))),
-                    Surf::Cyl { f, r } if abs(abs(dot(f.z, d)) - 1.0) < 1e-9 => T2::C(to2(f.o), r),
-                    _ => return Err(unsup()),
-                };
+    let p0 = eval::curve_pt(&st.g, ed.c, ed.t[0]);
+    let (n1, i1) = frame_at(st, &uses[0], e, ed.t[0])?;
+    let (n2_, i2) = frame_at(st, &uses[1], e, ed.t[0])?;
+    let unsup = Error::new(Code::Unsupported, e.0, 0.0);
+    // the section's origin and axes, the edge's own direction or axis, and its radius
+    let (origin, a, b, along, radius) = match st.g.curves[ed.c as usize] {
+        Curve::Line { d, .. } => (p0, i1, cross(d, i1), d, None),
+        Curve::Conic { f, a: ra, b: rb } if abs(ra - rb) < 1e-12 * ra => (f.o, unit(sub(p0, f.o), 1e-300).ok_or(unsup)?, f.z, f.z, Some(ra)),
+        _ => return Err(unsup),
+    };
+    let dir2 = |x: V3| [dot(x, a), dot(x, b)];
+    let to2 = |x: V3| dir2(sub(x, origin));
+    let at = if radius.is_some() { to2(p0) } else { [0.0; 2] };
+    let into = [i1, i2].map(|x| u2(dir2(x)));
+    let parallel = |z: V3| abs(abs(dot(z, along)) - 1.0) < 1e-9;
+    let mut tr = [T2::L(at, [1.0, 0.0]); 2];
+    for k in 0..2 {
+        let line = T2::L(at, into[k]);
+        let surface = st.g.surfs[st.f[uses[k].f.i()].s as usize];
+        tr[k] = if let Some(ra) = radius {
+            let coaxial = |f: &Frame| len(cross(sub(f.o, origin), along)) < 1e-9 * (1.0 + ra);
+            match surface {
+                Surf::Plane { f } if parallel(f.z) => line,
+                Surf::Cyl { f, .. } | Surf::Cone { f, .. } if parallel(f.z) && coaxial(&f) => line,
+                Surf::Sphere { f, r } if coaxial(&f) => T2::C(to2(f.o), r),
+                Surf::Torus { f, big, r } if parallel(f.z) && coaxial(&f) => T2::C([big, to2(f.o)[1]], r),
+                _ => return Err(unsup),
             }
-            Ok(Sec { origin: p0, a, b, revolved: false, e: [0.0, 0.0], tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex, free: false })
-        }
-        Curve::Conic { f, a: ra, b: rb } if abs(ra - rb) < 1e-12 * ra => {
-            let z = f.z;
-            let rad = unit(sub(p0, f.o), 1e-300).ok_or(unsup())?;
-            let to2 = |x: V3| [dot(sub(x, f.o), rad), dot(sub(x, f.o), z)];
-            let dir2 = |x: V3| [dot(x, rad), dot(x, z)];
-            let on_axis = |o: V3| len(cross(sub(o, f.o), z)) < 1e-9 * (1.0 + ra);
-            let mut tr = [T2::L([0.0; 2], [1.0, 0.0]); 2];
-            for (k, (u, into)) in [(uses[0], i1), (uses[1], i2)].iter().enumerate() {
-                let e2 = to2(p0);
-                tr[k] = match st.g.surfs[st.f[u.f.i()].s as usize] {
-                    Surf::Plane { f: pf } if abs(abs(dot(pf.z, z)) - 1.0) < 1e-9 => T2::L(e2, u2(dir2(*into))),
-                    Surf::Cyl { f: cf, .. } | Surf::Cone { f: cf, .. } if abs(abs(dot(cf.z, z)) - 1.0) < 1e-9 && on_axis(cf.o) => T2::L(e2, u2(dir2(*into))),
-                    Surf::Sphere { f: sf, r } if on_axis(sf.o) => T2::C(to2(sf.o), r),
-                    Surf::Torus { f: tf, big, r } if abs(abs(dot(tf.z, z)) - 1.0) < 1e-9 && on_axis(tf.o) => {
-                        let h = dot(sub(tf.o, f.o), z);
-                        T2::C([big, h], r)
-                    }
-                    _ => return Err(unsup()),
-                };
+        } else {
+            match surface {
+                Surf::Plane { .. } => line,
+                Surf::Cyl { f, r } if parallel(f.z) => T2::C(to2(f.o), r),
+                _ => return Err(unsup),
             }
-            Ok(Sec { origin: f.o, a: rad, b: z, revolved: true, e: to2(p0), tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex, free: false })
-        }
-        _ => Err(unsup()),
+        };
     }
+    Ok(Sec { origin, a, b, revolved: radius.is_some(), e: at, tr, nout: [n1, n2_].map(|x| u2(dir2(x))), into, convex: dot(i1, n2_) < 0.0, free: false })
 }
 
 /// Offset a trace by `d` along the outward normal `n` at the edge point e.
@@ -285,13 +282,7 @@ pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
             return Err(bad(k as f64 + 1.0));
         }
     }
-    Ok(alloc::vec![(sec.e, mid_on(sec.tr[0], sec.e, p1).into()), (p1, mid), (p2, Some(mid_on(sec.tr[1], p2, sec.e)))]
-        .into_iter()
-        .map(|(p, m): (V2, Option<V2>)| {
-            // straight trace segments carry no midpoint
-            (p, m)
-        })
-        .collect())
+    Ok(alloc::vec![(sec.e, Some(mid_on(sec.tr[0], sec.e, p1))), (p1, mid), (p2, Some(mid_on(sec.tr[1], p2, sec.e)))])
 }
 
 /// A revolved section (edge point, contacts; first coordinate the distance from the axis)

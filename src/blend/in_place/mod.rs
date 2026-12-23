@@ -173,13 +173,6 @@ fn with_faces(st: &mut Store, solid: S, replaced: &[(S, S)], added: &[S]) -> R<S
     if placed && st.check(out).ok() { Ok(out) } else { decline() }
 }
 
-/// A plane face's plane: its normal away from the material, and its height along that.
-fn plane_of(st: &Store, f: S) -> Option<(V3, f64)> {
-    let Surf::Plane { f: p } = st.g.surfs[st.f[f.i()].s as usize] else { return None };
-    let n = if f.rev() { scale(p.z, -1.0) } else { p.z };
-    Some((n, dot(n, p.o)))
-}
-
 fn is_plane(st: &Store, f: S) -> bool {
     matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { .. })
 }

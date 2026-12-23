@@ -428,13 +428,8 @@ impl Net {
             let (n, h) = or_decline(plane_of(st, *f))?;
             planes.push((n, h + offset));
         }
-        let [(n0, h0), (n1, h1), (n2, h2)] = planes[..] else { return decline() };
-        let det = dot(n0, cross(n1, n2));
-        if abs(det) < 1e-12 {
-            return decline();
-        }
-        let sum = add(add(scale(cross(n1, n2), h0), scale(cross(n2, n0), h1)), scale(cross(n0, n1), h2));
-        let centre = scale(sum, 1.0 / det);
-        if points.iter().any(|p| abs(dist(*p, centre) - abs(offset)) > self.tol) { decline() } else { Ok(centre) }
+        let [a, b, c] = planes[..] else { return decline() };
+        let (centre, det) = common_point([a, b, c]);
+        if abs(det) < 1e-12 || points.iter().any(|p| abs(dist(*p, centre) - abs(offset)) > self.tol) { decline() } else { Ok(centre) }
     }
 }

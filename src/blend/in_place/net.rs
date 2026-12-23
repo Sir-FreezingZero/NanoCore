@@ -270,8 +270,7 @@ impl Net {
             if faces.iter().any(|u| !is_plane(st, u.f)) || dist(sec.origin, start) > self.tol {
                 return decline();
             }
-            let place = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
-            Shape::Line(Line { start, dir, length, contact: contact.map(place), middle: place(middle), axis: place(centre) })
+            Shape::Line(Line { start, dir, length, contact: contact.map(|p| sec.place(p)), middle: sec.place(middle), axis: sec.place(centre) })
         };
         Ok(NetEdge { edge: e.fwd(), faces, convex: sec.convex, shape, reach: contact.map(|p| n2(d2v(p, sec.e))) })
     }

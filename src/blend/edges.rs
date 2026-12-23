@@ -11,8 +11,8 @@ pub(crate) struct EUse {
     pub(crate) rev: bool,
 }
 
-/// The two faces of each edge in `solid` (oriented as in the solid).
-pub(super) fn edge_faces(st: &Store, solid: S, e: S) -> R<[EUse; 2]> {
+/// Every use of edge e by a face of `solid` (oriented as in the solid).
+fn uses_of(st: &Store, solid: S, e: S) -> Vec<EUse> {
     let mut out: Vec<EUse> = Vec::new();
     for f in mass::face_uses(st, solid) {
         for w in st.kids(f.fwd()) {
@@ -23,10 +23,23 @@ pub(super) fn edge_faces(st: &Store, solid: S, e: S) -> R<[EUse; 2]> {
             }
         }
     }
-    if out.len() != 2 || out[0].f.idx() == out[1].f.idx() {
-        return fail(Code::NotManifold, e.0, out.len() as f64);
+    out
+}
+
+/// The two faces of an edge in `solid`.
+pub(super) fn edge_faces(st: &Store, solid: S, e: S) -> R<[EUse; 2]> {
+    let uses = uses_of(st, solid, e);
+    match uses[..] {
+        [a, b] if a.f.idx() != b.f.idx() => Ok([a, b]),
+        _ => fail(Code::NotManifold, e.0, uses.len() as f64),
     }
-    Ok([out[0], out[1]])
+}
+
+/// A plane face's plane: its normal away from the material, and its height along that.
+pub(super) fn plane_of(st: &Store, f: S) -> Option<(V3, f64)> {
+    let Surf::Plane { f: p } = st.g.surfs[st.f[f.i()].s as usize] else { return None };
+    let n = if f.rev() { scale(p.z, -1.0) } else { p.z };
+    Some((n, dot(n, p.o)))
 }
 
 /// Outward normal and unit direction into the face (perpendicular to the edge, in the
@@ -66,18 +79,15 @@ pub(super) fn leaving(st: &Store, e: S, t: f64) -> V3 {
     if t == ed.t[0] { d } else { scale(d, -1.0) }
 }
 
-/// Unit normal of a face's surface at the point nearest p.
-pub(super) fn normal_near(st: &Store, f: S, p: V3) -> Option<V3> {
-    let s = st.f[f.i()].s;
-    let (u, w, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
-    unit(eval::normal(&eval::surf(&st.g, s, u, w)), 1e-300)
+/// Unit normal of surface s at its point nearest p.
+pub(super) fn normal_near(st: &Store, s: u32, p: V3) -> Option<V3> {
+    let (u, v, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
+    unit(eval::normal(&eval::surf(&st.g, s, u, v)), 1e-300)
 }
 
 /// The outward normal of face use f at its point nearest p.
 pub(super) fn face_normal(st: &Store, f: S, p: V3) -> Option<V3> {
-    let s = st.f[f.i()].s;
-    let (u, v, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
-    let n = unit(eval::normal(&eval::surf(&st.g, s, u, v)), 1e-300)?;
+    let n = normal_near(st, st.f[f.i()].s, p)?;
     Some(if f.rev() { scale(n, -1.0) } else { n })
 }
 
@@ -121,24 +131,12 @@ pub(super) fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
     if st.e[e.i()].c == NONE {
         return true;
     }
-    // the faces using it (one walk over the faces' wires, as edge_faces)
-    let mut us: Vec<EUse> = Vec::new();
-    for f in mass::face_uses(st, solid) {
-        for w in st.kids(f.fwd()) {
-            for x in st.kids(*w) {
-                if x.idx() == e.idx() {
-                    us.push(EUse { f, rev: x.rev() ^ w.rev() });
-                }
-            }
-        }
-    }
-    if us.len() == 1 || (us.len() == 2 && us[0].f.idx() == us[1].f.idx()) {
-        return true;
-    }
-    if us.len() != 2 {
-        return false;
-    }
-    let u = [us[0], us[1]];
+    let u = match uses_of(st, solid, e)[..] {
+        [_] => return true,
+        [a, b] if a.f.idx() == b.f.idx() => return true,
+        [a, b] => [a, b],
+        _ => return false,
+    };
     let ed = st.e[e.i()];
     [0.25, 0.5, 0.75].iter().all(|k| {
         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k;

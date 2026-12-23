@@ -146,11 +146,6 @@ impl<'a> EdgeTool<'a> {
         past_walls(st, walls, v, along, &self.profile, self.sec, self.job.radius).ok_or(Error::new(Code::Unsupported, v, info))
     }
 
-    /// Point `[x, y]` of the section's plane in space.
-    fn place(&self, p: V2) -> V3 {
-        add(add(self.sec.origin, scale(self.sec.a, p[0])), scale(self.sec.b, p[1]))
-    }
-
     /// The middle of the blend's section at places along the edge (none if it changes).
     fn middles(&self, st: &Store) -> Vec<V3> {
         if self.sec.free {
@@ -184,7 +179,7 @@ impl<'a> EdgeTool<'a> {
         let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
         let length = ed.t[1] - ed.t[0];
         for (side, contact) in [self.profile[1].0, self.profile[2].0].into_iter().enumerate() {
-            let from = self.place(contact);
+            let from = self.sec.place(contact);
             let line = |t: f64| (madd(from, d, t), d);
             let mut on = false;
             for f in one_surface(st, self.job.solid, self.faces[side].f) {
@@ -509,7 +504,7 @@ impl<'a> EdgeTool<'a> {
         let (prof, lines) = if closed { (self.profile.clone(), [self.lines[0], self.lines[1], self.lines[2], true]) } else { at_axis(&self.profile, self.lines) };
         let piece = |st: &mut Store, from: f64, angle: f64| -> R<S> {
             let turn = Tr::rotate(sec.origin, f.z, from);
-            let face = profile_face(st, &prof, &lines[..prof.len()], &|p| turn.pt(self.place(p)))?;
+            let face = profile_face(st, &prof, &lines[..prof.len()], &|p| turn.pt(self.sec.place(p)))?;
             build::revolve(st, face, sec.origin, f.z, angle)
         };
         let mut tool = piece(st, -beyond[0], if closed { TAU } else { span + beyond[0] + beyond[1] })?;
@@ -555,7 +550,7 @@ impl<'a> EdgeTool<'a> {
             return Ok(0.0);
         }
         let turn = if end == 0 { -0.5 * far } else { self.ed.t[1] - self.ed.t[0] + 0.5 * far };
-        let probe = Tr::rotate(sec.origin, f.z, turn).pt(madd(self.place(sec.e), sec.between(-1.0), 0.1 * radius));
+        let probe = Tr::rotate(sec.origin, f.z, turn).pt(madd(self.sec.place(sec.e), sec.between(-1.0), 0.1 * radius));
         if classify(st, self.job.solid, probe, st.tol.lin)? != 1 {
             return Ok(far);
         }
