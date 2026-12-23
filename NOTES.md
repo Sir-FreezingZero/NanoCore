@@ -2048,3 +2048,46 @@ Results: suite as before (only the two large assemblies' volumes off); regressio
 lost but w12, 17 differ, nearly all parts that did not build before; damaged files 2,107 and defeaturing 635
 unchanged; 897,849 bytes (+48 KB, 17 of them in the blend
 module by the size report).
+
+## Clean-up (23 December 2026)
+
+Asked for by the user: a person must be able to read and maintain the kernel. 19 functions
+were over 200 lines, the longest 1,135 and 800. They are now steps with names, on a type that
+holds what they share, one file per stage:
+
+| Was | Is |
+|---|---|
+| `blend.rs` | `blend/`: section, edges, edge_tool, reach, ends, corners, tools, variable; `in_place/`: net (the edges), corner (the plan at each vertex), room, rebuild, rim |
+| `rollball.rs` | `rollball/`: the ball's sections, surface, chain (in place), tool |
+| `boolean.rs` | `boolean/`: face, meet, cut, rebuild, select (the pipeline's stages) |
+| `mesh.rs` | `mesh/`: edges, untangle, cdt, face |
+| parts of `isect`, `mass`, `offset`, `heal`, `io`, `step/read` | `isect/trace`, `mass/face`, `offset/resurface`, `heal/sew`, `io/facets`, `step/boundary` |
+
+`serial::write` (247 lines) stays whole: it is the file format, field by field.
+
+**How it was checked.** `tools/fingerprint.mjs` hashes the saved bytes of 4,200 results
+(parts, single blends, errors), and of imports and meshes if asked. After every step the
+new build was compared with the one before. Where a step changed anything, the cause had to be
+found. Hashes hold tags, so two runs compare only with the same sets and the same EVERY.
+
+**Faults this brought out:**
+- *Contours closed too early* (`isect::trace`): "is the last step near the start?" is also
+  true for a walk just leaving it with growing steps. A contour could end after 6 points,
+  marked closed, and another flaw (keeping the first walk where the second closed) hid it. Now
+  the start must lie beside the step, passed the same way as at the start.
+- *The regression records were overwritten by the test suite* for the 127 battery parts, so
+  these compared a build with itself. Records are now one file that only `--accept` writes.
+- The closed form of the integrals on surfaces of revolution is a 9-point rule with weights
+  that depend on the angle: same result, face integrals a fifth faster.
+
+**Tried and dropped: one computed length for a blend's tool past its end,** in place of trying
+up to three. Four versions were run on 4,000 blends (from the slant of the end faces; the first
+place where the section is in the air; the same from the diameter on; with more test
+points): the best lost 8 blends. Where an edge ends at a small hole there is material past the
+hole, so the section is never all in the air, yet the length is right, as only the piece at the
+edge counts. Only the Boolean shows what is connected (comment at `LAST_RESORTS`).
+
+Results: suite 589 pass, the same 2 fail (the two large assemblies' volumes); regression one
+part of 2,540 differs (c1_38: same shape, its volume integrated from another reference line,
+5e-7; recorded); blend check 94 right, 8 known differences as recorded; defeaturing 636;
+899,979 bytes: 21 under the target, so the next feature has to be paid for with size work.

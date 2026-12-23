@@ -2,7 +2,7 @@
 
 A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
 WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
-declarations, is **898 KB** (413 KB gzipped). It runs in any browser or in Node, with no
+declarations, is **900 KB** (421 KB gzipped). It runs in any browser or in Node, with no
 dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
 chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
 mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
@@ -102,7 +102,7 @@ Each edge stores its 2D curves on the faces it bounds (pcurves), as in OCCT, and
 vertex, edge and face has its own tolerance, alongside the global ones (the same values as
 OCCT's `Precision`).
 
-### Booleans (`src/boolean.rs`, `src/isect.rs`)
+### Booleans (`src/boolean/`, `src/isect.rs`)
 
 1. Intersect every pair of faces whose boxes overlap. Analytic pairs (plane–plane,
    plane–cylinder, cylinder–cylinder and so on) have exact solutions. Other pairs are
@@ -115,7 +115,7 @@ OCCT's `Precision`).
 5. Keep the faces the operation asks for (fuse: outside both, and so on) and sew them into
    shells and solids, merging coincident edges and vertices.
 
-### Fillets and chamfers (`src/blend.rs`, `src/rollball.rs`)
+### Fillets and chamfers (`src/blend/`, `src/rollball/`)
 
 The blend surface for each edge chain is built first. A fillet between planes and analytic
 surfaces is exact: a cylinder, cone, torus or sphere. Between free-form surfaces it is a
@@ -151,7 +151,7 @@ lie at least |d| from the original, on the offset side, and chains them into loo
 is why narrow features vanish and regions split into separate faces without special cases.
 `fillet2d` puts the arc centre where the two edges, offset by r into the corner, cross.
 
-### Meshing (`src/mesh.rs`)
+### Meshing (`src/mesh/`)
 
 Every edge is sampled once, to the requested deflection and angle, so neighbouring faces
 share identical points and meet without cracks. Each face is then triangulated in its own
@@ -249,7 +249,9 @@ Requirements:
 | `tools/build.sh` | Builds and writes the package to `dist/` (`nano.wasm`, `nano.js`, `nano.d.ts`, `package.json`, and `nano.names.wasm` for profiling) |
 | `tools/test_all.sh` | Runs everything: native and JS tests, OCCT comparisons, batteries, STEP round trips, mesh checks, demo views |
 | `tools/deploy_check.sh` | Checks the npm package the way an app uses it |
-| `tools/regress.sh` | Rebuilds every random and battery part with the current build and compares with recorded results |
+| `tools/regress.sh` | Rebuilds every random and battery part with the current build and compares with recorded results (`tests/baselines/values.json`; only `--accept` changes them) |
+| `node tools/fingerprint.mjs new.json old.json` | Compares two builds bit for bit (`WASM=` picks the build): for a change that should not change any result, such as a clean-up |
+| `node tools/blend_check.mjs` | Single fillets and chamfers on random CAD-like parts against OCCT's volumes, with the known differences listed |
 | `python3 tools/size.py` | Reports package and per-module sizes against the budget |
 | `RUSTC_BOOTSTRAP=1 cargo test --release` | Native tests only |
 | `node tests/js/m10.test.mjs` | One JS test file against `dist/` |
@@ -286,7 +288,7 @@ Requirements:
   little slower in WebAssembly (a 4,121-face robot arm 4.1 s against OCCT's 3.8 s; 1.5 s
   native), as are exact mass properties of its solids. See COMPARISON.md.
 - **Missing features:** IGES files, text;
-  defeaturing heals 635 of the 1,117 single curved faces of the
+  defeaturing heals 636 of the 1,117 single curved faces of the
   test parts against OCCT's 556. Damaged imports: 2,107 of 2,128 test files give the part
   back, OCCT 1,660.
 - **Failures shared with OCCT:** an equal-diameter pipe cross shelled 1 mm fails in both
