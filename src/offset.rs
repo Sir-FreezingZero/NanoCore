@@ -167,7 +167,7 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
         let _ = st.rollback(mark);
         let r2 = (|| {
             let (solid, um) = crate::heal::unify_map(st, solid)?;
-            let rm: Vec<u32> = removed.iter().map(|f| um.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect();
+            let rm = after_merge(removed, &um);
             hollow_slabs(st, solid, &rm, t)
         })();
         if r2.is_ok() {
@@ -179,11 +179,16 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
     rollback(st, mark, r)
 }
 
+/// The faces' numbers after `unify_map`, which gave the pairs (old, new).
+fn after_merge(faces: &[S], merged: &[(u32, S)]) -> Vec<u32> {
+    faces.iter().map(|f| merged.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect()
+}
+
 /// Hollow by offsetting the faces (same topology).
 fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<S> {
     {
         let (solid, um) = crate::heal::unify_map(st, solid)?;
-        let rm: Vec<u32> = removed.iter().map(|f| um.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect();
+        let rm = after_merge(removed, &um);
         let mut prm = alloc::vec![t, (join == Join::Arc) as u8 as f64];
         prm.extend(rm.iter().map(|x| *x as f64));
         let op = st.op_begin(51, &bytes(&prm), &[solid]);
@@ -298,14 +303,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     // the solid's faces were valid and the inner body has just been checked in full: what
     // is new is the assembly (topology) and the rims (an outer loop going round
     // counter-clockwise in the surface's (u, v), the image's loop clockwise inside it)
-    let area = |l: &Vec<V2>| {
-        let mut a = 0.0;
-        for i in 0..l.len() {
-            let (p, q) = (l[i], l[(i + 1) % l.len()]);
-            a += p[0] * q[1] - p[1] * q[0];
-        }
-        0.5 * a
-    };
+    let area = |l: &Vec<V2>| crate::valid::area2(l);
     for &(_, _, rim) in &rims {
         let ls = mass::uv_loops(st, rim, 4)?;
         if ls.len() != 2 || !(area(&ls[0]) > 0.0) || !(area(&ls[1]) < 0.0) || ls[1].iter().any(|q| mass::winding_uv(&ls[..1], *q) == 0) {
@@ -389,30 +387,26 @@ fn carve(st: &mut Store, solid: S, cutters: &[S]) -> R<S> {
 /// a line, a torus sector for a circular arc, a swept disk otherwise.
 fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
     let p0 = eval::curve(&st.g, c, t0);
+    let degenerate = |info: f64| Error::new(Code::Degenerate, c, info);
+    let along = unit(p0.d1, 1e-300).ok_or(degenerate(0.0));
     match st.g.curves[c as usize] {
         Curve::Line { .. } => {
             let p1 = eval::curve_pt(&st.g, c, t1);
             let d = sub(p1, p0.p);
             let l = len(d);
-            let f = crate::math::Frame::new(p0.p, d, None).ok_or(Error::new(Code::Degenerate, c, l))?;
+            let f = Frame::new(p0.p, d, None).ok_or(degenerate(l))?;
             crate::build::cylinder(st, f, r, l)
         }
         Curve::Conic { f, a, b } if abs(a - b) <= 1e-12 * a => {
             // a disk about the arc's start, in the plane of the circle's axis, revolved
-            let rad = unit(sub(p0.p, f.o), 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
-            let df = crate::math::Frame::new(p0.p, unit(p0.d1, 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?, Some(rad)).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
-            let v = st.vertex(madd(p0.p, rad, r), 0.0)?;
-            let ce = crate::build::arc_edge(st, df, r, 0.0, 2.0 * core::f64::consts::PI, v, v)?;
-            let w = st.wire(&[ce])?;
-            let disk = planar_face(st, &[w])?;
+            let rad = unit(sub(p0.p, f.o), 1e-300).ok_or(degenerate(0.0))?;
+            let df = Frame::new(p0.p, along?, Some(rad)).ok_or(degenerate(0.0))?;
+            let disk = disk(st, df, rad, r)?;
             crate::build::revolve(st, disk, f.o, f.z, t1 - t0)
         }
         _ => {
-            let df = crate::math::Frame::new(p0.p, unit(p0.d1, 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?, None).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
-            let v = st.vertex(madd(p0.p, df.x, r), 0.0)?;
-            let ce = crate::build::arc_edge(st, df, r, 0.0, 2.0 * core::f64::consts::PI, v, v)?;
-            let w = st.wire(&[ce])?;
-            let disk = planar_face(st, &[w])?;
+            let df = Frame::new(p0.p, along?, None).ok_or(degenerate(0.0))?;
+            let disk = disk(st, df, df.x, r)?;
             let va = st.vertex(p0.p, 0.0)?;
             let vb = st.vertex(eval::curve_pt(&st.g, c, t1), 0.0)?;
             let path = st.edge(c, t0, t1, va, vb, 0.0)?;
@@ -420,6 +414,14 @@ fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
             crate::sweep::sweep(st, disk, pw, crate::sweep::Mode::Frenet)
         }
     }
+}
+
+/// A disk of radius r in frame f, its vertex along x from the centre.
+fn disk(st: &mut Store, f: Frame, x: V3, r: f64) -> R<S> {
+    let v = st.vertex(madd(f.o, x, r), 0.0)?;
+    let circle = crate::build::arc_edge(st, f, r, 0.0, TAU, v, v)?;
+    let w = st.wire(&[circle])?;
+    planar_face(st, &[w])
 }
 
 /// Thicken a face or an open shell (smooth across its internal edges) by t along its

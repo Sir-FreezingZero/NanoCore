@@ -207,8 +207,7 @@ impl Rim {
             [min(a[0], b[0]), min(a[1], b[1])]
         };
         let (want, have) = (low(rims, st.e[self.edge.i()].t), low(pc, st.e[circle.i()].t));
-        let period = eval::periods(&st.g, s);
-        let shift = [0, 1].map(|j| if period[j] > 0.0 { period[j] * round((want[j] - have[j]) / period[j]) } else { 0.0 });
+        let shift = whole_periods(eval::periods(&st.g, s), have, want);
         if shift != [0.0, 0.0] {
             pc = crate::pcurve::shifted(&mut st.g, pc, shift)?;
         }

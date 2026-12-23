@@ -130,7 +130,10 @@ impl Marching {
             // (exactly the end: the next tool of a chain starts there)
             spots[n] = Spot { x: self.roll.near(self.ends[1].x, spots[n].x), ..self.ends[1] };
         }
-        let secs = spots.iter().map(|a| self.roll.at(st, a)).collect::<Option<Vec<Section>>>()?;
+        let mut secs = Vec::new();
+        for a in &spots {
+            secs.push(self.roll.at(st, a)?);
+        }
         Some((spots, secs, mids))
     }
 
@@ -166,11 +169,7 @@ impl Marching {
         for &k in sides {
             let params: Vec<f64> = along.iter().flat_map(|a| a.0[k]).collect();
             pcurves[k] = curve(&mut st.g, &tau, &params, 2)?;
-            for j in 0..4 * n {
-                let u = (j as f64 + 0.5) / (4 * n) as f64;
-                let q = eval::curve2_pt(&st.g, pcurves[k], u);
-                tol = tol.max(1.5 * dist(eval::point(&st.g, self.roll.sides[k].s, q[0], q[1]), eval::curve_pt(&st.g, c3, u)));
-            }
+            tol = tol.max(1.5 * strays(&st.g, self.roll.sides[k].s, pcurves[k], c3, n));
         }
         let e = held(st, c3, [0.0, 1.0], v, tol)?;
         for v in v {

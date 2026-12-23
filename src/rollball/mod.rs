@@ -233,7 +233,7 @@ impl Rolling {
     }
 
     /// The point of side k in the normal plane at a for which g is nil, from q0.
-    fn foot(&self, st: &Store, k: usize, a: &Spot, q0: V3, g: impl Fn(V3) -> f64) -> Option<(V2, V3)> {
+    fn foot(&self, st: &Store, k: usize, a: &Spot, q0: V3, g: &dyn Fn(V3) -> f64) -> Option<(V2, V3)> {
         let sf = self.sides[k].s;
         let (u, v, _) = eval::invert(&st.g, sf, q0, Some(a.x[k]), ANYWHERE);
         let mut x = [u, v];
@@ -278,16 +278,16 @@ impl Rolling {
             unit(sub(w, scale(n[k], dot(w, n[k]))), 1e-300)
         };
         let (i1, i2) = (into(0)?, into(1)?);
-        let (y1, q1) = self.foot(st, 0, a, madd(a.p, i1, far[0]), |q| dist(q, a.p) - far[0])?;
+        let (y1, q1) = self.foot(st, 0, a, madd(a.p, i1, far[0]), &|q| dist(q, a.p) - far[0])?;
         let (y2, q2) = if let Blend::ChamferAngle(d, t) = self.b {
             // on the line from the first contact at the angle to the first face
             let back = unit(sub(a.p, q1), 1e-300)?;
             let up = unit(sub(scale(n[0], -self.s), scale(back, -self.s * dot(n[0], back))), 1e-300)?;
             let m = sub(scale(up, cos(t)), scale(back, sin(t)));
             let l = d * sin(t) / sin(PI - t - acos(dot(i1, i2).clamp(-1.0, 1.0)));
-            self.foot(st, 1, a, madd(a.p, i2, l), |q| dot(sub(q, q1), m))?
+            self.foot(st, 1, a, madd(a.p, i2, l), &|q| dot(sub(q, q1), m))?
         } else {
-            self.foot(st, 1, a, madd(a.p, i2, far[1]), |q| dist(q, a.p) - far[1])?
+            self.foot(st, 1, a, madd(a.p, i2, far[1]), &|q| dist(q, a.p) - far[1])?
         };
         Some(Section { x: self.near([y1, y2], a.x), c: sub(add(q1, q2), a.p), q: [q1, q2] })
     }

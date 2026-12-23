@@ -24,27 +24,24 @@ pub fn finfo(st: &Store, f: S, owner: u32, tol: f64) -> R<FInfo> {
             uvb = [min(uvb[0], p[0]), max(uvb[1], p[0]), min(uvb[2], p[1]), max(uvb[3], p[1])];
         }
     }
-    let mut b3 = mass::bbox(st, f)?;
-    let pad = tol + st.f[f.i()].tol;
-    for k in 0..3 {
-        b3[k] -= pad;
-        b3[k + 3] += pad;
-    }
-    let eb = st
-        .explore(f, Kind::Edge)
-        .into_iter()
-        .map(|e| {
-            let mut b = [INF, INF, INF, -INF, -INF, -INF];
-            mass::edge_box(st, e, &mut b);
-            let w = tol + st.e[e.i()].tol;
-            for k in 0..3 {
-                b[k] -= w;
-                b[k + 3] += w;
-            }
-            (e, b)
-        })
-        .collect();
+    let b3 = widened(&mass::bbox(st, f)?, tol + st.f[f.i()].tol);
+    let eb = st.explore(f, Kind::Edge).into_iter().map(|e| (e, widened(&edge_box(st, e), tol + st.e[e.i()].tol))).collect();
     Ok(FInfo { f, owner, s, loops, uvb, b3, per: eval::periods(&st.g, s), eb })
+}
+
+/// `finfo` of every face of a shape.
+pub(crate) fn finfos(st: &Store, shape: S, owner: u32, tol: f64) -> R<Vec<FInfo>> {
+    let mut out = Vec::new();
+    for f in mass::face_uses(st, shape) {
+        out.push(finfo(st, f, owner, tol)?);
+    }
+    Ok(out)
+}
+
+pub(super) fn edge_box(st: &Store, e: S) -> Box3 {
+    let mut b = NO_BOX;
+    mass::edge_box(st, e, &mut b);
+    b
 }
 
 /// Distance from p to a box (0 inside).
@@ -130,7 +127,7 @@ fn exact_side(st: &Store, fi: &FInfo, uv: V2, p: V3) -> Option<bool> {
     if !(l3 > 1e-300) {
         return None;
     }
-    let diag = dist([fi.b3[0], fi.b3[1], fi.b3[2]], [fi.b3[3], fi.b3[4], fi.b3[5]]);
+    let diag = diagonal(&fi.b3);
     let probe = |k: f64| {
         let x = [q[0] + k * l[0], q[1] + k * l[1]];
         (-1i32..=1).any(|a| (-1i32..=1).any(|b| {
@@ -154,7 +151,7 @@ fn exact_side(st: &Store, fi: &FInfo, uv: V2, p: V3) -> Option<bool> {
 /// 0 outside, 1 inside, 2 on the boundary (within tol) for a point p on the face's
 /// surface with parameters uv (any period).
 pub fn in_face(st: &Store, fi: &FInfo, uv: V2, p: V3, tol: f64) -> u8 {
-    let diag = dist([fi.b3[0], fi.b3[1], fi.b3[2]], [fi.b3[3], fi.b3[4], fi.b3[5]]);
+    let diag = diagonal(&fi.b3);
     let d = boundary_dist(st, fi, p, max(tol * 1.0001, 2e-3 * diag));
     if d <= tol {
         return 2;
@@ -240,28 +237,51 @@ fn in_poly(fi: &FInfo, uv: V2) -> bool {
     n % 2 == 1
 }
 
-/// The first of `interior_uvs` (the deepest centre) alone, with the same scanlines,
-/// crossings and order. A centre's winding number comes from its scanline's crossings to
-/// its right (+1 for a segment going up, -1 down: `mass::winding_uv`'s rule), and an
-/// interval whose half width cannot beat the deepest centre so far is not measured (ties
-/// keep the earlier point, as the stable sort would).
-fn deepest_centre(fi: &FInfo, segdist: &dyn Fn(V2) -> f64) -> Option<(f64, V2)> {
-    let mut best: Option<(f64, V2)> = None;
+/// One of the 15 lines (k from 1) laid across the face in u to look for points inside it: its
+/// v, and where the loops cross it, in order (u, 1 for a segment going up and -1 down).
+fn scanline(fi: &FInfo, k: usize) -> (f64, Vec<(f64, i32)>) {
+    // fractions spread over (0, 1) without hitting simple ratios
+    let x = k as f64 * 0.618_033_988_749_894_8;
+    let frac = x - floor(x);
+    let v = fi.uvb[2] + (fi.uvb[3] - fi.uvb[2]) * frac;
     let mut xs: Vec<(f64, i32)> = Vec::new();
-    for k in 1..16 {
-        let x = k as f64 * 0.618_033_988_749_894_8;
-        let frac = x - floor(x);
-        let v = fi.uvb[2] + (fi.uvb[3] - fi.uvb[2]) * frac;
-        xs.clear();
-        for l in &fi.loops {
-            for i in 0..l.len() {
-                let (a, b) = (l[i], l[(i + 1) % l.len()]);
-                if (a[1] <= v) != (b[1] <= v) {
-                    xs.push((a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), if a[1] <= v { 1 } else { -1 }));
-                }
+    for l in &fi.loops {
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+            if (a[1] <= v) != (b[1] <= v) {
+                xs.push((a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), if a[1] <= v { 1 } else { -1 }));
             }
         }
-        crate::math::sort_by(&mut xs, |a, b| a.0 < b.0);
+    }
+    crate::math::sort_by(&mut xs, |a, b| a.0 < b.0);
+    (v, xs)
+}
+
+/// Distance in (u, v) from p to the face's sampled loops.
+fn loop_dist(fi: &FInfo, p: V2) -> f64 {
+    let mut d = INF;
+    for l in &fi.loops {
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+            let ab = [b[0] - a[0], b[1] - a[1]];
+            let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+            let t = if l2 > 0.0 { clamp(((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2, 0.0, 1.0) } else { 0.0 };
+            d = min(d, d2(p, [a[0] + ab[0] * t, a[1] + ab[1] * t]));
+        }
+    }
+    sqrt(d)
+}
+
+/// A point well inside the face: of the middles of the inside intervals of several lines
+/// through its loops the one farthest from the boundary, the first of `interior_uvs`.
+/// A middle's winding number comes from its line's crossings to its right (+1 for a segment
+/// going up, -1 down: `mass::winding_uv`'s rule), and an interval whose half width cannot beat
+/// the deepest point so far is not measured (ties keep the earlier point, as the stable sort
+/// would).
+pub(crate) fn inner_point(fi: &FInfo) -> Option<V2> {
+    let mut best: Option<(f64, V2)> = None;
+    for k in 1..16 {
+        let (v, xs) = scanline(fi, k);
         // winding of a point just left of crossing i: the directions from i on
         let mut wind = alloc::vec![0i32; xs.len() + 1];
         for i in (0..xs.len()).rev() {
@@ -276,75 +296,37 @@ fn deepest_centre(fi: &FInfo, segdist: &dyn Fn(V2) -> f64) -> Option<(f64, V2)> 
                 continue;
             }
             let m = [0.5 * (w0 + w1), v];
-            let dm = segdist(m);
+            let dm = loop_dist(fi, m);
             if best.map_or(true, |b| dm > b.0) {
                 best = Some((dm, m));
             }
         }
     }
-    best
+    best.map(|b| b.1)
 }
 
-/// A point well inside the face: candidates at the middle of the inside intervals of
-/// several scanlines through its uv loops; the one farthest from the boundary wins.
-/// Interior points of a face (uv), deepest first: (distance to the boundary, uv).
-/// With `off` false only the centres are listed (the first entry is the same either way):
-/// the off-centre points are wanted only when the first point lies on another boundary.
-pub(crate) fn interior_uvs(fi: &FInfo, off: bool) -> Vec<(f64, V2)> {
+/// Interior points of a face: (distance to the boundary, uv), the middles of the inside
+/// intervals deepest first, then points off the middle, deepest first, their distance negative
+/// (alternatives when the first point lies on another boundary).
+pub(super) fn interior_uvs(fi: &FInfo) -> Vec<(f64, V2)> {
     let mut all: Vec<(f64, V2)> = Vec::new();
-    let segdist = |p: V2| -> f64 {
-        let mut d = INF;
-        for l in &fi.loops {
-            for i in 0..l.len() {
-                let (a, b) = (l[i], l[(i + 1) % l.len()]);
-                let ab = [b[0] - a[0], b[1] - a[1]];
-                let l2 = ab[0] * ab[0] + ab[1] * ab[1];
-                let t = if l2 > 0.0 { clamp(((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / l2, 0.0, 1.0) } else { 0.0 };
-                d = min(d, d2(p, [a[0] + ab[0] * t, a[1] + ab[1] * t]));
-            }
-        }
-        sqrt(d)
-    };
-    if !off {
-        return deepest_centre(fi, &segdist).into_iter().collect();
-    }
-    let best = -1.0;
     for k in 1..16 {
-        // fractions spread over (0, 1) without hitting simple ratios
-        let x = k as f64 * 0.618_033_988_749_894_8;
-        let frac = x - floor(x);
-        let v = fi.uvb[2] + (fi.uvb[3] - fi.uvb[2]) * frac;
-        let mut xs: Vec<f64> = Vec::new();
-        for l in &fi.loops {
-            for i in 0..l.len() {
-                let (a, b) = (l[i], l[(i + 1) % l.len()]);
-                if (a[1] <= v) != (b[1] <= v) {
-                    xs.push(a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
-                }
-            }
-        }
-        crate::math::sort_by(&mut xs, |a, b| a < b);
+        let (v, xs) = scanline(fi, k);
         for w in xs.windows(2) {
-            let m = [0.5 * (w[0] + w[1]), v];
-            if !off && 0.5 * (w[1] - w[0]) <= best {
+            let (w0, w1) = (w[0].0, w[1].0);
+            let m = [0.5 * (w0 + w1), v];
+            if w1 - w0 <= 0.0 || !mass::inside_uv(&fi.loops, m) {
                 continue;
             }
-            if w[1] - w[0] <= 0.0 || !mass::inside_uv(&fi.loops, m) {
-                continue;
-            }
-            let dm = segdist(m);
-            all.push((dm, m));
-            // off-centre points too (alternatives when the centre line is special)
+            all.push((loop_dist(fi, m), m));
             for f in [0.3, 0.7] {
-                let q = [w[0] + f * (w[1] - w[0]), v];
+                let q = [w0 + f * (w1 - w0), v];
                 if mass::inside_uv(&fi.loops, q) {
-                    // marked by a negative depth: never the first choice
-                    all.push((-segdist(q), q));
+                    all.push((-loop_dist(fi, q), q));
                 }
             }
         }
     }
-    // centres deepest first, then the off-centre points deepest first
     let k = |x: f64| if x >= 0.0 { (0, -x) } else { (1, x) };
     crate::math::sort_by(&mut all, |a, b| k(a.0) < k(b.0));
     all
@@ -356,33 +338,18 @@ pub(crate) fn interior_uvs(fi: &FInfo, off: bool) -> Vec<(f64, V2)> {
 /// 0 outside, 1 inside, 2 on the boundary. Ray parity over exact line/surface hits; a ray
 /// that grazes a face or meets an edge is replaced by another direction.
 pub fn classify(st: &Store, shape: S, p: V3, tol: f64) -> R<u8> {
-    let faces = mass::face_uses(st, shape);
-    let mut infos = Vec::with_capacity(faces.len());
-    for &f in &faces {
-        infos.push(finfo(st, f, 0, tol)?);
-    }
-    Ok(classify_in(st, &infos, p, tol).0)
+    Ok(classify_in(st, &finfos(st, shape, 0, tol)?, p, tol).0)
 }
 
 /// As `classify`, for several points of one shape (its faces prepared once).
 pub fn classify_all(st: &Store, shape: S, ps: &[V3], tol: f64) -> R<Vec<u8>> {
-    let faces = mass::face_uses(st, shape);
-    let mut infos = Vec::with_capacity(faces.len());
-    for &f in &faces {
-        infos.push(finfo(st, f, 0, tol)?);
-    }
+    let infos = finfos(st, shape, 0, tol)?;
     Ok(ps.iter().map(|p| classify_in(st, &infos, *p, tol).0).collect())
 }
 
 /// As `classify`, over prepared faces; also returns the face index for ON.
 pub(super) fn classify_in(st: &Store, faces: &[FInfo], p: V3, tol: f64) -> (u8, usize) {
-    let mut bb = [INF, INF, INF, -INF, -INF, -INF];
-    for fi in faces {
-        for k in 0..3 {
-            bb[k] = min(bb[k], fi.b3[k]);
-            bb[k + 3] = max(bb[k + 3], fi.b3[k + 3]);
-        }
-    }
+    let bb = faces.iter().fold(NO_BOX, |b, fi| with_box(&b, &fi.b3));
     // on the boundary
     for (i, fi) in faces.iter().enumerate() {
         if (0..3).any(|k| p[k] < fi.b3[k] - tol || p[k] > fi.b3[k + 3] + tol) {
@@ -401,7 +368,7 @@ pub(super) fn classify_in(st: &Store, faces: &[FInfo], p: V3, tol: f64) -> (u8, 
     if (0..3).any(|k| p[k] < bb[k] || p[k] > bb[k + 3]) {
         return (0, 0);
     }
-    let diag = dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]);
+    let diag = diagonal(&bb);
     const DIRS: [V3; 6] = [[0.5773, 0.5774, 0.5775], [-0.7071, 0.2357, 0.6667], [0.267, -0.8018, 0.5345], [0.1, 0.2, -0.9747], [-0.6, -0.64, -0.48], [0.9285, -0.2785, 0.2459]];
     'dirs: for d in DIRS {
         let d = unit(d, 1e-300).unwrap();

@@ -144,7 +144,10 @@ pub(crate) fn blend_chain(st: &mut Store, solid: S, edges: &[S], b: Blend, faces
     let on = ChainBlend { roll, faces, chain, tol: 1e-7 * roll.size };
 
     let corners = on.corners(st, solid)?;
-    let strips = (0..edges.len()).map(|i| on.strip(st, i, &corners)).collect::<R<Vec<Strip>>>()?;
+    let mut strips = Vec::new();
+    for i in 0..edges.len() {
+        strips.push(on.strip(st, i, &corners)?);
+    }
     let band = on.band(st, &corners, &strips)?;
     let trimmed = [on.trimmed(st, 0, &corners, &band)?, on.trimmed(st, 1, &corners, &band)?];
 
@@ -426,12 +429,7 @@ impl ChainBlend {
             let c3 = curve(&mut st.g, &tau, &points, 3)?;
             let c2 = curve(&mut st.g, &tau, &params, 2)?;
             // tolerance: the curve against the face's surface along its pcurve
-            let mut off: f64 = 0.0;
-            for j in 0..4 * n {
-                let u = (j as f64 + 0.5) / (4 * n) as f64;
-                let q = eval::curve2_pt(&st.g, c2, u);
-                off = off.max(dist(eval::point(&st.g, self.roll.sides[k].s, q[0], q[1]), eval::curve_pt(&st.g, c3, u)));
-            }
+            let off = strays(&st.g, self.roll.sides[k].s, c2, c3, n);
             let v = between.map(|i| band.ends[i][k]);
             contact[k] = st.edge(c3, 0.0, 1.0, v[0], v[1], (1.5 * off).max(self.tol))?;
             for v in v {

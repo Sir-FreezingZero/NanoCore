@@ -64,7 +64,7 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
     }
     let size = {
         let b = mass::bbox(st, s)?;
-        dist([b[0], b[1], b[2]], [b[3], b[4], b[5]])
+        diagonal(&b)
     };
     let (mut adds, mut cuts): (Vec<S>, Vec<S>) = (Vec::new(), Vec::new());
     let mut r = s;
@@ -187,7 +187,7 @@ fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32]
                 continue;
             }
             let fi = boolean::finfo(st, *f, 0, tol)?;
-            ps.extend(boolean::interior_uvs(&fi, false).iter().map(|x| eval::point(&st.g, fi.s, x.1[0], x.1[1])));
+            ps.extend(boolean::inner_point(&fi).map(|x| eval::point(&st.g, fi.s, x[0], x[1])));
             for e in st.explore(*f, Kind::Edge) {
                 let ed = st.e[e.i()];
                 if ed.c != crate::err::NONE && !fedges.contains(&e.idx()) {
@@ -227,15 +227,11 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     let (mut adds, mut cuts): (Vec<S>, Vec<S>) = (Vec::new(), Vec::new());
     // the box around the feature: its own box widened by its size (the corner a
     // fillet rounded off, a hole's plug, lie within its box)
-    let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+    let mut b = NO_BOX;
     for &f in feat {
-        let fb = mass::bbox(st, f)?;
-        for k in 0..3 {
-            b[k] = b[k].min(fb[k]);
-            b[k + 3] = b[k + 3].max(fb[k + 3]);
-        }
+        b = with_box(&b, &mass::bbox(st, f)?);
     }
-    let w = dist([b[0], b[1], b[2]], [b[3], b[4], b[5]]).max(1e-3 * size) + 100.0 * tol;
+    let w = diagonal(&b).max(1e-3 * size) + 100.0 * tol;
     let lo = [b[0] - w, b[1] - w, b[2] - w];
     let dx = [b[3] - b[0] + 2.0 * w, b[4] - b[1] + 2.0 * w, b[5] - b[2] + 2.0 * w];
     let fr = Frame::new(lo, [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])).unwrap();
@@ -287,7 +283,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         let Some(&ff) = uses.iter().find(|f| fsurf.contains(&st.f[f.i()].s)) else { continue };
         // a point just inside the cell, off a feature face: in the solid or not
         let fi = boolean::finfo(st, ff, 0, tol)?;
-        let uv = boolean::interior_uvs(&fi, false).first().map(|x| x.1).ok_or(crate::err::Error::new(Code::Topology, ff.0, 0.0))?;
+        let uv = boolean::inner_point(&fi).ok_or(crate::err::Error::new(Code::Topology, ff.0, 0.0))?;
         let e = eval::surf(&st.g, fi.s, uv[0], uv[1]);
         let n = scale(unit(eval::normal(&e), 1e-300).unwrap_or([0.0, 0.0, 1.0]), if ff.rev() { -1.0 } else { 1.0 });
         let mut side = 2;
@@ -318,7 +314,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
                 continue;
             }
             let pi = boolean::finfo(st, f, 0, tol)?;
-            let Some(&(_, uv)) = boolean::interior_uvs(&pi, false).first() else { continue };
+            let Some(uv) = boolean::inner_point(&pi) else { continue };
             let pe = eval::surf(&st.g, pi.s, uv[0], uv[1]);
             let np = scale(unit(eval::normal(&pe), 1e-300).unwrap_or([0.0; 3]), if f.rev() { -1.0 } else { 1.0 });
             let mut on: Option<(bool, f64)> = None;

@@ -140,10 +140,7 @@ impl Pipeline<'_> {
 
     pub(super) fn init(&mut self) -> R<()> {
         for (k, &a) in self.args.clone().iter().enumerate() {
-            for f in mass::face_uses(self.st, a) {
-                let fi = finfo(self.st, f, k as u32, self.tol)?;
-                self.faces.push(fi);
-            }
+            self.faces.extend(finfos(self.st, a, k as u32, self.tol)?);
             for v in self.st.explore(a, Kind::Vertex) {
                 let p = self.st.v[v.i()].p;
                 let c = {

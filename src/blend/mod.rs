@@ -19,7 +19,7 @@
 //! History: each fillet / chamfer face is Generated from its edge; the edge is Deleted;
 //! trimmed faces are Modified.
 
-use crate::boolean::{boolean, classify, classify_all, finfo, in_face, interior_uvs, Op};
+use crate::boolean::{boolean, classify, classify_all, finfo, in_face, inner_point, Op};
 use crate::build;
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
@@ -83,10 +83,7 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     for &e in edges.iter().chain(refs) {
         st.chk(e, Some(if refs.contains(&e) && !edges.contains(&e) { Kind::Face } else { Kind::Edge }))?;
     }
-    let size = {
-        let bb = mass::bbox(st, solid)?;
-        dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]])
-    };
+    let size = diagonal(&mass::bbox(st, solid)?);
     let rad = match b {
         Blend::Fillet(r) => r,
         Blend::Chamfer(a, c) => max(a, c),

@@ -3,14 +3,6 @@
 use super::*;
 use alloc::collections::BTreeMap;
 
-type Box3 = [f64; 6];
-
-fn edge_box(st: &Store, e: S) -> Box3 {
-    let mut b = [INF, INF, INF, -INF, -INF, -INF];
-    mass::edge_box(st, e, &mut b);
-    b
-}
-
 fn boxes_near(a: &Box3, b: &Box3, by: f64) -> bool {
     (0..3).all(|k| a[k] <= b[k + 3] + by && b[k] <= a[k + 3] + by)
 }

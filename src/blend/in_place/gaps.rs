@@ -173,7 +173,7 @@ pub(super) fn in_strip(st: &Store, z: S, o: V3, d: V3, l: [f64; 2], w: V3, reach
 
 /// The range of an edge's box along direction z, from o.
 pub(super) fn span_along(st: &Store, x: S, o: V3, z: V3) -> [f64; 2] {
-    let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+    let mut b = NO_BOX;
     mass::edge_box(st, x, &mut b);
     let mut span = [f64::INFINITY, -f64::INFINITY];
     for c in 0..8 {

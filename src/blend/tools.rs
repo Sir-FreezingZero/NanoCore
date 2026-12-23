@@ -77,8 +77,7 @@ impl Tools {
 /// Blend `edges` of `solid` (and what continues them tangentially) with tools and Booleans.
 /// `from`: see `tangent_chains_from`.
 pub(super) fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], radius: f64, from: u32) -> R<S> {
-    let bb = mass::bbox(st, solid)?;
-    let size = dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]);
+    let size = diagonal(&mass::bbox(st, solid)?);
     let edges = in_walk_order(st, tangent_chains_from(st, solid, edges, from)?);
     let treated = sections(st, solid, &edges, refs)?;
     let job = Job {

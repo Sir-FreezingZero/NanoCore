@@ -839,7 +839,7 @@ pub(crate) fn lift_missing(st: &mut Store, lp: &[S], s: u32, per: [f64; 2]) -> R
         let ed = st.e[e.i()];
         let q = eval::curve2_pt(&st.g, c, if e.rev() { ed.t[1] } else { ed.t[0] });
         let sh = match prev_end {
-            Some(p) => [if per[0] > 0.0 { per[0] * round((p[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((p[1] - q[1]) / per[1]) } else { 0.0 }],
+            Some(p) => whole_periods(per, q, p),
             None => [0.0, 0.0],
         };
         let c = if sh != [0.0, 0.0] { crate::pcurve::shifted(&mut st.g, c, sh)? } else { c };

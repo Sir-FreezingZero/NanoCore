@@ -87,7 +87,7 @@ impl Sewing<'_> {
                     }
                 }
                 if !on.is_empty() {
-                    crate::math::sort_by(&mut on, |x, y| x.0 < y.0);
+                    sort_places(&mut on);
                     self.junctions.push((e.idx(), on));
                 }
             }
@@ -234,8 +234,7 @@ impl Sewing<'_> {
                         }
                         let want = eval::curve2_pt(&self.st.g, lifts[k], od.t[!same as usize]);
                         let is = eval::curve2_pt(&self.st.g, projected, nd.t[0]);
-                        let by = [0, 1].map(|j| if period[j] > 0.0 { period[j] * round((want[j] - is[j]) / period[j]) } else { 0.0 });
-                        crate::pcurve::shifted(&mut self.st.g, projected, by)?
+                        crate::pcurve::shifted(&mut self.st.g, projected, whole_periods(period, is, want))?
                     }
                 };
             }

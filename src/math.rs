@@ -580,6 +580,37 @@ impl Frame {
     }
 }
 
+/// The whole periods (nil where a parameter has none) that bring the parameters `from` next to
+/// `to`.
+pub fn whole_periods(per: V2, from: V2, to: V2) -> V2 {
+    [0, 1].map(|k| if per[k] > 0.0 { per[k] * round((to[k] - from[k]) / per[k]) } else { 0.0 })
+}
+
+/// An axis-aligned box: its least corner, then its greatest.
+pub type Box3 = [f64; 6];
+
+/// The box of nothing.
+pub const NO_BOX: Box3 = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+
+pub fn diagonal(b: &Box3) -> f64 {
+    dist([b[0], b[1], b[2]], [b[3], b[4], b[5]])
+}
+
+/// The box widened on every side.
+pub fn widened(b: &Box3, by: f64) -> Box3 {
+    [b[0] - by, b[1] - by, b[2] - by, b[3] + by, b[4] + by, b[5] + by]
+}
+
+/// The box widened to hold another.
+pub fn with_box(b: &Box3, x: &Box3) -> Box3 {
+    [min(b[0], x[0]), min(b[1], x[1]), min(b[2], x[2]), max(b[3], x[3]), max(b[4], x[4]), max(b[5], x[5])]
+}
+
+/// Places on a curve, each with a vertex, sorted along it.
+pub fn sort_places(v: &mut [(f64, u32)]) {
+    sort_by(v, |a, b| a.0 < b.0);
+}
+
 /// Union-find over `up[i]`, the link of i (its own number at a root): the root of i's group,
 /// its path shortened. Two groups become one by linking one root to the other.
 pub fn root(up: &mut [usize], mut i: usize) -> usize {

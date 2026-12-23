@@ -155,23 +155,28 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
             return st.g.conic(f, r, r);
         }
     }
-    // interpolation at the edge's own parameters, refined to the approximation tolerance
-    let tol = st.tol.approx * 0.1;
-    let mut n = 16;
+    // interpolation at the edge's own parameters
+    let (cps, knots) = fitted(&|t| at(t).0, [t0, t1], 16, 1024, st.tol.approx * 0.1)?;
+    st.g.nurbs_curve(3, &cps, None, &knots)
+}
+
+/// The cubic spline through points of a curve given by its parameter, at n stations over
+/// `range`, doubled (up to `most`) until it is within tol of the curve midway between them:
+/// control points and knots.
+fn fitted(at: &dyn Fn(f64) -> V3, range: [f64; 2], mut n: usize, most: usize, tol: f64) -> R<(Vec<V3>, Vec<f64>)> {
     loop {
-        let ts: Vec<f64> = crate::math::spread(t0, t1, n);
-        let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t).0).collect();
+        let ts: Vec<f64> = crate::math::spread(range[0], range[1], n);
+        let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t)).collect();
         let (kn, cp) = fit::interpolate(&ts, &pts, 3, 3)?;
         let mut q = [0.0; 3];
         let mut err: f64 = 0.0;
         for i in 0..n {
             let t = 0.5 * (ts[i] + ts[i + 1]);
             fit::value(&kn, 3, &cp, 3, t, &mut q);
-            err = err.max(dist(q, at(t).0));
+            err = err.max(dist(q, at(t)));
         }
-        if err <= tol || n >= 1024 {
-            let cps: Vec<V3> = cp.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-            return st.g.nurbs_curve(3, &cps, None, &kn);
+        if err <= tol || n >= most {
+            return Ok((cp.chunks(3).map(|c| [c[0], c[1], c[2]]).collect(), kn));
         }
         n *= 2;
     }
@@ -183,28 +188,12 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
 fn rewrap(st: &mut Store, c: u32, r0: f64, per: f64, ta: f64, tb: f64) -> R<u32> {
     let g = &st.g;
     let at = |t: f64| eval::curve_pt(g, c, r0 + eval::rem(t - r0, per));
-    let tol = st.tol.approx * 0.1;
-    let mut n = match &g.curves[c as usize] {
+    let n = match &g.curves[c as usize] {
         Curve::Nurbs(h) => h.n[0] as usize,
         _ => 16,
     };
-    loop {
-        let ts: Vec<f64> = crate::math::spread(ta, tb, n);
-        let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t)).collect();
-        let (kn, cp) = fit::interpolate(&ts, &pts, 3, 3)?;
-        let mut q = [0.0; 3];
-        let mut err: f64 = 0.0;
-        for i in 0..n {
-            let t = 0.5 * (ts[i] + ts[i + 1]);
-            fit::value(&kn, 3, &cp, 3, t, &mut q);
-            err = err.max(dist(q, at(t)));
-        }
-        if err <= tol || n >= 4096 {
-            let cps: Vec<V3> = cp.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-            return st.g.nurbs_curve(3, &cps, None, &kn);
-        }
-        n *= 2;
-    }
+    let (cps, knots) = fitted(&at, [ta, tb], n, 4096, st.tol.approx * 0.1)?;
+    st.g.nurbs_curve(3, &cps, None, &knots)
 }
 
 /// The same curve run backwards: (curve, new range).
@@ -634,8 +623,7 @@ impl Resurfacing<'_> {
         let Some(before) = self.st.pcurve(S::new(Kind::Edge, old), self.st.f[f as usize].s) else { return Ok(c2) };
         let middle = |c: u32, t: [f64; 2]| eval::curve2_pt(&self.st.g, c, 0.5 * (t[0] + t[1]));
         let (was, is) = (middle(before[0], self.st.e[old as usize].t), middle(c2, self.st.e[new.i()].t));
-        let by = [0, 1].map(|k| if period[k] > 0.0 { period[k] * round((was[k] - is[k]) / period[k]) } else { 0.0 });
-        pcurve::shifted(&mut self.st.g, c2, by)
+        pcurve::shifted(&mut self.st.g, c2, whole_periods(period, is, was))
     }
 
     /// Whether an edge's faces move so that it goes along with them, as the image of its
@@ -746,11 +734,8 @@ impl Resurfacing<'_> {
                 bb[k + 3] = bb[k + 3].max(q[k]);
             }
         }
-        let more = 0.05 * dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]) + 10.0 * self.ltol;
-        for k in 0..3 {
-            bb[k] -= more;
-            bb[k + 3] += more;
-        }
+        let more = 0.05 * diagonal(&bb) + 10.0 * self.ltol;
+        bb = widened(&bb, more);
         let g = &mut self.st.g;
         let (ba, bb_) = (isect::param_box(g, sa, &bb), isect::param_box(g, sb, &bb));
         let isect::Ss::Curves(branches) = isect::surf_surf(g, sa, ba, sb, bb_, &bb, self.ltol)? else { return fail(Code::Geometry, e, 2.0) };

@@ -123,12 +123,11 @@ impl Reach<'_> {
     /// off the solid's boundary is where something stands on that face.
     fn look(&self, st: &mut Store, part: S, ends: &[Frame]) -> R<Findings> {
         let tol = st.tol.lin;
-        let box_ = mass::bbox(st, part)?;
-        let size = dist([box_[0], box_[1], box_[2]], [box_[3], box_[4], box_[5]]);
+        let size = diagonal(&mass::bbox(st, part)?);
         let mut found = Findings { carried: Vec::new(), bad: false };
         for f in mass::face_uses(st, part) {
             let info = finfo(st, f, 0, tol)?;
-            let Some(&(_, uv)) = interior_uvs(&info, false).first() else { continue };
+            let Some(uv) = inner_point(&info) else { continue };
             let p = eval::point(&st.g, info.s, uv[0], uv[1]);
             let of = self.faces.iter().find(|u| self.off(st, u, p) <= tol);
             if of.is_none() && !ends.iter().any(|c| abs(dot(sub(p, c.o), c.z)) <= tol) || classify(st, self.solid, p, tol)? == 2 {

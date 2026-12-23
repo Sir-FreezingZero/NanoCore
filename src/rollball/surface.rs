@@ -72,6 +72,17 @@ pub(super) fn curve(g: &mut Geo, tau: &[f64], pts: &[f64], dim: usize) -> R<u32>
     g.nurbs(if dim == 3 { 0 } else { 1 }, [(kn.len() - n - 1) as u32, 0], [n as u32, 1], &c, None, &kn, &[])
 }
 
+/// How far the curve c3 strays from its pcurve c2 on surface s (both over 0 to 1, n spans).
+pub(super) fn strays(g: &Geo, s: u32, c2: u32, c3: u32, n: usize) -> f64 {
+    let mut off: f64 = 0.0;
+    for j in 0..4 * n {
+        let u = (j as f64 + 0.5) / (4 * n) as f64;
+        let q = eval::curve2_pt(g, c2, u);
+        off = off.max(dist(eval::point(g, s, q[0], q[1]), eval::curve_pt(g, c3, u)));
+    }
+    off
+}
+
 /// The surface between the contacts of a chamfer's sections: straight across.
 pub(super) fn ruled(g: &mut Geo, tau: &[f64], secs: &[Section]) -> R<u32> {
     let row = |k: usize| -> Vec<f64> { secs.iter().flat_map(|x| x.q[k]).collect() };

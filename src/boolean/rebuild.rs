@@ -28,17 +28,14 @@ impl Pipeline<'_> {
             let ed = self.st.e[pe.i()];
             let g = &self.st.g;
             let mid = eval::curve2_pt(g, c2, 0.5 * (ed.t[0] + ed.t[1]));
-            let lift = |q: V2, at: V2| -> V2 {
-                [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }]
-            };
             let fi_ = &self.faces[fi];
             let inside = |sh: V2| {
                 let m = [mid[0] + sh[0], mid[1] + sh[1]];
                 m[0] >= fi_.uvb[0] - 1e-9 && m[0] <= fi_.uvb[1] + 1e-9 && m[1] >= fi_.uvb[2] - 1e-9 && m[1] <= fi_.uvb[3] + 1e-9 && mass::inside_uv(&fi_.loops, m)
             };
-            let mut cands: Vec<V2> = anchors.iter().map(|&(t, at)| lift(eval::curve2_pt(g, c2, t), at)).collect();
+            let mut cands: Vec<V2> = anchors.iter().map(|&(t, at)| whole_periods(per, eval::curve2_pt(g, c2, t), at)).collect();
             let b = fi_.uvb;
-            cands.push(lift(mid, [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])]));
+            cands.push(whole_periods(per, mid, [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3])]));
             let sh = cands.iter().copied().find(|&sh| inside(sh)).unwrap_or(cands[0]);
             c2 = crate::pcurve::shifted(&mut self.st.g, c2, sh)?;
         }
@@ -58,33 +55,29 @@ impl Pipeline<'_> {
             let q = eval::curve2_pt(g, c, t);
             (0..2).all(|k| !(per[k] > 0.0) || abs(q[k] - at[k]) < 0.5 * per[k])
         };
+        let lifted = |st: &mut Store, c: u32| {
+            let by = whole_periods(per, eval::curve2_pt(&st.g, c, t), at);
+            crate::pcurve::shifted(&mut st.g, c, by)
+        };
         if let Some(pc) = self.st.pcurve(pe, s) {
             for c in pc {
                 if c != NONE && same_lift(&self.st.g, c) {
                     return Ok(c);
                 }
             }
-            if pc[1] != NONE {
-                // both lifts taken and neither starts here: a third lift
-                let q = eval::curve2_pt(&self.st.g, pc[0], t);
-                let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
-                return crate::pcurve::shifted(&mut self.st.g, pc[0], sh);
+            // a second lift makes the pair; where both are taken and neither starts here, this
+            // is a third
+            let c2 = lifted(self.st, pc[0])?;
+            if pc[1] == NONE {
+                self.st.set_pcurve(pe, s, if reversed { [pc[0], c2] } else { [c2, pc[0]] });
             }
-            // a second lift: make the pair
-            let q = eval::curve2_pt(&self.st.g, pc[0], t);
-            let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
-            let c2 = crate::pcurve::shifted(&mut self.st.g, pc[0], sh)?;
-            let pair = if reversed { [pc[0], c2] } else { [c2, pc[0]] };
-            self.st.set_pcurve(pe, s, pair);
             return Ok(c2);
         }
         // the first lift: the one starting where this use starts (a boundary use's start
         // is known; no inside test, which is ambiguous for a piece along the old face's
         // own seam boundary)
         let c = crate::pcurve::compute(self.st, pe, s)?;
-        let q = eval::curve2_pt(&self.st.g, c, t);
-        let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
-        let c = crate::pcurve::shifted(&mut self.st.g, c, sh)?;
+        let c = lifted(self.st, c)?;
         self.st.add_pcurve(pe, s, [c, NONE])?;
         Ok(c)
     }
@@ -103,21 +96,18 @@ impl Pipeline<'_> {
                 continue;
             }
             // within the edge's tolerance in space of the iso-line at every sample
-            let xm = eval::curve2_pt(g, c2, 0.5 * (ed.t[0] + ed.t[1]))[k];
-            let on = (0..=8).all(|i| {
-                let q = eval::curve2_pt(g, c2, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0);
+            let near = |q: V2, iso: f64| {
                 let sd = eval::surf(g, fi_.s, q[0], q[1]);
-                abs(q[k] - xm) * len(if k == 0 { sd.su } else { sd.sv }) <= self.tol + ed.tol
-            });
-            if !on {
+                abs(q[k] - iso) * len(if k == 0 { sd.su } else { sd.sv }) <= self.tol + ed.tol
+            };
+            let qm = eval::curve2_pt(g, c2, 0.5 * (ed.t[0] + ed.t[1]));
+            if !(0..=8).all(|i| near(eval::curve2_pt(g, c2, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0), qm[k])) {
                 return None;
             }
             // at the seam (the face's period boundary), within the tolerance in space
             // (measured at the middle: an end may be a pole, where every u is the point)
-            let qm = eval::curve2_pt(g, c2, 0.5 * (ed.t[0] + ed.t[1]));
             let l = lo + p * round((qm[k] - lo) / p);
-            let sdm = eval::surf(g, fi_.s, qm[0], qm[1]);
-            if abs(qm[k] - l) * len(if k == 0 { sdm.su } else { sdm.sv }) > self.tol + ed.tol {
+            if !near(qm, l) {
                 return None;
             }
             // the seam's two lifts bounding the face's period
@@ -199,6 +189,7 @@ impl Pipeline<'_> {
             // the face lies on both sides, one half-edge at each lift, each with the face
             // on its left (going +v at the upper u lift, -v at the lower; for a seam in v,
             // -u at the upper v lift, +u at the lower)
+            let (mut forth, mut back) = (c2, c2);
             if let Some((k, lo, hi)) = self.on_seam_iso(fi, pc.e, c2) {
                 let (a, b) = (eval::curve2_pt(&self.st.g, c2, ed.t[0]), eval::curve2_pt(&self.st.g, c2, ed.t[1]));
                 let x = eval::curve2_pt(&self.st.g, c2, 0.5 * (ed.t[0] + ed.t[1]))[k];
@@ -206,14 +197,11 @@ impl Pipeline<'_> {
                 // the forward half's run along the seam
                 let up = if k == 0 { b[1] > a[1] } else { b[0] < a[0] };
                 let (cf, cb) = if up { (hi, lo) } else { (lo, hi) };
-                let fc = crate::pcurve::shifted(&mut self.st.g, c2, shift(cf))?;
-                let bc = crate::pcurve::shifted(&mut self.st.g, c2, shift(cb))?;
-                hs.push(self.half(pc.e, fc, ed.t, ed.v[0], ed.v[1]));
-                hs.push(self.half(pc.e.flip(), bc, [ed.t[1], ed.t[0]], ed.v[1], ed.v[0]));
-                continue;
+                forth = crate::pcurve::shifted(&mut self.st.g, c2, shift(cf))?;
+                back = crate::pcurve::shifted(&mut self.st.g, c2, shift(cb))?;
             }
-            hs.push(self.half(pc.e, c2, ed.t, ed.v[0], ed.v[1]));
-            hs.push(self.half(pc.e.flip(), c2, [ed.t[1], ed.t[0]], ed.v[1], ed.v[0]));
+            hs.push(self.half(pc.e, forth, ed.t, ed.v[0], ed.v[1]));
+            hs.push(self.half(pc.e.flip(), back, [ed.t[1], ed.t[0]], ed.v[1], ed.v[0]));
         }
         self.split_poles(&mut hs, nb, s)?;
         self.loops(fi, hs)
@@ -495,8 +483,7 @@ fn crossing(f: &dyn Fn(f64) -> f64, mut lo: (f64, f64), mut hi: (f64, f64), leas
 /// Loops grouped into faces: each counter-clockwise one with the clockwise ones it holds and
 /// no smaller one does.
 fn nested(lines: &[Vec<V2>], tiny: f64) -> Vec<Vec<usize>> {
-    let area = |p: &Vec<V2>| 0.5 * (0..p.len()).map(|i| { let (x, y) = (p[i], p[(i + 1) % p.len()]); x[0] * y[1] - y[0] * x[1] }).sum::<f64>();
-    let areas: Vec<f64> = lines.iter().map(area).collect();
+    let areas: Vec<f64> = lines.iter().map(|l| crate::valid::area2(l)).collect();
     let mut faces: Vec<Vec<usize>> = (0..lines.len()).filter(|&i| areas[i] > tiny).map(|i| alloc::vec![i]).collect();
     for i in (0..lines.len()).filter(|&i| areas[i] < -tiny) {
         // a point just on the material side (left) of the hole's longest segment

@@ -168,14 +168,11 @@ impl Pipeline<'_> {
     }
 
     fn arguments(&self) -> Vec<Arg> {
-        let mut out: Vec<Arg> = self.args.iter().map(|_| Arg { faces: usize::MAX..0, bounds: [INF, INF, INF, -INF, -INF, -INF] }).collect();
+        let mut out: Vec<Arg> = self.args.iter().map(|_| Arg { faces: usize::MAX..0, bounds: NO_BOX }).collect();
         for (i, f) in self.faces.iter().enumerate() {
             let a = &mut out[f.owner as usize];
             a.faces = a.faces.start.min(i)..i + 1;
-            for k in 0..3 {
-                a.bounds[k] = min(a.bounds[k], f.b3[k]);
-                a.bounds[k + 3] = max(a.bounds[k + 3], f.b3[k + 3]);
-            }
+            a.bounds = with_box(&a.bounds, &f.b3);
         }
         out
     }
@@ -442,13 +439,13 @@ struct Sample<'a> {
 
 impl<'a> Sample<'a> {
     fn new(st: &Store, face: &'a FInfo) -> R<Sample<'a>> {
-        let uv = interior_uvs(face, false).first().ok_or(Error::new(Code::Topology, face.f.0, 0.0))?.1;
+        let uv = inner_point(face).ok_or(Error::new(Code::Topology, face.f.0, 0.0))?;
         Ok(Sample { face, uv, p: eval::point(&st.g, face.s, uv[0], uv[1]), n: outward(st, face, uv) })
     }
 
     /// Other interior points, well away from the first.
     fn elsewhere(&self, st: &Store) -> Vec<V3> {
-        let all = interior_uvs(self.face, true);
+        let all = interior_uvs(self.face);
         let apart = 0.25 * all[0].0;
         let inner = all.iter().filter(|x| x.0 < 0.0).take(6).chain(all.iter().skip(1).filter(|x| x.0 > 0.0).take(2));
         inner.filter(|x| d2(x.1, self.uv) > apart * apart && abs(x.0) > 0.05 * all[0].0).map(|x| eval::point(&st.g, self.face.s, x.1[0], x.1[1])).collect()

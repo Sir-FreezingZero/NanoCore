@@ -102,12 +102,7 @@ pub(super) fn loop_pcurves(st: &mut Store, s: u32, lp: &[S], wrev: bool) -> R<()
         let (j, pj) = ((k0 + i) % n, (k0 + i - 1) % n);
         let prev_end = ends(st, lp[pj], pc[pj].0).1;
         let start = ends(st, lp[j], pc[j].0).0;
-        let mut sh = [0.0; 2];
-        for k in 0..2 {
-            if per[k] > 0.0 {
-                sh[k] = per[k] * round((prev_end[k] - start[k]) / per[k]);
-            }
-        }
+        let sh = whole_periods(per, start, prev_end);
         if sh != [0.0, 0.0] {
             if pc[j].1 {
                 return decline();
