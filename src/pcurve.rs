@@ -367,10 +367,10 @@ impl Tracer {
 }
 
 /// The best of several 2D curves tried: the others leave no geometry behind.
-struct Best(Option<(u32, f64)>);
+pub(crate) struct Best(pub Option<(u32, f64)>);
 
 impl Best {
-    fn offer(&mut self, g: &mut Geo, c2: u32, off: f64) {
+    pub fn offer(&mut self, g: &mut Geo, c2: u32, off: f64) {
         self.0 = match self.0 {
             Some(b) if off >= b.1 => { g.pop_c2(c2); Some(b) }
             Some(b) => Some((g.supersede_c2(b.0, c2), off)),
@@ -381,7 +381,7 @@ impl Best {
 
 /// A 2D curve through samples (parameters ts, points uv), with its distance from curve c
 /// midway between them.
-fn through(g: &mut Geo, s: u32, c: u32, ts: &[f64], uv: &[f64], degree: usize) -> R<(u32, f64)> {
+pub(crate) fn through(g: &mut Geo, s: u32, c: u32, ts: &[f64], uv: &[f64], degree: usize) -> R<(u32, f64)> {
     let (knots, points) = crate::fit::interpolate(ts, uv, 2, degree)?;
     let points: Vec<V2> = points.chunks(2).map(|q| [q[0], q[1]]).collect();
     let c2 = g.nurbs_curve2((degree as u32).min(points.len() as u32 - 1), &points, None, &knots)?;

@@ -6,7 +6,7 @@
 //! within the tolerance merge into one; faces are rebuilt on the merged edges (pcurves of
 //! a merged edge are computed on each face's surface and lifted onto the original's);
 //! faces connected by edges with exactly two uses form shells, closed shells become
-//! outward solids. Partial overlaps (T-junctions) are not split: such edges stay free.
+//! outward solids. An edge another ends inside (a T-junction) is split there first.
 //!
 //! Gap fixing: loose edges are chained greedily (reversed where needed); a gap up to the
 //! tolerance is closed by moving the next edge onto the previous edge's vertex (raising
@@ -18,8 +18,11 @@ use crate::eval;
 use crate::geom::Curve;
 use crate::mass;
 use crate::math::*;
-use crate::topo::{IdMap, Kind, Store, S};
+use crate::topo::{Edge, IdMap, Kind, Store, S};
 use alloc::vec::Vec;
+
+mod sew;
+use sew::sew_faces;
 
 fn raise(st: &mut Store, v: u32, d: f64) {
     crate::pcurve::raise_vtol(st, S::new(Kind::Vertex, v), d);
@@ -318,340 +321,6 @@ fn branch(st: &mut Store, r: &Ring, w: S, tol: f64) -> R<S> {
     crate::fill::trimmed(st, s, lp)
 }
 
-fn sew_faces(st: &mut Store, faces: &[S], tol: f64) -> R<S> {
-    // 1. vertices
-    let mut pool: Vec<(V3, u32)> = Vec::new();
-    let mut canon = IdMap::new(64);
-    for &f in faces {
-        for v in st.explore(f, Kind::Vertex) {
-            if canon.get(v.idx()).is_some() {
-                continue;
-            }
-            let p = st.v[v.i()].p;
-            let vt = st.v[v.i()].tol;
-            let found = pool.iter().find(|(q, w)| dist(*q, p) <= tol + vt + st.v[*w as usize].tol).map(|x| x.1);
-            let c = match found {
-                Some(w) => {
-                    let d = dist(st.v[w as usize].p, p) + vt;
-                    raise(st, w, d * 1.01);
-                    w
-                }
-                None => {
-                    pool.push((p, v.idx()));
-                    v.idx()
-                }
-            };
-            canon.insert(v.idx(), c);
-        }
-    }
-    let cv = |v: u32| canon.get(v).unwrap_or(v);
-    // 1b. a vertex inside an edge (another face's edge ends there: a T-junction) splits
-    // it, so the coincident pieces of the two sides end at the same vertices and pair
-    let mut splits: Vec<(u32, Vec<(f64, u32)>)> = Vec::new();
-    {
-        let mut seen = IdMap::new(64);
-        for &f in faces {
-            for e in st.explore(f, Kind::Edge) {
-                if seen.get(e.idx()).is_some() {
-                    continue;
-                }
-                seen.insert(e.idx(), 1);
-                let ed = st.e[e.i()];
-                if ed.c == NONE {
-                    continue;
-                }
-                let (a, b) = (cv(ed.v[0]), cv(ed.v[1]));
-                // (a B-spline's control hull bounds it, cheaply)
-                let bx = match eval::curve_hull(&st.g, ed.c, ed.t[0], ed.t[1]) {
-                    Some(b) => b,
-                    None => mass::bbox(st, e)?,
-                };
-                let mut sp: Vec<(f64, u32)> = Vec::new();
-                for &(p, w) in &pool {
-                    if w == a || w == b {
-                        continue;
-                    }
-                    let r = tol + ed.tol + st.v[w as usize].tol;
-                    if (0..3).any(|k| p[k] < bx[k] - r || p[k] > bx[k + 3] + r) {
-                        continue;
-                    }
-                    let (t, d) = eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], p);
-                    if d <= r && t > ed.t[0] && t < ed.t[1] && dist(p, st.v[a as usize].p) > r && dist(p, st.v[b as usize].p) > r {
-                        sp.push((t, w));
-                    }
-                }
-                if !sp.is_empty() {
-                    crate::math::sort_by(&mut sp, |x, y| x.0 < y.0);
-                    splits.push((e.idx(), sp));
-                }
-            }
-        }
-    }
-    // 2. edges: (key, canonical edge, midpoint)
-    let mut reg: Vec<(u64, S, V3)> = Vec::new();
-    let mut emap = IdMap::new(64); // original edge idx -> canonical edge (S, same direction bit)
-    let mut pieces: Vec<(u32, Vec<u32>)> = Vec::new(); // split edges: canonical pieces in order
-    for &f in faces {
-        for e in st.explore(f, Kind::Edge) {
-            if emap.get(e.idx()).is_some() {
-                continue;
-            }
-            let ed = st.e[e.i()];
-            let (a, b) = (cv(ed.v[0]), cv(ed.v[1]));
-            if ed.c == NONE {
-                // degenerate: local to its face, moved onto the merged vertex
-                let ne = if a == ed.v[0] { e.fwd() } else { copy_edge(st, e.fwd(), a, b)? };
-                emap.insert(e.idx(), ne.0);
-                continue;
-            }
-            if let Some((_, sp)) = splits.iter().find(|x| x.0 == e.idx()) {
-                // pieces on the same curve and parameters (the pcurves serve as they are),
-                // each registered like an edge of its own
-                let mut ts = alloc::vec![(ed.t[0], a)];
-                ts.extend(sp.iter().copied());
-                ts.push((ed.t[1], b));
-                let mut ps: Vec<u32> = Vec::new();
-                for k in 0..ts.len() - 1 {
-                    let ((ta, va), (tb, vb)) = (ts[k], ts[k + 1]);
-                    let x = st.edge(ed.c, ta, tb, S::new(Kind::Vertex, va), S::new(Kind::Vertex, vb), ed.tol)?;
-                    st.copy_pcurves(e, x)?;
-                    let m = eval::curve_pt(&st.g, ed.c, 0.5 * (ta + tb));
-                    let key = ((va.min(vb) as u64) << 32) | va.max(vb) as u64;
-                    let hit = reg.iter().find(|r| r.0 == key && dist(r.2, m) <= tol + ed.tol + st.e[r.1.i()].tol).map(|r| r.1);
-                    let ne = match hit {
-                        Some(c) => {
-                            let ce = st.e[c.i()];
-                            if ce.v[0] == va && (va != vb || dot(eval::curve(&st.g, ce.c, ce.t[0]).d1, eval::curve(&st.g, ed.c, ta).d1) >= 0.0) { c } else { c.flip() }
-                        }
-                        None => {
-                            reg.push((key, x, m));
-                            x
-                        }
-                    };
-                    emap.insert(x.idx(), ne.0);
-                    ps.push(x.0);
-                }
-                pieces.push((e.idx(), ps));
-                continue;
-            }
-            let m = eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
-            let key = ((a.min(b) as u64) << 32) | a.max(b) as u64;
-            let hit = reg.iter().find(|r| r.0 == key && dist(r.2, m) <= tol + ed.tol + st.e[r.1.i()].tol).map(|r| r.1);
-            let ne = match hit {
-                Some(c) => {
-                    // same direction if the canonical runs a -> b
-                    let ce = st.e[c.i()];
-                    let d = dist(eval::curve_pt(&st.g, ce.c, 0.5 * (ce.t[0] + ce.t[1])), m);
-                    if d > st.e[c.i()].tol {
-                        st.set_tol(c, d * 1.01);
-                    }
-                    if ce.v[0] == a && (a != b || dot(eval::curve(&st.g, ce.c, ce.t[0]).d1, eval::curve(&st.g, ed.c, ed.t[0]).d1) >= 0.0) { c } else { c.flip() }
-                }
-                None => {
-                    let c = if a == ed.v[0] && b == ed.v[1] { e.fwd() } else { copy_edge(st, e.fwd(), a, b)? };
-                    reg.push((key, c, m));
-                    c
-                }
-            };
-            emap.insert(e.idx(), ne.0);
-        }
-    }
-    // 3. faces on the merged edges
-    let mut out: Vec<S> = Vec::new();
-    for &f in faces {
-        let fd = st.f[f.i()];
-        let s = fd.s;
-        let per = eval::periods(&st.g, s);
-        let mut ws = Vec::new();
-        let mut changed = false;
-        for u_w in st.kids(f.fwd()).to_vec() {
-            let mut es = Vec::new();
-            let mut items: Vec<S> = Vec::new();
-            for e in st.kids(u_w).to_vec() {
-                match pieces.iter().find(|x| x.0 == e.idx()) {
-                    // a split edge: its own pieces, in the use's direction
-                    Some((_, ps)) => {
-                        let mut seq: Vec<S> = ps.iter().map(|&p| S(p).xor(e.rev())).collect();
-                        if e.rev() {
-                            seq.reverse();
-                        }
-                        changed = true;
-                        items.extend(seq);
-                    }
-                    None => items.push(e),
-                }
-            }
-            for e in items {
-                // (an edge the merging of its ends shrank to a point is gone)
-                let ed = st.e[e.i()];
-                if ed.c != NONE && ed.v[0] != ed.v[1] && cv(ed.v[0]) == cv(ed.v[1]) && dist(eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])), st.v[cv(ed.v[0]) as usize].p) <= tol {
-                    changed = true;
-                    continue;
-                }
-                let c = S(emap.get(e.idx()).unwrap());
-                let ne = c.xor(e.rev());
-                if ne.idx() != e.idx() {
-                    changed = true;
-                    // pcurve of the merged edge on this surface, lifted onto the original
-                    if st.pcurve(ne, s).is_none() {
-                        let oe = st.e[e.i()];
-                        let opc = st.pcurve(e, s).ok_or(Error::new(Code::Geometry, e.0, s as f64))?;
-                        let ce = st.e[ne.i()];
-                        // the merged edge's start is the original's start (same direction)
-                        // or end; its forward use takes the original's matching lift
-                        let same = ne.rev() == e.rev();
-                        let at_t = if same { oe.t[0] } else { oe.t[1] };
-                        let (lf, lr) = if same { (opc[0], opc[1]) } else { (if opc[1] != NONE { opc[1] } else { opc[0] }, if opc[1] != NONE { opc[0] } else { NONE }) };
-                        // the original pcurves followed at the merged edge's parameter:
-                        // the face keeps its own boundary, on its own periodic branch;
-                        // else the merged edge projected, shifted onto the original's
-                        let mut pair = [NONE, NONE];
-                        let mut base = NONE;
-                        for (k, l) in [lf, lr].into_iter().enumerate() {
-                            if l == NONE {
-                                continue;
-                            }
-                            if let Some(c) = carry(st, ne.fwd(), s, l, e, same, tol)? {
-                                pair[k] = c;
-                                continue;
-                            }
-                            if base == NONE {
-                                base = crate::pcurve::compute(st, ne.fwd(), s)?;
-                            }
-                            let at = eval::curve2_pt(&st.g, l, at_t);
-                            let q = eval::curve2_pt(&st.g, base, ce.t[0]);
-                            let sh = [if per[0] > 0.0 { per[0] * round((at[0] - q[0]) / per[0]) } else { 0.0 }, if per[1] > 0.0 { per[1] * round((at[1] - q[1]) / per[1]) } else { 0.0 }];
-                            pair[k] = crate::pcurve::shifted(&mut st.g, base, sh)?;
-                        }
-                        st.add_pcurve(ne.fwd(), s, pair)?;
-                    } else if let Some(pc) = st.pcurve(ne, s).filter(|pc| pc[1] == NONE) {
-                        // the merged edge has a pcurve on this face already, from another
-                        // use: when this use lies on another periodic branch (the two sides
-                        // of a closed surface's seam, given as two edges), it is a seam,
-                        // each direction of use with its own pcurve
-                        let oe = st.e[e.i()];
-                        if let Some(opc) = st.pcurve(e, s) {
-                            let ol = if e.rev() && opc[1] != NONE { opc[1] } else { opc[0] };
-                            let same = ne.rev() == e.rev();
-                            if let Some(dl) = carry(st, ne.fwd(), s, ol, e, same, tol)? {
-                                let ce = st.e[ne.i()];
-                                let (a, b) = (eval::curve2_pt(&st.g, dl, ce.t[0]), eval::curve2_pt(&st.g, pc[0], ce.t[0]));
-                                let _ = oe;
-                                // (another branch of a periodic surface, or the other side of
-                                // a surface closed only to tolerance)
-                                if (0..2).any(|k| abs(a[k] - b[k]) > if per[k] > 0.0 { 0.5 * per[k] } else { 1e-6 * (1.0 + abs(a[k]) + abs(b[k])) }) {
-                                    let slots = if ne.rev() { [pc[0], dl] } else { [dl, pc[0]] };
-                                    st.set_pcurve(ne, s, slots);
-                                }
-                            }
-                        }
-                    }
-                }
-                es.push(ne.xor(u_w.rev()));
-            }
-            if !es.is_empty() {
-                ws.push(st.wire(&es)?);
-            }
-        }
-        if ws.is_empty() && changed {
-            continue;
-        }
-        out.push(if changed { st.face(s, &ws, fd.tol)?.xor(f.rev()) } else { f });
-    }
-    // tolerances: an edge covers its pcurves on every face, a vertex covers its edges
-    for &f in &out {
-        let fs = st.f[f.i()].s;
-        for e in st.explore(f, Kind::Edge) {
-            let ed = st.e[e.i()];
-            if let Some(pc) = st.pcurve(e, fs) {
-                let mut dev: f64 = 0.0;
-                for c in pc {
-                    if c == NONE {
-                        continue;
-                    }
-                    for k in 0..16 + 1 {
-                        let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 16.0;
-                        let q = eval::curve2_pt(&st.g, c, t);
-                        // a degenerate edge stays at its vertex
-                        let p3 = if ed.c == NONE { st.v[ed.v[0] as usize].p } else { eval::curve_pt(&st.g, ed.c, t) };
-                        dev = dev.max(dist(eval::point(&st.g, fs, q[0], q[1]), p3));
-                    }
-                }
-                if dev > st.tol.eff(ed.tol) {
-                    st.set_tol(e, dev * 1.05);
-                }
-            }
-            let et = st.e[e.i()].tol;
-            for v in ed.v {
-                raise(st, v, et * 1.01);
-            }
-        }
-    }
-    // 4. shells: faces joined by edges with exactly two uses
-    let n = out.len();
-    let mut uses: Vec<u64> = Vec::new();
-    for (i, f) in out.iter().enumerate() {
-        for w in st.kids(f.fwd()) {
-            for e in st.kids(*w) {
-                if st.e[e.i()].c != NONE {
-                    uses.push(((e.idx() as u64) << 32) | i as u64);
-                }
-            }
-        }
-    }
-    sort_u64(&mut uses);
-    let mut parent: Vec<u32> = (0..n as u32).collect();
-    fn root(p: &mut [u32], mut i: u32) -> u32 {
-        while p[i as usize] != i {
-            p[i as usize] = p[p[i as usize] as usize];
-            i = p[i as usize];
-        }
-        i
-    }
-    let mut free = alloc::vec![false; n];
-    let mut i = 0;
-    while i < uses.len() {
-        let mut j = i;
-        while j < uses.len() && uses[j] >> 32 == uses[i] >> 32 {
-            j += 1;
-        }
-        // a seam counts twice for one face
-        let fs: Vec<u32> = uses[i..j].iter().map(|u| *u as u32).collect();
-        let distinct: Vec<u32> = { let mut d = fs.clone(); d.dedup(); d };
-        if fs.len() == 2 && distinct.len() == 2 {
-            let (a, b) = (root(&mut parent, distinct[0]), root(&mut parent, distinct[1]));
-            if a != b {
-                parent[a as usize] = b;
-            }
-        } else if fs.len() == 1 {
-            free[fs[0] as usize] = true;
-        }
-        i = j;
-    }
-    let mut comps: Vec<(u32, Vec<S>, bool)> = Vec::new();
-    for k in 0..n {
-        let r = root(&mut parent, k as u32);
-        match comps.iter_mut().find(|c| c.0 == r) {
-            Some(c) => {
-                c.1.push(out[k]);
-                c.2 |= free[k];
-            }
-            None => comps.push((r, alloc::vec![out[k]], free[k])),
-        }
-    }
-    let mut res = Vec::new();
-    for (_, mut fs, open) in comps {
-        if open {
-            build::orient_faces(st, &mut fs);
-            res.push(st.shell(&fs)?);
-        } else {
-            let sh = build::oriented_shell(st, &mut fs, false)?;
-            res.push(st.solid(&[sh])?);
-        }
-    }
-    if res.len() == 1 { Ok(res[0]) } else { st.compound(&res) }
-}
-
 /// The pcurve `l` of original edge `o` (on surface s) carried over to the merged edge
 /// `ne` that replaces it: each point of ne mapped to o's own parameter (by projection
 /// onto o's curve, within its range), l taken there, the result interpolated and refined
@@ -668,54 +337,44 @@ fn carry(st: &mut Store, ne: S, s: u32, l: u32, o: S, same: bool, tol: f64) -> R
         return Ok(Some(l));
     }
     let etol = st.tol.eff(nd.tol).max(st.tol.eff(od.tol)).max(1e-7);
-    let mut m = 16usize;
-    let mut best: Option<(u32, f64)> = None;
+    let (start, stop) = if same { (od.t[0], od.t[1]) } else { (od.t[1], od.t[0]) };
+    let mut n = 16usize;
+    let mut best = crate::pcurve::Best(None);
     loop {
         let g = &st.g;
-        let mut ts = Vec::with_capacity(m + 1);
-        let mut uv = Vec::with_capacity(2 * m + 2);
-        let mut gap: f64 = 0.0;
-        let mut prev = if same { od.t[0] } else { od.t[1] };
-        for i in 0..m + 1 {
-            let t = nd.t[0] + (nd.t[1] - nd.t[0]) * i as f64 / m as f64;
-            let q = eval::curve_pt(g, nd.c, t);
+        let (mut ts, mut uv) = (Vec::with_capacity(n + 1), Vec::with_capacity(2 * n + 2));
+        let (mut gap, mut at) = (0.0f64, start);
+        for i in 0..n + 1 {
+            let t = nd.t[0] + (nd.t[1] - nd.t[0]) * i as f64 / n as f64;
+            let p = eval::curve_pt(g, nd.c, t);
             // (o's parameter: Newton from the last sample's, a search of o's whole range
             // only where that lands farther off than the edges' tolerances)
-            let tau = if i == 0 || i == m {
-                if (i == 0) == same { od.t[0] } else { od.t[1] }
+            at = if i == 0 {
+                start
+            } else if i == n {
+                stop
             } else {
-                let (x, d) = eval::newton_curve(g, od.c, od.t[0], od.t[1], q, prev, false);
-                if d <= 2.0 * etol { x } else { eval::project_curve(g, od.c, od.t[0], od.t[1], q).0 }
+                let (x, d) = eval::newton_curve(g, od.c, od.t[0], od.t[1], p, at, false);
+                if d <= 2.0 * etol { x } else { eval::project_curve(g, od.c, od.t[0], od.t[1], p).0 }
             };
-            prev = tau;
-            let w = eval::curve2_pt(g, l, tau);
-            gap = gap.max(dist(eval::point(g, s, w[0], w[1]), q));
+            let w = eval::curve2_pt(g, l, at);
+            gap = gap.max(dist(eval::point(g, s, w[0], w[1]), p));
             ts.push(t);
             uv.extend_from_slice(&w);
         }
         // (the two curves were merged within the sewing tolerance)
         if !(gap <= 10.0 * etol.max(tol) + 1e-9) {
-            return Ok(best.map(|b| b.0));
-        }
-        let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 3)?;
-        let cps: Vec<V2> = cp.chunks(2).map(|q| [q[0], q[1]]).collect();
-        let c = st.g.nurbs_curve2(3, &cps, None, &kn)?;
-        let g = &st.g;
-        let mut err = gap;
-        for i in 0..m {
-            let t = 0.5 * (ts[i] + ts[i + 1]);
-            let w = eval::curve2_pt(g, c, t);
-            err = err.max(dist(eval::point(g, s, w[0], w[1]), eval::curve_pt(g, nd.c, t)));
-        }
-        if best.map_or(true, |b| err < b.1) {
-            best = Some((c, err));
-        }
-        if err <= etol.max(1.5 * gap) || m >= 512 {
             break;
         }
-        m *= 2;
+        let (c, off) = crate::pcurve::through(&mut st.g, s, nd.c, &ts, &uv, 3)?;
+        let off = off.max(gap);
+        best.offer(&mut st.g, c, off);
+        if off <= etol.max(1.5 * gap) || n >= 512 {
+            break;
+        }
+        n *= 2;
     }
-    Ok(best.map(|b| b.0))
+    Ok(best.0.map(|b| b.0))
 }
 
 /// Copy of edge e (same curve and range, pcurves) on vertices a, b.
@@ -897,13 +556,6 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
     let mut keys: Vec<u64> = uses.iter().map(|(e, i)| ((*e as u64) << 32) | *i as u64).collect();
     sort_dedup_u64(&mut keys);
     let mut par: Vec<usize> = (0..n).collect();
-    fn root(p: &mut [usize], mut i: usize) -> usize {
-        while p[i] != i {
-            p[i] = p[p[i]];
-            i = p[i];
-        }
-        i
-    }
     let same = |st: &Store, a: S, b: S| -> bool {
         let (sa, sb) = (st.f[a.i()].s, st.f[b.i()].s);
         if sa == sb {

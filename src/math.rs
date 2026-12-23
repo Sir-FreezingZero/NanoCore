@@ -573,6 +573,16 @@ impl Frame {
     }
 }
 
+/// Union-find over `up[i]`, the link of i (its own number at a root): the root of i's group,
+/// its path shortened. Two groups become one by linking one root to the other.
+pub fn root(up: &mut [usize], mut i: usize) -> usize {
+    while up[i] != i {
+        up[i] = up[up[i]];
+        i = up[i];
+    }
+    i
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -304,6 +304,7 @@ impl<'g> Tracer<'g> {
         let mut step = 0.25 * (self.cell[0] * len(start.su)).max(self.cell[1] * len(start.sv)).max(1e-9);
         let mut points = alloc::vec![seed];
         let mut before: Option<V3> = None;
+        let mut first = [0.0; 3];
         let mut x = seed;
         for i in 0..20000 {
             // a step far below the tolerance no longer follows a curve (points that close are
@@ -319,6 +320,9 @@ impl<'g> Tracer<'g> {
             }
             let Some(y) = self.next(x, &here, way, &mut step) else { break };
             before = Some(t);
+            if i == 0 {
+                first = t;
+            }
             let (px, py) = (here.e.p, self.point(y));
             // a tangential contact on the way (the two surfaces' normals parallel, G and its
             // gradient both zero there: arms of the curve cross): the walk ends exactly on
@@ -334,10 +338,11 @@ impl<'g> Tracer<'g> {
                 points.push(self.at_border(x, y));
                 break;
             }
-            // back at the seed. The step, not only its end, is tested: steps grow up to a
-            // quarter of the box, and one can pass the seed with neither end near it
-            if i > 3 {
-                let f = if px == py { 1.0 } else { foot(start.p, px, py) };
+            // back at the seed, going on as at the start. The step, not only its end, is
+            // tested: steps grow up to a quarter of the box, and one can pass the seed with
+            // neither end near it. (A seed behind the step is one being left, not passed.)
+            let f = foot(start.p, px, py);
+            if i > 3 && f > 0.0 && dot(t, first) > 0.0 {
                 let passing = [x[0] + (y[0] - x[0]) * f, x[1] + (y[1] - x[1]) * f];
                 if self.cells_apart(passing, seed) < 0.5 && dist(madd(px, sub(py, px), f), start.p) < 1.5 * step {
                     points.push([0, 1].map(|k| if self.per[k] > 0.0 { seed[k] + self.per[k] * round((y[k] - seed[k]) / self.per[k]) } else { seed[k] }));

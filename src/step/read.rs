@@ -1132,13 +1132,6 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         let n = faces.len();
         let mut up: Vec<usize> = (0..n).collect();
-        fn root(up: &mut [usize], mut i: usize) -> usize {
-            while up[i] != i {
-                up[i] = up[up[i]];
-                i = up[i];
-            }
-            i
-        }
         let mut by_edge = IdMap::new(4 * n + 16);
         for (i, f) in faces.iter().enumerate() {
             for e in self.st.explore(*f, Kind::Edge) {
@@ -1676,22 +1669,15 @@ impl<'a, 'b> Reader<'a, 'b> {
             return self.finish(out);
         }
         // groups of representations sharing a frame (union-find over SRRs)
-        let mut grp: Vec<u32> = (0..reps.len() as u32).collect();
+        let mut grp: Vec<usize> = (0..reps.len()).collect();
         let idx = |id: u32| reps.iter().position(|r| *r == id);
-        fn root(g: &mut [u32], mut i: u32) -> u32 {
-            while g[i as usize] != i {
-                g[i as usize] = g[g[i as usize] as usize];
-                i = g[i as usize];
-            }
-            i
-        }
         for (a, b) in &same {
             if let (Some(x), Some(y)) = (idx(*a), idx(*b)) {
-                let (rx, ry) = (root(&mut grp, x as u32), root(&mut grp, y as u32));
-                grp[rx as usize] = ry;
+                let (rx, ry) = (root(&mut grp, x), root(&mut grp, y));
+                grp[rx] = ry;
             }
         }
-        let gid = |g: &mut Vec<u32>, id: u32| idx(id).map(|i| root(g, i as u32));
+        let gid = |g: &mut Vec<usize>, id: u32| idx(id).map(|i| root(g, i));
         // which representation of each transformed relationship is the child: from the
         // product structure (NAUO related = child) when available, else rep_1
         let mut child_of_rel = IdMap::new(16);
@@ -1715,13 +1701,13 @@ impl<'a, 'b> Reader<'a, 'b> {
             placed.push((parent, child, tr));
         }
         // children per group
-        let mut kids: Vec<(u32, u32, Tr)> = Vec::new();
+        let mut kids: Vec<(usize, usize, Tr)> = Vec::new();
         let mut is_child = alloc::vec![false; reps.len()];
         for (pa, ch, tr) in &placed {
             if let (Some(a), Some(b)) = (gid(&mut grp, *pa), gid(&mut grp, *ch)) {
                 if a != b {
                     kids.push((a, b, *tr));
-                    is_child[b as usize] = true;
+                    is_child[b] = true;
                 }
             }
         }
@@ -1737,7 +1723,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
             }
         }
-        let mut root_grp: Vec<u32> = Vec::new();
+        let mut root_grp: Vec<usize> = Vec::new();
         for (d, r) in &sdr {
             if let Some(pd) = pds_def.get(*d) {
                 if self.nm(pd).starts_with(b"PRODUCT_DEFINITION") && child_pd.get(pd).is_none() {
@@ -1750,8 +1736,8 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         let mut out = Vec::new();
-        for i in 0..reps.len() as u32 {
-            let is_root = if root_grp.is_empty() { !is_child[i as usize] } else { root_grp.contains(&i) };
+        for i in 0..reps.len() {
+            let is_root = if root_grp.is_empty() { !is_child[i] } else { root_grp.contains(&i) };
             if root(&mut grp, i) == i && is_root {
                 if let Some(n) = self.place(&reps, &mut grp, &kids, i, Tr::ID, 0)? {
                     out.push(n);
@@ -1785,22 +1771,16 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// The shapes of representation group g placed by tr: its own items and its child
     /// products, as one node (a compound unless it is a single item), named after its
     /// product.
-    fn place(&mut self, reps: &[u32], grp: &mut Vec<u32>, kids: &[(u32, u32, Tr)], g: u32, tr: Tr, depth: u32) -> R<Option<S>> {
+    fn place(&mut self, reps: &[u32], grp: &mut Vec<usize>, kids: &[(usize, usize, Tr)], g: usize, tr: Tr, depth: u32) -> R<Option<S>> {
         if depth > 32 {
             return fail(Code::Limit, NONE, depth as f64);
         }
         let p = self.p;
-        fn root(g: &mut [u32], mut i: u32) -> u32 {
-            while g[i as usize] != i {
-                i = g[i as usize];
-            }
-            i
-        }
         let mut items = Vec::new();
         let mut nested = false;
         let mut name: Option<&'a [u8]> = None;
         for (i, rid) in reps.iter().enumerate() {
-            if root(grp, i as u32) != g {
+            if root(grp, i) != g {
                 continue;
             }
             if name.is_none() {
@@ -1818,7 +1798,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     let sub = p.rf(&rm[1]);
                     let t = self.frame_tr(p.rf(&rm[0]), p.rf(&ma[2]))?;
                     if let Some(j) = reps.iter().position(|r| *r == sub) {
-                        let gj = root(grp, j as u32);
+                        let gj = root(grp, j);
                         if let Some(n) = self.place(reps, grp, kids, gj, compose(&tr, &t), depth + 1)? {
                             items.push(n);
                             nested = true;

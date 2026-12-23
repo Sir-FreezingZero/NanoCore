@@ -425,13 +425,6 @@ struct EdgeUse {
     rev: bool,
 }
 
-fn root(up: &mut [usize], mut i: usize) -> usize {
-    while up[i] != i {
-        up[i] = up[up[i]];
-        i = up[i];
-    }
-    i
-}
 
 /// A face's normal, away from the material.
 fn outward(st: &Store, f: &FInfo, uv: V2) -> V3 {
