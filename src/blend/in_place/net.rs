@@ -286,5 +286,5 @@ pub(super) fn line_of(st: &Store, x: S) -> Option<(V3, V3, f64)> {
         return None;
     }
     let (a, b) = (eval::curve_pt(&st.g, xd.c, xd.t[0]), eval::curve_pt(&st.g, xd.c, xd.t[1]));
-    Some((a, unit(sub(b, a), 1e-300)?, dist(a, b)))
+    Some((a, toward(&a, &b)?, dist(a, b)))
 }

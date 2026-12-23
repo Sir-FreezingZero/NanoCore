@@ -44,7 +44,7 @@ impl Net {
         let n = &self.edges[i];
         let f = n.faces[side].f;
         let ends = n.ends(st);
-        for x in st.explore(f, Kind::Edge) {
+        for &x in &st.explore(f, Kind::Edge) {
             let xd = st.e[x.i()];
             if x.idx() == n.edge.idx() || xd.c == NONE || xd.v.iter().any(|v| ends.contains(v)) {
                 continue;
@@ -83,7 +83,7 @@ impl Net {
     /// along as the contact runs (past the edge's end where it meets another at a corner).
     fn clear_of_strip(&self, st: &Store, plan: &Plan, x: S, n: &NetEdge, l: &Line, side: usize) -> bool {
         let along = |p: V3| dot(sub(p, l.start), l.dir);
-        let Some(across) = unit(sub(l.contact[side], madd(l.start, l.dir, along(l.contact[side]))), 1e-300) else { return false };
+        let Some(across) = toward(&madd(l.start, l.dir, along(l.contact[side])), &l.contact[side]) else { return false };
         let [a, b] = plan.corners_of(st, n, side);
         let span = [min(0.0, a.map_or(0.0, along)), max(l.length, b.map_or(l.length, along))];
         in_strip(st, x, l.start, l.dir, span, across, n.reach[side], 100.0 * self.tol) == Some(false)
@@ -93,7 +93,7 @@ impl Net {
     /// the arc's.
     fn ruling_outside(&self, st: &Store, x: S, arc: &Arc) -> bool {
         let xd = st.e[x.i()];
-        if !matches!(st.g.curves[xd.c as usize], Curve::Line { d, .. } if len(cross(d, arc.circle.z)) < 1e-12) {
+        if !matches!(st.g.curves[xd.c as usize], Curve::Line { d, .. } if cross_len(&d, &arc.circle.z) < 1e-12) {
             return false;
         }
         let l = arc.circle.to_local(st.v[xd.v[0] as usize].p);
@@ -116,7 +116,7 @@ impl Net {
         if let EndCurve::Arc(middle) | EndCurve::Across(_, _, middle) = end.curve {
             reach = max(reach, dist(p, middle));
         }
-        for x in st.explore(face, Kind::Edge) {
+        for &x in &st.explore(face, Kind::Edge) {
             let xd = st.e[x.i()];
             if xd.c != NONE && !xd.v.contains(&v) && eval::project_curve(&st.g, xd.c, xd.t[0], xd.t[1], p).1 <= reach + 100.0 * self.tol {
                 return decline();

@@ -93,9 +93,9 @@ impl Reach<'_> {
         let past = [0, 1].map(|k| self.flush && square_end(st, self.solid, ed.v[k], leaving(st, self.edge, ed.t[k])));
         let ends = ed.t.map(|t| eval::curve_pt(&st.g, ed.c, t));
         let mut out: Vec<Frame> = Vec::new();
-        for f in mass::face_uses(st, tool) {
+        for &f in &mass::face_uses(st, tool) {
             let Surf::Plane { f: plane } = st.g.surfs[st.f[f.i()].s as usize] else { continue };
-            let corners: Vec<V3> = st.explore(f, Kind::Vertex).iter().map(|w| st.v[w.i()].p).collect();
+            let corners = st.points(&st.explore(f, Kind::Vertex));
             let crosses = |p: &V3| (0..2).all(|k| past[k] || dist(ends[k], *p) > 100.0 * st.tol.lin) && self.faces.iter().all(|u| self.off(st, u, *p) <= near);
             let lies_in_one = || self.faces.iter().any(|u| corners.iter().all(|p| self.off(st, u, *p) <= near));
             if corners.iter().any(crosses) && !lies_in_one() {
@@ -112,7 +112,8 @@ impl Reach<'_> {
     }
 
     fn part_at_edge(&self, st: &mut Store, tool: S) -> R<Part> {
-        let taken = if self.convex { boolean(st, Op::Common, &[self.solid, tool], 0.0)? } else { boolean(st, Op::Cut, &[tool, self.solid], 0.0)? };
+        let (op, args) = if self.convex { (Op::Common, [self.solid, tool]) } else { (Op::Cut, [tool, self.solid]) };
+        let taken = boolean(st, op, &args, 0.0)?;
         let all = st.explore(taken, Kind::Solid);
         Ok(Part { solid: self.at_edge(st, &all)?, alone: all.len() == 1 })
     }
@@ -123,7 +124,7 @@ impl Reach<'_> {
         let tol = st.tol.lin;
         let size = diagonal(&mass::bbox(st, part)?);
         let mut found = Findings { carried: Vec::new(), bad: false };
-        for f in mass::face_uses(st, part) {
+        for &f in &mass::face_uses(st, part) {
             let info = finfo(st, f, 0, tol)?;
             let Some(uv) = inner_point(&info) else { continue };
             let p = eval::point(&st.g, info.s, uv[0], uv[1]);
@@ -151,7 +152,7 @@ impl Reach<'_> {
     /// along the normal each of the outline's edges is still on the solid's boundary.
     fn stands_square(&self, st: &Store, f: S, into: V3, size: f64) -> R<bool> {
         let tol = st.tol.lin;
-        for x in st.explore(f, Kind::Edge) {
+        for &x in &st.explore(f, Kind::Edge) {
             let xd = st.e[x.i()];
             if xd.c != NONE {
                 let p = st.middle_of(&xd);

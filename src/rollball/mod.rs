@@ -141,7 +141,11 @@ impl Rolling {
     }
 
     fn normals(&self, st: &Store, x: Params) -> Option<[V3; 2]> {
-        Some([self.sides[0].point_normal(st, x[0])?.1, self.sides[1].point_normal(st, x[1])?.1])
+        let mut out = [[0.0; 3]; 2];
+        for k in 0..2 {
+            out[k] = self.sides[k].point_normal(st, x[k])?.1;
+        }
+        Some(out)
     }
 
     // -------------------------------------------------------------------- the ball
@@ -277,13 +281,13 @@ impl Rolling {
         let n = self.normals(st, a.x)?;
         let into = |k: usize| {
             let w = scale(n[1 - k], -self.s);
-            unit(sub(w, scale(n[k], dot(w, n[k]))), 1e-300)
+            square_part(&w, &n[k], 1e-300)
         };
         let (i1, i2) = (into(0)?, into(1)?);
         let (y1, q1) = self.foot(st, 0, a, madd(a.p, i1, far[0]), &|q| dist(q, a.p) - far[0])?;
         let (y2, q2) = if let Blend::ChamferAngle(d, t) = self.b {
             // on the line from the first contact at the angle to the first face
-            let back = unit(sub(a.p, q1), 1e-300)?;
+            let back = toward(&q1, &a.p)?;
             let up = unit(sub(scale(n[0], -self.s), scale(back, -self.s * dot(n[0], back))), 1e-300)?;
             let m = sub(scale(up, cos(t)), scale(back, sin(t)));
             let l = d * sin(t) / sin(PI - t - acos(dot(i1, i2).clamp(-1.0, 1.0)));
@@ -325,9 +329,10 @@ fn solve4(a: &mut [[f64; 4]; 4], b: &mut [f64; 4]) -> Option<[f64; 4]> {
 
 /// The parameters of an edge's point on both faces.
 fn params_on(st: &Store, faces: &[EUse; 2], e: S, t: f64) -> Option<Params> {
-    let of = |u: &EUse| {
+    let mut out = [[0.0; 2]; 2];
+    for (x, u) in out.iter_mut().zip(faces) {
         let pc = st.pcurve(e, st.f[u.f.i()].s)?;
-        Some(eval::curve2_pt(&st.g, used_pcurve(pc, u.rev), t))
-    };
-    Some([of(&faces[0])?, of(&faces[1])?])
+        *x = eval::curve2_pt(&st.g, used_pcurve(pc, u.rev), t);
+    }
+    Some(out)
 }

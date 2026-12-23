@@ -46,9 +46,11 @@ impl Changes {
         for (old, new) in faces {
             let (old, new) = (st.f[old.i()].tag, st.f[new.i()].tag);
             let mut known = false;
-            for x in self.faces.iter_mut().filter(|x| x.1 == old) {
-                x.1 = new;
-                known = true;
+            for x in self.faces.iter_mut() {
+                if x.1 == old {
+                    x.1 = new;
+                    known = true;
+                }
             }
             if !known {
                 self.faces.push((old, new));
@@ -59,7 +61,9 @@ impl Changes {
     /// Takes in one step; returns its solid.
     fn step(&mut self, st: &Store, done: Done) -> S {
         self.replaced(st, &done.faces);
-        self.blends.extend(done.blends.iter().map(|(e, f)| (st.e[e.i()].tag, st.f[f.i()].tag)));
+        for (e, f) in &done.blends {
+            self.blends.push((st.tag(*e), st.tag(*f)));
+        }
         done.solid
     }
 }
@@ -109,7 +113,8 @@ fn all_in_place(st: &mut Store, solid: S, given: &[S], b: Blend, refs: &[S], fro
         surfaces.extend(st.surfaces(&edge_faces(st, solid, *e)?.map(|x| x.f)));
     }
     let (mut now, merged) = crate::heal::unify_sel(st, solid, Some(&surfaces))?;
-    changes.replaced(st, &merged.iter().map(|&(old, new)| (S::new(Kind::Face, old), new)).collect::<Vec<_>>());
+    let merged: Vec<(S, S)> = merged.iter().map(|&(old, new)| (S::new(Kind::Face, old), new)).collect();
+    changes.replaced(st, &merged);
     if !network.is_empty() {
         let done = rebuild::network(st, now, &network, b)?;
         now = changes.step(st, done);
@@ -120,10 +125,16 @@ fn all_in_place(st: &mut Store, solid: S, given: &[S], b: Blend, refs: &[S], fro
     }
     let mut records: Vec<(H, u32, u32)> = Vec::new();
     for t in tags {
-        records.extend(changes.faces.iter().find(|x| x.0 == t).map(|x| (H::Modified, t, x.1)));
+        if let Some(x) = changes.faces.iter().find(|x| x.0 == t) {
+            records.push((H::Modified, t, x.1));
+        }
     }
-    records.extend(changes.blends.iter().map(|&(e, f)| (H::Generated, e, f)));
-    records.extend(changes.blends.iter().map(|&(e, _)| (H::Deleted, e, 0)));
+    for &(e, f) in &changes.blends {
+        records.push((H::Generated, e, f));
+    }
+    for &(e, _) in &changes.blends {
+        records.push((H::Deleted, e, 0));
+    }
     record_blend(st, solid, given, b, &records, now)?;
     Ok(now)
 }
@@ -145,7 +156,7 @@ fn by_reference(mut faces: [EUse; 2], reference: Option<S>) -> R<[EUse; 2]> {
 fn with_faces(st: &mut Store, solid: S, replaced: &[(S, S)], added: &[S]) -> R<S> {
     let mut shells = Vec::new();
     let mut placed = false;
-    for sh in st.kids(solid).to_vec() {
+    for &sh in &st.kids(solid).to_vec() {
         let mut faces: Vec<S> = Vec::new();
         let mut hit = false;
         for f in st.kids(sh.fwd()) {

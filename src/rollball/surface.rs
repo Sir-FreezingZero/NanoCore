@@ -131,7 +131,7 @@ impl Rolling {
             off = off.max(dist(e.p, sec.q[k]));
             if self.is_fillet() {
                 if let (Some((_, n)), Some(m)) = (self.sides[k].point_normal(st, sec.x[k]), unit(eval::normal(&e), 1e-300)) {
-                    angle = angle.max(len(cross(n, m)));
+                    angle = angle.max(cross_len(&n, &m));
                 }
             }
         }

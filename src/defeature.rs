@@ -123,7 +123,7 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
             gone.push(x);
         }
     }
-    for g in st.explore(r, Kind::Face) {
+    for &g in &st.explore(r, Kind::Face) {
         if gone.iter().any(|x| same(st, *x, st.f[g.i()].s)) {
             return fail(Code::Unsupported, g.0, 2.0);
         }
@@ -146,7 +146,7 @@ fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32]
     // split in two) goes with the feature
     let mut gone: Vec<u32> = Vec::new();
     for c in adds.iter().chain(cuts) {
-        for f in mass::face_uses(st, *c) {
+        for &f in &mass::face_uses(st, *c) {
             let same = |st: &Store, g: S| -> R<bool> {
                 if st.f[g.i()].s != st.f[f.i()].s {
                     return Ok(false);
@@ -178,7 +178,7 @@ fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32]
             }
             let fi = boolean::finfo(st, *f, 0, tol)?;
             ps.extend(boolean::inner_point(&fi).map(|x| eval::point(&st.g, fi.s, x[0], x[1])));
-            for e in st.explore(*f, Kind::Edge) {
+            for &e in &st.explore(*f, Kind::Edge) {
                 let ed = st.e[e.i()];
                 if ed.c != NONE && !fedges.contains(&e.idx()) {
                     ps.extend(spread(ed.t[0], ed.t[1], 6)[1..6].iter().map(|t| eval::curve_pt(&st.g, ed.c, *t)));
@@ -190,7 +190,7 @@ fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32]
             return fail(Code::Unsupported, c.0, 3.0);
         }
         want += mass::volume(st, *c)? * if k < adds.len() { 1.0 } else { -1.0 };
-        for f in mass::face_uses(st, *c) {
+        for &f in &mass::face_uses(st, *c) {
             if fsurf.contains(&st.f[f.i()].s) || gone.contains(&f.idx()) {
                 continue;
             }
@@ -263,7 +263,7 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     let mut found = false;
     // (cell, added, its pieces on neighbours' surfaces: (face, whether it continues the neighbour, whether it is an extension))
     let mut cand: Vec<(S, bool, Vec<(u32, bool, bool)>)> = Vec::new();
-    for c in st.explore(cells, Kind::Solid) {
+    for &c in &st.explore(cells, Kind::Solid) {
         let uses = mass::face_uses(st, c);
         if uses.iter().any(|f| bsurf.contains(&st.f[f.i()].s)) {
             continue;
@@ -399,7 +399,7 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bo
             // them); a gap edge along no side lets it grow every way
             let mut grow = [false; 4];
             let ap = [0.1, 0.3, 0.5, 0.7, 0.9];
-            for e in st.explore(a, Kind::Edge) {
+            for &e in &st.explore(a, Kind::Edge) {
                 if !fedges.contains(&e.idx()) || st.e[e.i()].c == NONE {
                     continue;
                 }
@@ -509,7 +509,10 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
         vs.push((p, x));
         Ok(x)
     };
-    let c = [corner(st, b[0], b[2])?, corner(st, b[1], b[2])?, corner(st, b[1], b[3])?, corner(st, b[0], b[3])?];
+    let mut c = [S::NONE; 4];
+    for (k, (u, v)) in [(b[0], b[2]), (b[1], b[2]), (b[1], b[3]), (b[0], b[3])].into_iter().enumerate() {
+        c[k] = corner(st, u, v)?;
+    }
     // the circle of v = const (u from u0 to u1), at a pole or apex a degenerate edge, its pcurve
     // closing the loop in (u, v)
     let along_u = |st: &mut Store, v: f64, va: S, vb: S| -> R<S> {
@@ -520,7 +523,7 @@ fn patch(st: &mut Store, s: u32, b: [f64; 4]) -> R<S> {
             Surf::Torus { f, big, r } => (f, r * sin(v), big + r * cos(v)),
             _ => return fail(Code::Unsupported, s, 0.0),
         };
-        if rad <= tol { st.edge(NONE, b[0], b[1], va, vb, 0.0) } else { build::arc_edge(st, Frame { o: madd(f.o, f.z, h), ..f }, rad, b[0], b[1], va, vb) }
+        if rad <= tol { st.edge(NONE, b[0], b[1], va, vb, 0.0) } else { build::arc_edge(st, f.raised(h), rad, b[0], b[1], va, vb) }
     };
     // the line or circle of u = const
     let along_v = |st: &mut Store, u: f64, va: S, vb: S| -> R<Option<S>> {
@@ -586,7 +589,7 @@ fn tangent_along(st: &Store, f: S, a: S) -> R<bool> {
     let ea = st.explore(a, Kind::Edge);
     let (sf, sa) = (st.f[f.i()].s, st.f[a.i()].s);
     let mut any = false;
-    for e in st.explore(f, Kind::Edge) {
+    for &e in &st.explore(f, Kind::Edge) {
         if !holds(&ea, e) || st.e[e.i()].c == NONE {
             continue;
         }
@@ -597,7 +600,7 @@ fn tangent_along(st: &Store, f: S, a: S) -> R<bool> {
             match (st.g.normal_near(sf, p), st.g.normal_near(sa, p)) {
                 // (to 1e-4 rad: fillets read from files are B-spline approximations,
                 // tangent only to about 1e-5)
-                (Some(x), Some(y)) if len(cross(x, y)) <= 1e-4 => {}
+                (Some(x), Some(y)) if cross_len(&x, &y) <= 1e-4 => {}
                 _ => return Ok(false),
             }
         }

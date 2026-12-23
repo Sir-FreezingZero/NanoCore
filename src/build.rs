@@ -177,7 +177,7 @@ pub fn face_auto(st: &mut Store, s: u32, wires: &[S], tol: f64) -> R<S> {
     let f = st.face(s, wires, tol)?;
     if matches!(st.g.surfs[s as usize], Surf::Plane { .. }) {
         for &w in wires {
-            for e in st.kids(w).to_vec() {
+            for &e in &st.kids(w).to_vec() {
                 pcurve_plane(st, e, s)?;
             }
         }
@@ -224,7 +224,7 @@ pub fn planar_face(st: &mut Store, wires: &[S]) -> R<S> {
     }
     let s = st.g.plane(f)?;
     for &w in &ws {
-        for e in st.kids(w).to_vec() {
+        for &e in &st.kids(w).to_vec() {
             pcurve_plane(st, e, s)?;
         }
     }
@@ -310,7 +310,11 @@ pub(crate) fn outward_shell(st: &mut Store, faces: &[S]) -> R<S> {
 
 /// Numbers as an operation's stored parameters.
 pub(crate) fn bytes(v: &[f64]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    let mut out = Vec::with_capacity(8 * v.len());
+    for x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
 }
 
 /// What a swept profile gives: a planar face its solid; a wire or an edge the sheet of
@@ -354,7 +358,7 @@ fn far_cap(st: &mut Store, op: u32, prof: S, tr: &Tr, edges: &[S], es: &M) -> R<
         st.add_pcurve(far(e), s, pc)?;
     }
     let mut ws = Vec::new();
-    for w in st.kids(prof).to_vec() {
+    for &w in &st.kids(prof).to_vec() {
         let l: Vec<S> = st.kids(w).iter().map(|e| far(*e).xor(e.rev())).collect();
         ws.push(st.wire(&l)?.xor(w.rev()));
     }
@@ -810,10 +814,15 @@ pub fn cylinder(st: &mut Store, f: Frame, r: f64, h: f64) -> R<S> {
     if !(pos(r) && pos(h)) {
         return fail(Code::Degenerate, NONE, r.min(h));
     }
-    let v = st.vertex(f.to_world([r, 0.0, 0.0]), 0.0)?;
-    let e = arc_edge(st, f, r, 0.0, TAU, v, v)?;
-    let face = flat_face(st, &[e])?;
+    let face = disk(st, f, r, f.to_world([r, 0.0, 0.0]))?;
     extrude(st, face, scale(f.z, h))
+}
+
+/// Disk of radius r about a frame's origin, its one vertex at `start` (on the x axis).
+pub fn disk(st: &mut Store, f: Frame, r: f64, start: V3) -> R<S> {
+    let v = st.vertex(start, 0.0)?;
+    let circle = arc_edge(st, f, r, 0.0, TAU, v, v)?;
+    flat_face(st, &[circle])
 }
 
 /// Profile in the frame's (x, z) half-plane, revolved a full turn about f.z.
@@ -856,9 +865,7 @@ pub fn torus(st: &mut Store, f: Frame, big: f64, r: f64) -> R<S> {
     if !(pos(big) && pos(r)) || r >= big {
         return fail(Code::Degenerate, NONE, big - r);
     }
-    let v = st.vertex(f.to_world([big + r, 0.0, 0.0]), 0.0)?;
-    let cf = Frame { o: f.to_world([big, 0.0, 0.0]), x: f.x, z: scale(f.y(), -1.0) };
-    let e = arc_edge(st, cf, r, 0.0, TAU, v, v)?;
-    let w = st.wire(&[e])?;
-    revolve_profile(st, f, w)
+    let tube = Frame { o: f.to_world([big, 0.0, 0.0]), x: f.x, z: scale(f.y(), -1.0) };
+    let face = disk(st, tube, r, f.to_world([big + r, 0.0, 0.0]))?;
+    revolve(st, face, f.o, f.z, TAU)
 }

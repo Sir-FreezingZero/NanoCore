@@ -115,7 +115,10 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
             let n = secs[b0][j].n();
             let (mut kv, mut rows) = (Vec::new(), Vec::new());
             for (pi, w) in cuts.windows(2).enumerate() {
-                let pts: Vec<f64> = (w[0]..=w[1]).flat_map(|k| secs[k][j].cw.clone()).collect();
+                let mut pts: Vec<f64> = Vec::new();
+                for sec in &secs[w[0]..=w[1]] {
+                    pts.extend_from_slice(&sec[j].cw);
+                }
                 let (k, r) = fit::interpolate(&v[w[0]..=w[1]], &pts, 4 * n, q)?;
                 if pi == 0 {
                     (kv, rows) = (k, r);
@@ -346,7 +349,13 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
             let p0: Vec<V3> = secs[i - 1].iter().map(|h| sub(h.point(0.0), c0)).collect();
             let mut best = (f64::MAX, 0usize, false);
             // the section run the other way: curves in reverse order, each reversed
-            let back = |v: &[Hc]| -> Vec<Hc> { v.iter().rev().map(|h| h.rev()).collect() };
+            let back = |v: &[Hc]| {
+                let mut out: Vec<Hc> = Vec::new();
+                for h in v.iter().rev() {
+                    out.push(h.rev());
+                }
+                out
+            };
             for rev in [false, true] {
                 let cand = if rev { back(&secs[i]) } else { secs[i].clone() };
                 let starts: Vec<V3> = cand.iter().map(|h| h.point(0.0)).collect();
@@ -467,7 +476,7 @@ impl Framer {
                 for e in 0..n {
                     let (_, p1, p2) = sp.eval(st, e, 0.0);
                     let t = unit(p1, 1e-300).ok_or(Error::new(Code::Degenerate, NONE, 22.0))?;
-                    let cn = unit(sub(carried, scale(t, dot(carried, t))), 1e-9).ok_or(Error::new(Code::Degenerate, NONE, 23.0))?;
+                    let cn = square_part(&carried, &t, 1e-9).ok_or(Error::new(Code::Degenerate, NONE, 23.0))?;
                     if sp.line(st, e) {
                         fr.corr.push((1.0, 0.0, cn));
                     } else {
@@ -479,7 +488,7 @@ impl Framer {
                 }
             }
             Mode::Guide(g) => {
-                for e in st.explore(g, Kind::Edge) {
+                for &e in &st.explore(g, Kind::Edge) {
                     let ed = st.e[e.i()];
                     fr.guide.push((ed.c, ed.t[0], ed.t[1]));
                 }
@@ -560,16 +569,13 @@ pub fn sweep(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
 
 fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
     let uses = if spine.kind() == Kind::Edge { alloc::vec![spine] } else { walked(st, spine) };
-    let sp = Spine {
-        es: uses
-            .iter()
-            .filter(|e| st.e[e.i()].c != NONE)
-            .map(|e| {
-                let ed = st.e[e.i()];
-                if e.rev() { (ed.c, ed.t[1], ed.t[0]) } else { (ed.c, ed.t[0], ed.t[1]) }
-            })
-            .collect(),
-    };
+    let mut sp = Spine { es: Vec::new() };
+    for e in uses {
+        let ed = st.e[e.i()];
+        if ed.c != NONE {
+            sp.es.push((ed.c, ed.t[e.rev() as usize], ed.t[!e.rev() as usize]));
+        }
+    }
     if sp.es.is_empty() {
         return fail(Code::Degenerate, spine.0, 0.0);
     }
@@ -606,7 +612,10 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
     fr.gprev = (0, f64::NAN);
     let _ = fr.frame(st, &sp, 0, 0.0)?;
     // stations per spine edge, doubled until mid-stations agree with the exact sweep
-    let ncp: usize = loops.iter().flatten().map(|h| h.n()).sum();
+    let mut ncp = 0;
+    for l in &loops {
+        l.iter().for_each(|h| ncp += h.n());
+    }
     let mut xs_all: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
     for e in 0..sp.es.len() {
         // base partition at the spine curve's knots (its frame is only piecewise smooth)
@@ -642,15 +651,20 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
                     let p = sp.eval(st, e, x).0;
                     let map = section_map(&f0, p0, &f, p);
                     let mut q = Vec::with_capacity(3 * ncp);
-                    for h in loops.iter().flatten() {
-                        for i in 0..h.n() {
-                            q.extend(map(h.cp(i).0));
+                    for l in &loops {
+                        for h in l {
+                            for i in 0..h.n() {
+                                q.extend_from_slice(&map(h.cp(i).0));
+                            }
                         }
                     }
                     pts.push(q);
                 }
-                let st_t: Vec<f64> = xs.iter().step_by(2).copied().collect();
-                let st_p: Vec<f64> = pts.iter().step_by(2).flatten().copied().collect();
+                let (mut st_t, mut st_p): (Vec<f64>, Vec<f64>) = Default::default();
+                for i in (0..xs.len()).step_by(2) {
+                    st_t.push(xs[i]);
+                    st_p.extend_from_slice(&pts[i]);
+                }
                 let (kn, c) = fit::interpolate(&st_t, &st_p, 3 * ncp, 3)?;
                 let pd = kn.len() - c.len() / (3 * ncp) - 1;
                 let mut err: f64 = 0.0;

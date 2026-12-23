@@ -178,7 +178,7 @@ fn fitted(at: &dyn Fn(f64) -> V3, range: [f64; 2], mut n: usize, most: usize, to
             err = err.max(dist(q, at(t)));
         }
         if err <= tol || n >= most {
-            return Ok((cp.chunks(3).map(|c| [c[0], c[1], c[2]]).collect(), kn));
+            return Ok((cp.as_chunks().0.to_vec(), kn));
         }
         n *= 2;
     }
@@ -266,7 +266,7 @@ pub(super) fn edge_kind(st: &Store, e: S, uses: &[EUse]) -> u8 {
     for i in 0..3 {
         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * (0.25 + 0.25 * i as f64);
         let (Some((n1, _)), Some((n2, i2))) = (side(st, e, &uses[0], t), side(st, e, &uses[1], t)) else { return 0 };
-        if len(cross(n1, n2)) < 1e-7 && dot(n1, n2) > 0.0 {
+        if cross_len(&n1, &n2) < 1e-7 && dot(n1, n2) > 0.0 {
             continue;
         }
         kind = if dot(i2, n1) < 0.0 { 1 } else { 2 };
@@ -288,7 +288,7 @@ fn kink(st: &Store, e: S, uses: &[EUse]) -> Option<f64> {
         if dot(n1, n2) <= 0.0 {
             return None;
         }
-        m = m.max(len(cross(n1, n2)));
+        m = m.max(cross_len(&n1, &n2));
     }
     Some(m)
 }
@@ -446,7 +446,7 @@ impl Resurfacing<'_> {
             normals.push(normal(around[0]));
         }
         let first = normals[0];
-        let angle = normals.iter().map(|n| if dot(*n, first) > 0.0 { len(cross(*n, first)) } else { f64::INFINITY }).fold(0.0, max);
+        let angle = normals.iter().map(|n| if dot(*n, first) > 0.0 { cross_len(n, &first) } else { f64::INFINITY }).fold(0.0, max);
         (first, angle)
     }
 

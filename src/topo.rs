@@ -641,6 +641,11 @@ impl Store {
         list.iter().map(|x| self.tag(*x)).collect()
     }
 
+    /// The points of vertices.
+    pub fn points(&self, vertices: &[S]) -> Vec<V3> {
+        vertices.iter().map(|v| self.v[v.i()].p).collect()
+    }
+
     /// The faces' surfaces.
     pub fn surfaces(&self, faces: &[S]) -> Vec<u32> {
         faces.iter().map(|f| self.f[f.i()].s).collect()

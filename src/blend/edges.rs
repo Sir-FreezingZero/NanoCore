@@ -14,7 +14,7 @@ pub(crate) struct EUse {
 /// Every use of edge e by a face of `solid` (oriented as in the solid).
 fn uses_of(st: &Store, solid: S, e: S) -> Vec<EUse> {
     let mut out: Vec<EUse> = Vec::new();
-    for f in mass::face_uses(st, solid) {
+    for &f in &mass::face_uses(st, solid) {
         st.each_use(f, &mut |x| {
             if x.idx() == e.idx() {
                 out.push(EUse { f, rev: x.rev() });
@@ -55,7 +55,7 @@ pub(crate) fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
     let left = [-d[1], d[0]];
     let w = add(scale(se.su, left[0]), scale(se.sv, left[1]));
     let tg = unit(eval::curve(&st.g, st.e[e.i()].c, t).d1, 1e-300).unwrap_or([0.0, 0.0, 1.0]);
-    let into = unit(sub(w, scale(tg, dot(w, tg))), 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 1.0))?;
+    let into = square_part(&w, &tg, 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 1.0))?;
     Ok((n, into))
 }
 
@@ -90,7 +90,7 @@ pub(super) fn continues(st: &Store, f: S, own: &[u32]) -> bool {
     own.iter().any(|&o| {
         let so = &st.g.surfs[st.f[o as usize].s as usize];
         match (sf, so) {
-            (Surf::Plane { f: a }, Surf::Plane { f: b }) => len(cross(a.z, b.z)) <= 1e-9 && abs(dot(sub(b.o, a.o), a.z)) <= tol,
+            (Surf::Plane { f: a }, Surf::Plane { f: b }) => cross_len(&a.z, &b.z) <= 1e-9 && abs(dot(sub(b.o, a.o), a.z)) <= tol,
             _ => crate::heal::same_domain(sf, so, tol),
         }
     })
@@ -101,9 +101,9 @@ pub(super) fn one_surface(st: &Store, solid: S, f: S) -> Vec<S> {
     let mut out: Vec<S> = alloc::vec![f];
     let mut i = 0;
     while i < out.len() {
-        for border in st.explore(out[i], Kind::Edge) {
+        for &border in &st.explore(out[i], Kind::Edge) {
             if not_an_edge(st, solid, border) {
-                for g in mass::face_uses(st, solid) {
+                for &g in &mass::face_uses(st, solid) {
                     if !holds(&out, g) && st.touches(g, border) {
                         out.push(g);
                     }
@@ -197,7 +197,7 @@ pub(super) fn curves_of(st: &Store, es: &[S]) -> Vec<(u32, [f64; 2])> {
 pub(super) fn refind(st: &Store, solid: S, geo: &[(u32, [f64; 2])], rad: f64) -> Vec<S> {
     let tol = 1e-7 * (1.0 + rad);
     let mut next: Vec<S> = Vec::new();
-    for e in st.explore(solid, Kind::Edge) {
+    for &e in &st.explore(solid, Kind::Edge) {
         let ed = st.e[e.i()];
         if ed.c == NONE {
             continue;

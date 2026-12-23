@@ -23,7 +23,7 @@ pub(super) fn n2(a: V2) -> f64 {
 }
 
 pub(super) fn u2(a: V2) -> V2 {
-    let l = n2(a).max(1e-300);
+    let l = max(n2(a), 1e-300);
     [a[0] / l, a[1] / l]
 }
 
@@ -108,7 +108,7 @@ pub(super) fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
     // the section's origin and axes, the edge's own direction or axis, and its radius
     let (origin, a, b, along, radius) = match st.g.curves[ed.c as usize] {
         Curve::Line { d, .. } => (p0, i1, cross(d, i1), d, None),
-        Curve::Conic { f, a: ra, b: rb } if abs(ra - rb) < 1e-12 * ra => (f.o, unit(sub(p0, f.o), 1e-300).ok_or(unsup)?, f.z, f.z, Some(ra)),
+        Curve::Conic { f, a: ra, b: rb } if abs(ra - rb) < 1e-12 * ra => (f.o, toward(&f.o, &p0).ok_or(unsup)?, f.z, f.z, Some(ra)),
         _ => return Err(unsup),
     };
     let dir2 = |x: V3| [dot(x, a), dot(x, b)];
@@ -121,7 +121,7 @@ pub(super) fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
         let line = T2::L(at, into[k]);
         let surface = st.g.surfs[st.f[uses[k].f.i()].s as usize];
         tr[k] = if let Some(ra) = radius {
-            let coaxial = |f: &Frame| len(cross(sub(f.o, origin), along)) < 1e-9 * (1.0 + ra);
+            let coaxial = |f: &Frame| cross_len(&sub(f.o, origin), &along) < 1e-9 * (1.0 + ra);
             match surface {
                 Surf::Plane { f } if parallel(f.z) => line,
                 Surf::Cyl { f, .. } | Surf::Cone { f, .. } if parallel(f.z) && coaxial(&f) => line,
@@ -238,6 +238,7 @@ pub(super) fn circle(a: V2, b: V2, c: V2) -> V2 {
 pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
     let bad = |x: f64| Error::new(Code::Geometry, e.0, x);
     let sg = if sec.convex { -1.0 } else { 1.0 };
+    let at_distance = |side: usize, d: f64| along(sec.tr[side], sec.e, sec.into[side], d);
     let (p1, p2, mid) = match b {
         Blend::Fillet(r) => {
             if !(r > 0.0) {
@@ -247,7 +248,8 @@ pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
             let o2 = offset(sec.tr[1], sec.e, sec.nout[1], sg * r);
             // the centre nearest the bisector guess
             let guess = v2(v2(sec.e, sec.nout[0], sg * r), sec.nout[1], sg * r);
-            let c = meet(o1, o2).into_iter().min_by(|a, b| n2(d2v(*a, guess)).partial_cmp(&n2(d2v(*b, guess))).unwrap_or(core::cmp::Ordering::Equal)).ok_or(bad(0.0))?;
+            let off = |c: V2| n2(d2v(c, guess));
+            let c = meet(o1, o2).into_iter().reduce(|a, b| if off(b) < off(a) { b } else { a }).ok_or(bad(0.0))?;
             let (p1, p2) = (foot(sec.tr[0], c), foot(sec.tr[1], c));
             let mut m = u2([p1[0] + p2[0] - 2.0 * c[0], p1[1] + p2[1] - 2.0 * c[1]]);
             if dt2(m, d2v(sec.e, c)) < 0.0 {
@@ -259,13 +261,13 @@ pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
             if !(d1 > 0.0 && d2 > 0.0) {
                 return fail(Code::InvalidArg, e.0, d1.min(d2));
             }
-            (along(sec.tr[0], sec.e, sec.into[0], d1), along(sec.tr[1], sec.e, sec.into[1], d2), None)
+            (at_distance(0, d1), at_distance(1, d2), None)
         }
         Blend::ChamferAngle(d, ang) => {
             if !(d > 0.0 && ang > 0.0 && ang < HALF_PI) {
                 return fail(Code::InvalidArg, e.0, ang);
             }
-            let p1 = along(sec.tr[0], sec.e, sec.into[0], d);
+            let p1 = at_distance(0, d);
             // the chamfer line leaves p1 at `ang` from the face (toward the edge side)
             let back = u2(d2v(sec.e, p1));
             let (sn, cs) = sincos(ang);

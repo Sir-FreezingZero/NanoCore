@@ -543,6 +543,24 @@ pub fn common_point([(a, h), (b, i), (c, j)]: [(V3, f64); 3]) -> (V3, f64) {
     (scale(add(add(scale(cross(b, c), h), scale(cross(c, a), i)), scale(cross(a, b), j)), 1.0 / det), det)
 }
 
+/// Unit vector from one point toward another; None if they are one point.
+#[inline(never)]
+pub fn toward(from: &V3, to: &V3) -> Option<V3> {
+    unit(sub(*to, *from), 1e-300)
+}
+
+/// Unit vector along what a has square to the unit vector n; None if that is shorter than eps.
+#[inline(never)]
+pub fn square_part(a: &V3, n: &V3, eps: f64) -> Option<V3> {
+    unit(sub(*a, scale(*n, dot(*a, *n))), eps)
+}
+
+/// Length of the cross product: for unit vectors the sine of the angle between them.
+#[inline(never)]
+pub fn cross_len(a: &V3, b: &V3) -> f64 {
+    len(cross(*a, *b))
+}
+
 /// Any unit vector perpendicular to unit vector `z`.
 pub fn perp(z: V3) -> V3 {
     let a = if abs(z[0]) < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
@@ -573,6 +591,10 @@ impl Frame {
     #[inline]
     pub fn y(&self) -> V3 {
         cross(self.z, self.x)
+    }
+    /// The frame moved by h along its main axis.
+    pub fn raised(&self, h: f64) -> Frame {
+        Frame { o: madd(self.o, self.z, h), ..*self }
     }
     /// Local (u,v,w) to world point.
     #[inline]

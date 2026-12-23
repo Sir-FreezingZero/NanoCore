@@ -92,9 +92,8 @@ pub(super) fn fillet_var_raw(st: &mut Store, solid: S, e: S, r0: f64, r1: f64, l
         let k3 = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let k4 = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         let at = |i: usize, j: usize| cps[i * 4 + j];
-        let vx = |st: &mut Store, p: V3| st.vertex(p, 0.0);
-        let (va0, vb0, va1, vb1) = (vx(st, at(0, 0))?, vx(st, at(2, 0))?, vx(st, at(0, 3))?, vx(st, at(2, 3))?);
-        let (ve0, ve1) = (vx(st, eb[0])?, vx(st, eb[3])?);
+        // the patch's corners (on face 1 and 2 at the start, at the end), the edge line's ends
+        let [va0, vb0, va1, vb1, ve0, ve1] = st.vertices(&[at(0, 0), at(2, 0), at(0, 3), at(2, 3), eb[0], eb[3]])?[..] else { unreachable!() };
         // a border of the patch: its curve (0 to 1), and the line it is in (u, v)
         let border = |st: &mut Store, c: u32, v: [S; 2], o: V2, d: V2| -> R<S> {
             let e = st.edge(c, 0.0, 1.0, v[0], v[1], 0.0)?;

@@ -154,7 +154,10 @@ pub(crate) fn blend_chain(st: &mut Store, solid: S, edges: &[S], b: Blend, faces
         strips.push(on.strip(st, i, &corners)?);
     }
     let band = on.band(st, &corners, &strips)?;
-    let trimmed = [on.trimmed(st, 0, &corners, &band)?, on.trimmed(st, 1, &corners, &band)?];
+    let mut trimmed = [S::NONE; 2];
+    for k in 0..2 {
+        trimmed[k] = on.trimmed(st, k, &corners, &band)?;
+    }
 
     let mut shell: Vec<S> = mass::face_uses(st, solid);
     for f in shell.iter_mut() {
@@ -235,10 +238,13 @@ impl ChainBlend {
         }
         // nothing else ends there but one face's seam
         let mut kind = Vertex::Plain;
-        for x in all.iter().filter(|x| st.e[x.i()].v.contains(&v) && !self.chain.holds(**x)) {
-            let side = (0..2).find(|&k| st.pcurve(*x, self.roll.sides[k].s).is_some_and(|p| p[1] != NONE));
+        for &x in &st.edges_at(all, v) {
+            if self.chain.holds(x) {
+                continue;
+            }
+            let side = (0..2).find(|&k| st.pcurve(x, self.roll.sides[k].s).is_some_and(|p| p[1] != NONE));
             kind = match (side, kind) {
-                (Some(k), Vertex::Plain) if st.e[x.i()].c != NONE => Vertex::Seam(k, *x),
+                (Some(k), Vertex::Plain) if st.e[x.i()].c != NONE => Vertex::Seam(k, x),
                 _ => return Err(unsupported(v, 11.0)),
             };
         }
@@ -489,7 +495,7 @@ impl ChainBlend {
             seams.push((seam.idx(), shorter));
         }
         let mut wires: Vec<S> = Vec::new();
-        for w in st.kids(side.f.fwd()).to_vec() {
+        for &w in &st.kids(side.f.fwd()).to_vec() {
             let replaced = |x: &S| {
                 if let Some(i) = self.chain.edges.iter().position(|e| e.0.idx() == x.idx()) {
                     band.contacts[i][k].xor(x.rev() ^ !self.chain.edges[i].1)

@@ -278,7 +278,7 @@ impl Pipeline<'_> {
             return Ok(());
         }
         let mut present = IdMap::new(64);
-        for f in self.st.explore(result, Kind::Face) {
+        for &f in &self.st.explore(result, Kind::Face) {
             present.insert(f.idx(), 1);
         }
         let there = |f: S| present.get(f.idx()).is_some();

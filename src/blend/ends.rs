@@ -23,7 +23,7 @@ pub(super) fn one_per_surface(st: &Store, faces: &[S]) -> Vec<S> {
 
 /// Whether a face is a plane normal to d.
 pub(super) fn square_to(st: &Store, f: S, d: V3) -> bool {
-    matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f } if len(cross(f.z, d)) <= 1e-9)
+    matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f } if cross_len(&f.z, &d) <= 1e-9)
 }
 
 /// How squarely direction d runs into a wall at p: the cosine between d and its normal.
@@ -101,7 +101,7 @@ pub(super) fn side_of(st: &mut Store, face: S, keep: V3, at: V3, size: f64) -> R
         }
         Surf::Cyl { f, r } => {
             let h0 = along(&f) - 2.0 * size;
-            build::cylinder(st, Frame { o: madd(f.o, f.z, h0), x: f.x, z: f.z }, r, 4.0 * size)?
+            build::cylinder(st, f.raised(h0), r, 4.0 * size)?
         }
         Surf::Sphere { f, r } => build::sphere(st, f, r)?,
         Surf::Torus { f, big, r } => build::torus(st, f, big, r)?,
@@ -115,7 +115,7 @@ pub(super) fn side_of(st: &mut Store, face: S, keep: V3, at: V3, size: f64) -> R
             if !(h1 > h0) {
                 return Ok(None);
             }
-            build::cone(st, Frame { o: madd(f.o, f.z, h0), x: f.x, z: f.z }, rad(h0), rad(h1), h1 - h0)?
+            build::cone(st, f.raised(h0), rad(h0), rad(h1), h1 - h0)?
         }
         _ => return Ok(None),
     };

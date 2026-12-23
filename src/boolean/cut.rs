@@ -221,7 +221,10 @@ impl Pipeline<'_> {
         sort_places(&mut cuts);
         cuts.dedup_by(|x, y| x.1 == y.1);
         let between = |a: (f64, u32), b: (f64, u32)| ([a.0, b.0], [a.1, b.1]);
-        let mut out: Vec<_> = cuts.windows(2).map(|w| between(w[0], w[1])).collect();
+        let mut out = Vec::new();
+        for w in cuts.windows(2) {
+            out.push(between(w[0], w[1]));
+        }
         if !br.closed {
             return Ok(out);
         }

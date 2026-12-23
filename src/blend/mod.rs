@@ -157,7 +157,7 @@ fn sound(st: &Store, solid: S, edges: &[S], r: S) -> R<S> {
         return fail(Code::Unsupported, e.0, 8.0);
     }
     let old = ids(&st.explore(solid, Kind::Face));
-    for f in st.explore(r, Kind::Face) {
+    for &f in &st.explore(r, Kind::Face) {
         if !old.contains(&f.idx()) {
             let us = mass::uses(st, f)?;
             if let Some(d) = crate::valid::crossed(st, f, &us).next() {
@@ -233,11 +233,11 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: 
         let mut k = 0;
         while k < comp.len() {
             let ce = comp[k];
-            let mut v = st.e[ce.i()].v.to_vec();
-            v.retain(|x| !pinched(st, ce, *x));
+            let v = st.e[ce.i()].v;
+            let on = v.map(|x| !pinched(st, ce, x));
             let mut j = 0;
             while j < left.len() {
-                if st.e[left[j].i()].v.iter().any(|x| v.contains(x)) {
+                if (0..2).any(|k| on[k] && st.e[left[j].i()].v.contains(&v[k])) {
                     comp.push(left.remove(j));
                 } else {
                     j += 1;
@@ -328,7 +328,7 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
                 let ed = st.e[x.i()];
                 let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { return Some(false) };
                 let third = mass::face_uses(st, solid).into_iter().find(|f| f.idx() != u[0].f.idx() && f.idx() != u[1].f.idx() && st.touches(*f, S::new(Kind::Vertex, v)) && !continues(st, *f, &[u[0].f.idx(), u[1].f.idx()]))?;
-                Some(matches!(st.g.surfs[st.f[third.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9))
+                Some(matches!(st.g.surfs[st.f[third.i()].s as usize], Surf::Plane { f: pf } if cross_len(&pf.z, &d) <= 1e-9))
             };
             match (square(at[0].0)?, square(at[1].0)?) {
                 (true, false) => kind = at[0].1,

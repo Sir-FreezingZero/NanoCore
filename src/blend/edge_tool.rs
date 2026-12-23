@@ -186,7 +186,7 @@ impl<'a> EdgeTool<'a> {
                 let fi = finfo(st, f, 0, tol)?;
                 let mid = madd(from, d, 0.5 * length);
                 on |= in_face(st, &fi, st.g.nearest(fi.s, mid, None).0, mid, tol) != 0;
-                for border in st.explore(f, Kind::Edge) {
+                for &border in &st.explore(f, Kind::Edge) {
                     let bd = st.e[border.i()];
                     // (edges at the blended edge's ends: its corners trim the line there)
                     if bd.c == NONE || not_an_edge(st, self.job.solid, border) || border.idx() == self.edge.idx() || bd.v.iter().any(|v| ed.v.contains(v)) {
@@ -210,7 +210,7 @@ impl<'a> EdgeTool<'a> {
     fn meets_other_faces(&self, st: &mut Store, tool: S) -> R<bool> {
         let tol = st.tol.lin;
         let mut near = Vec::new();
-        for f in mass::face_uses(st, self.job.solid) {
+        for &f in &mass::face_uses(st, self.job.solid) {
             if st.explore(f, Kind::Vertex).iter().any(|x| self.ed.v.contains(&x.idx())) {
                 near.push(finfo(st, f, 0, tol)?);
             }
@@ -233,7 +233,10 @@ impl<'a> EdgeTool<'a> {
         if ed.v[0] == ed.v[1] {
             // round and closed: in two halves
             let t = 0.5 * (ed.t[0] + ed.t[1]);
-            let halves = alloc::vec![marched(st, [ed.t[0], t], [0.0; 2])?, marched(st, [t, ed.t[1]], [0.0; 2])?];
+            let mut halves = Vec::new();
+            for half in [[ed.t[0], t], [t, ed.t[1]]] {
+                halves.push(marched(st, half, [0.0; 2])?);
+            }
             let ring = merge_chains(st, halves)?;
             return if ring.len() == 1 { Ok(ring[0]) } else { fail(Code::Topology, self.edge.0, 30.0) };
         }

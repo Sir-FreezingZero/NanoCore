@@ -374,7 +374,9 @@ impl<'a> Graph<'a> {
         let mut radius = apart;
         let exits = loop {
             let mut exits = alloc::vec![disc.exit(h.c2, [h.t[1], h.t[0]], radius)];
-            exits.extend(ways.iter().map(|&c| disc.exit(self.halves[c].c2, self.halves[c].t, radius)));
+            for &c in &ways {
+                exits.push(disc.exit(self.halves[c].c2, self.halves[c].t, radius));
+            }
             let together = |i: usize, j: usize| disc.distance(exits[i].0, exits[j].0) <= apart && !(exits[i].1 && exits[j].1);
             if radius > 1e300 || !(0..exits.len()).any(|i| (i + 1..exits.len()).any(|j| together(i, j))) {
                 break exits;
@@ -401,7 +403,9 @@ impl<'a> Graph<'a> {
                 Curve2::Conic { .. } => (ceil(abs(h.t[1] - h.t[0]) / (TAU / 128.0)) as usize).clamp(8, 256),
                 Curve2::Nurbs(_) => 32,
             };
-            out.extend((0..n).map(|i| eval::curve2_pt(&self.st.g, h.c2, h.t[0] + (h.t[1] - h.t[0]) * i as f64 / n as f64)));
+            for i in 0..n {
+                out.push(eval::curve2_pt(&self.st.g, h.c2, h.t[0] + (h.t[1] - h.t[0]) * i as f64 / n as f64));
+            }
         }
         out
     }

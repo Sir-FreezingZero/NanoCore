@@ -140,8 +140,12 @@ fn sections(st: &Store, solid: S, edges: &[S], refs: &[S]) -> R<Vec<Treated>> {
                 return fail(Code::InvalidArg, first.0, i as f64);
             }
         }
-        let sec = section(st, e.fwd(), &faces).or_else(|_| free_section(st, e.fwd(), &faces))?;
-        out.push(Treated { edge: e.fwd(), faces, sec });
+        let e = e.fwd();
+        let sec = match section(st, e, &faces) {
+            Ok(sec) => sec,
+            Err(_) => free_section(st, e, &faces)?,
+        };
+        out.push(Treated { edge: e, faces, sec });
     }
     Ok(out)
 }
@@ -149,7 +153,7 @@ fn sections(st: &Store, solid: S, edges: &[S], refs: &[S]) -> R<Vec<Treated>> {
 /// (vertex, number of the edges' ends there)
 fn count_ends(st: &Store, edges: &[S]) -> Vec<(u32, u32)> {
     let mut out: Vec<(u32, u32)> = Vec::new();
-    for v in st.ends_of(edges) {
+    for &v in &st.ends_of(edges) {
         match out.iter_mut().find(|x| x.0 == v) {
             Some(x) => x.1 += 1,
             None => out.push((v, 1)),
@@ -271,7 +275,7 @@ fn record(st: &mut Store, job: &Job, edges: &[S], made: &Made, surfaces: &[(&OfE
         out
     };
     let mut records: Vec<(H, u32, u32)> = Vec::new();
-    for f in mass::face_uses(st, job.solid) {
+    for &f in &mass::face_uses(st, job.solid) {
         let t = st.f[f.i()].tag;
         let im = images(st, t);
         if im.is_empty() {
@@ -285,7 +289,7 @@ fn record(st: &mut Store, job: &Job, edges: &[S], made: &Made, surfaces: &[(&OfE
     for (of, on) in surfaces {
         // the faces (of the tool, merged or not) on this edge's own tool's surfaces
         for &tool in if of.concave { fuse } else { cut } {
-            for f in mass::face_uses(st, tool) {
+            for &f in &mass::face_uses(st, tool) {
                 if on.contains(&st.f[f.i()].s) {
                     for x in images(st, st.f[f.i()].tag) {
                         records.push((H::Generated, of.tag, x));

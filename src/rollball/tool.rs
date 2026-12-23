@@ -48,13 +48,18 @@ pub(crate) fn tool(st: &mut Store, e: S, range: [f64; 2], faces: &[EUse; 2], b: 
     let mut contacts = [S::NONE; 2];
     let mut corners = [[S::NONE; 2]; 2];
     for k in 0..2 {
-        corners[k] = [st.vertex(skin.secs[0].q[k], m.tol)?, st.vertex(skin.secs[last].q[k], m.tol)?];
+        for (corner, i) in corners[k].iter_mut().zip([0, last]) {
+            *corner = st.vertex(skin.secs[i].q[k], m.tol)?;
+        }
         let along: Vec<(Params, V3)> = skin.secs.iter().map(|x| (x.x, x.q[k])).collect();
         contacts[k] = m.edge_through(st, &along, &[k], corners[k])?;
         let border = st.g.line2([0.0, k as f64], [1.0, 0.0])?;
         st.add_pcurve(contacts[k], skin.surface, [border, NONE])?;
     }
-    let ends = [m.end(st, 0, &skin, corners.map(|c| c[0]))?, m.end(st, 1, &skin, corners.map(|c| c[1]))?];
+    let mut ends = Vec::new();
+    for i in 0..2 {
+        ends.push(m.end(st, i, &skin, corners.map(|c| c[i]))?);
+    }
     let edge = m.edge_line(st, &ends)?;
 
     let mut faces = Vec::new();
@@ -239,7 +244,7 @@ impl Marching {
                 let q = eval::surf(&st.g, s, u[0], u[1]);
                 // the shortest way back into the plane along the surface
                 let m = unit(cross(q.su, q.sv), 1e-300).unwrap_or(n);
-                let w = unit(sub(n, scale(m, dot(n, m))), 1e-12)?;
+                let w = square_part(&n, &m, 1e-12)?;
                 let (e, f, g) = (dot(q.su, q.su), dot(q.su, q.sv), dot(q.sv, q.sv));
                 let (c, d) = (dot(q.su, w), dot(q.sv, w));
                 let det = e * g - f * f;
@@ -255,7 +260,7 @@ impl Marching {
     }
 
     /// The edge itself between its ends' continuations, from tip to tip.
-    fn edge_line(&self, st: &mut Store, ends: &[End; 2]) -> R<Vec<S>> {
+    fn edge_line(&self, st: &mut Store, ends: &[End]) -> R<Vec<S>> {
         if !(ends[1].t > ends[0].t) {
             return Err(self.no(18.0));
         }

@@ -134,7 +134,7 @@ pub(super) fn corner(st: &mut Store, v: u32, at: &[&Treated], b: Blend) -> R<S> 
             for Treated { edge: e, .. } in at {
                 let ed = st.e[e.i()];
                 let other = if ed.v[0] == v { ed.v[1] } else { ed.v[0] };
-                let w = unit(sub(st.v[other as usize].p, vp), 1e-300).ok_or(deg)?;
+                let w = toward(&vp, &st.v[other as usize].p).ok_or(deg)?;
                 hs.push((w, dot(w, c)));
             }
             less_ball(st, &hs, c, r)

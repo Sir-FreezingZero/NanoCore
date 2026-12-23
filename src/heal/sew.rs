@@ -42,7 +42,7 @@ impl Sewing<'_> {
 
     fn merge_vertices(&mut self) {
         for f in self.faces {
-            for v in self.st.explore(*f, Kind::Vertex) {
+            for &v in &self.st.explore(*f, Kind::Vertex) {
                 if self.canon.get(v.idx()).is_some() {
                     continue;
                 }
@@ -64,7 +64,7 @@ impl Sewing<'_> {
     fn find_junctions(&mut self) -> R<()> {
         let mut seen = IdMap::new(64);
         for f in self.faces {
-            for e in self.st.explore(*f, Kind::Edge) {
+            for &e in &self.st.explore(*f, Kind::Edge) {
                 let ed = self.st.e[e.i()];
                 if !seen.insert(e.idx(), 1) || ed.c == NONE {
                     continue;
@@ -97,7 +97,7 @@ impl Sewing<'_> {
 
     fn merge_edges(&mut self) -> R<()> {
         for f in self.faces {
-            for e in self.st.explore(*f, Kind::Edge) {
+            for &e in &self.st.explore(*f, Kind::Edge) {
                 if self.merged.get(e.idx()).is_some() || self.pieces.iter().any(|x| x.0 == e.idx()) {
                     continue;
                 }
@@ -261,7 +261,7 @@ impl Sewing<'_> {
 /// Raises a face's tolerances: an edge covers its pcurves, a vertex covers its edges.
 fn cover(st: &mut Store, f: S) {
     let s = st.f[f.i()].s;
-    for e in st.explore(f, Kind::Edge) {
+    for &e in &st.explore(f, Kind::Edge) {
         let ed = st.e[e.i()];
         let mut off: f64 = 0.0;
         for c in st.pcurve(e, s).unwrap_or([NONE; 2]) {

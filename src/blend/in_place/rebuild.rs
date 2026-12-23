@@ -77,6 +77,7 @@ struct Rebuild<'a> {
 }
 
 impl Rebuild<'_> {
+    /// The new vertex at a point.
     fn vertex(&mut self, st: &mut Store, p: V3) -> R<S> {
         if let Some(x) = self.vertices.iter().find(|x| x.0 == p) {
             return Ok(x.1);
@@ -167,7 +168,8 @@ impl Rebuild<'_> {
             }
             EndCurve::Ellipse(frame, major, minor) => {
                 let (ta, tb) = (corner::ellipse_angle(&frame, major, minor, from), corner::ellipse_angle(&frame, major, minor, to));
-                if ta < tb { self.ellipse_edge(st, frame, [major, minor], [ta, tb], [a, b]) } else { self.ellipse_edge(st, frame, [major, minor], [tb, ta], [b, a]) }
+                let (range, ends) = if ta < tb { ([ta, tb], [a, b]) } else { ([tb, ta], [b, a]) };
+                self.ellipse_edge(st, frame, [major, minor], range, ends)
             }
             EndCurve::Across(normal, centre, through) => {
                 // half axes: the radius normal to the cylinder's axis, r / cos along the
@@ -176,7 +178,7 @@ impl Rebuild<'_> {
                 let r = or_decline(self.net.radius)?;
                 let slope = dot(line.dir, normal);
                 // (the axis square to the plane: a circle, any axes)
-                let x = or_decline(unit(sub(line.dir, scale(normal, slope)), 1e-9).or(unit(sub(from, centre), 1e-300)))?;
+                let x = or_decline(square_part(&line.dir, &normal, 1e-9).or(toward(&centre, &from)))?;
                 let half = [r / abs(slope), r];
                 // about the normal or against it: the way that passes the middle
                 for z in [normal, scale(normal, -1.0)] {
@@ -241,7 +243,7 @@ impl Rebuild<'_> {
 
     fn trimmed_loops(&self, st: &mut Store, f: S) -> R<Loops> {
         let mut out = Vec::new();
-        for w in st.kids(f.fwd()).to_vec() {
+        for &w in &st.kids(f.fwd()).to_vec() {
             let mut uses: Vec<S> = Vec::new();
             for &x in st.kids(w.fwd()) {
                 let new = if let Some(i) = self.net.blended(x) {
@@ -358,7 +360,7 @@ impl Rebuild<'_> {
     fn blend_surface(&self, st: &mut Store, n: &NetEdge, middle: V3) -> R<(u32, bool)> {
         match (&n.shape, self.net.radius) {
             (Shape::Line(l), Some(r)) => {
-                let out = or_decline(unit(sub(middle, madd(l.axis, l.dir, 0.5 * l.length)), 1e-300))?;
+                let out = or_decline(toward(&madd(l.axis, l.dir, 0.5 * l.length), &middle))?;
                 let frame = or_decline(Frame::new(l.axis, l.dir, Some(out)))?;
                 Ok((st.g.cylinder(frame, r)?, false))
             }
@@ -410,7 +412,7 @@ impl Rebuild<'_> {
         let mut around = chained(st, first, arcs)?;
         let mean = scale(add(add(points[0], points[1]), points[2]), 1.0 / 3.0);
         let (middle, surface) = match self.net.radius {
-            Some(r) => (madd(centre, unit(sub(mean, centre), 1e-300).unwrap_or([0.0; 3]), r), ball(st, centre, r, points, pole, &mut around)?),
+            Some(r) => (madd(centre, toward(&centre, &mean).unwrap_or([0.0; 3]), r), ball(st, centre, r, points, pole, &mut around)?),
             None => {
                 let z = or_decline(unit(cross(sub(points[1], points[0]), sub(points[2], points[0])), 1e-300))?;
                 let frame = or_decline(Frame::new(points[0], z, None))?;
@@ -427,7 +429,7 @@ impl Rebuild<'_> {
 /// (exact iso-parametric pcurves). The pole closes the loop `around` in (u, v): a degenerate
 /// edge from the arriving meridian to the leaving one.
 fn ball(st: &mut Store, centre: V3, r: f64, points: [V3; 3], pole: S, around: &mut Vec<S>) -> R<u32> {
-    let z = or_decline(unit(sub(points[0], centre), 1e-300))?;
+    let z = or_decline(toward(&centre, &points[0]))?;
     let x = or_decline(unit(sub(add(points[1], points[2]), scale(centre, 2.0)), 1e-300))?;
     let frame = or_decline(Frame::new(centre, z, Some(x)))?;
     let sphere = st.g.sphere(frame, r)?;

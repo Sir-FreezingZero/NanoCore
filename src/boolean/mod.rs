@@ -140,7 +140,7 @@ impl Pipeline<'_> {
     pub(super) fn init(&mut self) -> R<()> {
         for (k, &a) in self.args.clone().iter().enumerate() {
             self.faces.extend(finfos(self.st, a, k as u32, self.tol)?);
-            for v in self.st.explore(a, Kind::Vertex) {
+            for &v in &self.st.explore(a, Kind::Vertex) {
                 let p = self.st.v[v.i()].p;
                 let c = {
                     let mut found = NONE;
@@ -161,7 +161,7 @@ impl Pipeline<'_> {
                 };
                 self.canon.insert(v.idx(), c);
             }
-            for e in self.st.explore(a, Kind::Edge) {
+            for &e in &self.st.explore(a, Kind::Edge) {
                 if self.eslot.get(e.idx()).is_none() {
                     self.eslot.insert(e.idx(), self.edges.len() as u32);
                     self.edges.push((e.fwd(), k as u32));

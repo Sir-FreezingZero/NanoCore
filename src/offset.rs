@@ -37,14 +37,14 @@ pub fn offset_surf(st: &mut Store, s: u32, d: f64) -> R<u32> {
     let g = &mut st.g;
     let bad = |x: f64| -> R<u32> { fail(Code::Degenerate, s, x) };
     match g.surfs[s as usize] {
-        Surf::Plane { f } => g.plane(Frame { o: madd(f.o, f.z, d), ..f }),
+        Surf::Plane { f } => g.plane(f.raised(d)),
         Surf::Cyl { f, r } => if r + d > 0.0 { g.cylinder(f, r + d) } else { bad(r + d) },
         Surf::Cone { f, r, a } => {
             let (sa, ca) = sincos(a);
             if r + d * ca < 0.0 {
                 return bad(r + d * ca);
             }
-            g.cone(Frame { o: madd(f.o, f.z, -d * sa), ..f }, r + d * ca, a)
+            g.cone(f.raised(-d * sa), r + d * ca, a)
         }
         Surf::Sphere { f, r } => if r + d > 0.0 { g.sphere(f, r + d) } else { bad(r + d) },
         Surf::Torus { f, big, r } => if r + d > 0.0 { g.torus(f, big, r + d) } else { bad(r + d) },
@@ -93,7 +93,7 @@ fn offset_faces(st: &mut Store, shape: S, dist_of: &dyn Fn(u32) -> f64, op: u32,
     // edges where the offset faces separate: convex edges of faces moving outward,
     // concave edges of faces moving inward (both faces moving the same way)
     let adj = adjacency(st, &faces);
-    let mut gap = Vec::new();
+    let mut gap: Vec<u32> = Vec::new();
     if join == Join::Arc {
         for (e, us) in &adj.e {
             let es = S::new(Kind::Edge, *e);
@@ -106,12 +106,15 @@ fn offset_faces(st: &mut Store, shape: S, dist_of: &dyn Fn(u32) -> f64, op: u32,
             }
             let k = edge_kind(st, es, us);
             if (k == 1 && da > 0.0) || (k == 2 && da < 0.0) {
-                gap.push((*e, abs(da)));
+                gap.push(*e);
             }
         }
     }
     let rb = resurface(st, shape, &news, op)?;
-    let edges = gap.iter().filter_map(|(e, _)| rb.emap.get(*e).map(S)).collect();
+    let mut edges = Vec::new();
+    for e in gap {
+        edges.extend(rb.emap.get(e).map(S));
+    }
     Ok((rb.shape, edges))
 }
 
@@ -233,8 +236,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
         return Ok(None);
     }
     let (osh, ish) = (outer_sh[0].xor(solid.rev()), inner_sh[0].xor(inner.rev()));
-    let ofs: Vec<S> = st.kids(osh.fwd()).iter().map(|f| f.xor(osh.rev())).collect();
-    let ifs: Vec<S> = st.kids(ish.fwd()).iter().map(|f| f.xor(ish.rev())).collect();
+    let (ofs, ifs) = (mass::face_uses(st, osh), mass::face_uses(st, ish));
     // openings and their images (one face of the inner body on the same surface, as many
     // loops), not meeting one another
     let mut pairs: Vec<(S, S)> = Vec::new();
@@ -250,7 +252,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
         // every edge of the opening convex (its neighbours move in away from it, so the
         // image lies within it)
         let adj = adjacency(st, &ofs);
-        for e in st.explore(rf, Kind::Edge) {
+        for &e in &st.explore(rf, Kind::Edge) {
             let Some(us) = adj.e.iter().find(|x| x.0 == e.idx()).map(|x| &x.1) else { return Ok(None) };
             if us.len() != 2 || edge_kind(st, e, us) != 1 {
                 return Ok(None);
@@ -391,14 +393,14 @@ fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
         }
         Curve::Conic { f, a, b } if abs(a - b) <= 1e-12 * a => {
             // a disk about the arc's start, in the plane of the circle's axis, revolved
-            let rad = unit(sub(p0.p, f.o), 1e-300).ok_or(degenerate(0.0))?;
+            let rad = toward(&f.o, &p0.p).ok_or(degenerate(0.0))?;
             let df = Frame::new(p0.p, along?, Some(rad)).ok_or(degenerate(0.0))?;
-            let disk = disk(st, df, rad, r)?;
+            let disk = crate::build::disk(st, df, r, madd(p0.p, rad, r))?;
             crate::build::revolve(st, disk, f.o, f.z, t1 - t0)
         }
         _ => {
             let df = Frame::new(p0.p, along?, None).ok_or(degenerate(0.0))?;
-            let disk = disk(st, df, df.x, r)?;
+            let disk = crate::build::disk(st, df, r, madd(p0.p, df.x, r))?;
             let va = st.vertex(p0.p, 0.0)?;
             let vb = st.vertex(eval::curve_pt(&st.g, c, t1), 0.0)?;
             let path = st.edge(c, t0, t1, va, vb, 0.0)?;
@@ -406,13 +408,6 @@ fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
             crate::sweep::sweep(st, disk, pw, crate::sweep::Mode::Frenet)
         }
     }
-}
-
-/// A disk of radius r in frame f, its vertex along x from the centre.
-fn disk(st: &mut Store, f: Frame, x: V3, r: f64) -> R<S> {
-    let v = st.vertex(madd(f.o, x, r), 0.0)?;
-    let circle = crate::build::arc_edge(st, f, r, 0.0, TAU, v, v)?;
-    flat_face(st, &[circle])
 }
 
 /// Thicken a face or an open shell (smooth across its internal edges) by t along its
@@ -493,7 +488,10 @@ fn wall(st: &mut Store, a: S, b: S, s0: S, s1: S) -> R<S> {
         return Ok(f);
     }
     let _ = st.rollback(m);
-    let mut hs = [fit::to_hc(&st.g, ea.c, ea.t[0], ea.t[1])?, fit::to_hc(&st.g, eb.c, eb.t[0], eb.t[1])?];
+    let mut hs = Vec::new();
+    for e in [ea, eb] {
+        hs.push(fit::to_hc(&st.g, e.c, e.t[0], e.t[1])?);
+    }
     fit::compat(&mut hs)?;
     let n = hs[0].n();
     let mut cps = Vec::new();
@@ -546,7 +544,7 @@ pub fn draft(st: &mut Store, solid: S, faces: &[S], dir: V3, o: V3, ang: f64) ->
                 Surf::Plane { f: pf } => {
                     // outward normal n (perpendicular to dir) turns towards dir by ang
                     let n = scale(pf.z, sg);
-                    let h = unit(sub(n, scale(dz, dot(n, dz))), 1e-9).ok_or(Error::new(Code::Degenerate, f.0, 1.0))?;
+                    let h = square_part(&n, &dz, 1e-9).ok_or(Error::new(Code::Degenerate, f.0, 1.0))?;
                     // a point of the hinge (the plane's line in the neutral plane): move
                     // from the plane's origin within the plane along dir's projection
                     let w = sub(dz, scale(n, dot(n, dz)));
@@ -556,12 +554,12 @@ pub fn draft(st: &mut Store, solid: S, faces: &[S], dir: V3, o: V3, ang: f64) ->
                     let z = scale(n2, sg);
                     st.g.plane(Frame { o: hinge_pt, x: perp(z), z })?
                 }
-                Surf::Cyl { f: cf, r } if len(cross(cf.z, dz)) < 1e-12 => {
+                Surf::Cyl { f: cf, r } if cross_len(&cf.z, &dz) < 1e-12 => {
                     // the circle in the neutral plane stays; radius shrinks along dir
                     let h = dot(sub(o, cf.o), cf.z);
                     let a = if dot(cf.z, dz) > 0.0 { -ang } else { ang };
                     let a = if sg < 0.0 { -a } else { a };
-                    st.g.cone(Frame { o: madd(cf.o, cf.z, h), ..cf }, r, a)?
+                    st.g.cone(cf.raised(h), r, a)?
                 }
                 _ => return fail(Code::Unsupported, f.0, 2.0),
             };

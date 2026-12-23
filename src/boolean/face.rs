@@ -32,7 +32,7 @@ pub fn finfo(st: &Store, f: S, owner: u32, tol: f64) -> R<FInfo> {
 /// `finfo` of every face of a shape.
 pub(crate) fn finfos(st: &Store, shape: S, owner: u32, tol: f64) -> R<Vec<FInfo>> {
     let mut out = Vec::new();
-    for f in mass::face_uses(st, shape) {
+    for &f in &mass::face_uses(st, shape) {
         out.push(finfo(st, f, owner, tol)?);
     }
     Ok(out)
@@ -198,27 +198,13 @@ fn in_poly(fi: &FInfo, uv: V2) -> bool {
     let (j, per) = (1 - k, fi.per[k]);
     let mut n = 0u32;
     for l in &fi.loops {
-        let mut prev = l[l.len() - 1];
-        // the loop's last point, unwrapped onto the first's period as the walk goes
-        let mut acc = l[0][k];
-        let mut a = [0.0; 2];
-        a[k] = acc;
-        a[j] = l[0][j];
-        let mut first = true;
-        for i in 0..(l.len()) + 1 {
-            let c = l[i % l.len()];
-            if first {
-                first = false;
-                prev = c;
-                continue;
-            }
-            let mut du = c[k] - prev[k];
+        // (a, b: a segment's ends, unwrapped as the walk goes round from the first point)
+        let mut a = l[0];
+        for i in 0..l.len() {
+            let mut b = l[(i + 1) % l.len()];
+            let mut du = b[k] - l[i][k];
             du -= per * round(du / per);
-            acc += du;
-            let mut b = [0.0; 2];
-            b[k] = acc;
-            b[j] = c[j];
-            prev = c;
+            b[k] = a[k] + du;
             let (lo, hi) = if a[k] < b[k] { (a[k], b[k]) } else { (b[k], a[k]) };
             if hi > lo {
                 // the copy of the point within [lo, hi)

@@ -56,7 +56,10 @@ fn on_plane(p: V3, d: V3, o: V3, n: V3) -> R<V3> {
 
 impl Net {
     fn at_vertex(&self, st: &Store, v: u32, edges: Vec<S>, plan: &mut Plan) -> R<()> {
-        let blends: Vec<usize> = edges.iter().filter_map(|x| self.blended(*x)).collect();
+        let mut blends: Vec<usize> = Vec::new();
+        for x in &edges {
+            blends.extend(self.blended(*x));
+        }
         if let [i, j] = blends[..] {
             if abs(dot(self.edges[i].tangent(st, v), self.edges[j].tangent(st, v))) > 1.0 - 1e-12 {
                 return self.tangent_pair(st, v, &edges, [i, j], plan);
@@ -143,7 +146,7 @@ impl Net {
         // the same blend going on along one line: one face (arcs of one circle keep a face
         // each, as the seam of the face they leave splits them)
         if let (Shape::Line(a), Shape::Line(b)) = (&n.shape, &m.shape) {
-            if len(cross(a.dir, b.dir)) <= 1e-12 && (0..2).all(|k| len(cross(sub(b.contact[of_m[k]], a.contact[k]), a.dir)) <= self.tol) {
+            if cross_len(&a.dir, &b.dir) <= 1e-12 && (0..2).all(|k| cross_len(&sub(b.contact[of_m[k]], a.contact[k]), &a.dir) <= self.tol) {
                 plan.joints.push((v, pair[0], pair[1]));
             }
         }
@@ -243,7 +246,7 @@ impl Net {
         let ends = blend.map(|i| &self.edges[i]);
         let [n, m] = ends;
         let (a, b) = (n.line()?, m.line()?);
-        if n.convex != m.convex || len(cross(a.dir, b.dir)) < 1e-6 {
+        if n.convex != m.convex || cross_len(&a.dir, &b.dir) < 1e-6 {
             return decline();
         }
         let sharp = or_decline(edges.iter().copied().find(|x| self.blended(*x).is_none()))?;
@@ -286,7 +289,7 @@ impl Net {
                 let (a, b) = (a?, b?);
                 let (centre, gap) = or_decline(meet3(a.axis, a.dir, b.axis, b.dir))?;
                 let (major, minor) = (sub(foot, centre), sub(m.top, centre));
-                let on_blend = |l: &Line| abs(len(cross(sub(foot, l.axis), l.dir)) - r) <= self.tol;
+                let on_blend = |l: &Line| abs(cross_len(&sub(foot, l.axis), &l.dir) - r) <= self.tol;
                 if gap > self.tol || abs(len(minor) - r) > self.tol || abs(dot(major, minor)) > self.tol * r || !on_blend(a) || !on_blend(b) || len(major) < r - self.tol {
                     return decline();
                 }
@@ -317,7 +320,7 @@ impl Net {
         let (wall, wall_height) = or_decline(plane_of(st, m.wall[j]))?;
         let from_corner = |n: &NetEdge| {
             let [a, b] = n.ends(st);
-            or_decline(unit(sub(st.v[if a == v { b } else { a } as usize].p, st.v[v as usize].p), 1e-300))
+            or_decline(toward(&st.v[v as usize].p, &st.v[if a == v { b } else { a } as usize].p))
         };
         let (along_far, along_near) = (from_corner(far)?, from_corner(near)?);
         let contact = nl.contact[1 - m.side[j]];
@@ -329,13 +332,13 @@ impl Net {
                 }
                 // the mitre's plane: through the axes' crossing, spanned by the direction to
                 // the top (minor axis) and the corner's diagonal (major axis)
-                let up = or_decline(unit(sub(m.top, centre), 1e-300))?;
+                let up = or_decline(toward(&centre, &m.top))?;
                 let sum = add(along_far, along_near);
-                let diagonal = or_decline(unit(sub(sum, scale(up, dot(sum, up))), 1e-300))?;
+                let diagonal = or_decline(square_part(&sum, &up, 1e-300))?;
                 let corner = on_plane(contact, nl.dir, centre, cross(diagonal, up))?;
                 let major = if dot(sub(corner, centre), diagonal) < 0.0 { scale(diagonal, -1.0) } else { diagonal };
                 let frame = or_decline(Frame::new(centre, cross(major, up), Some(major)))?;
-                (corner, EndCurve::Ellipse(frame, r / len(cross(major, fl.dir)), r))
+                (corner, EndCurve::Ellipse(frame, r / cross_len(&major, &fl.dir), r))
             }
             None => {
                 let across = or_decline(unit(cross(sub(fl.contact[1], fl.contact[0]), fl.dir), 1e-300))?;
@@ -359,7 +362,7 @@ impl Net {
                 let slope = dot(wall, fl.dir);
                 let centre = madd(fl.axis, fl.dir, (wall_height - dot(wall, fl.axis)) / slope);
                 // (the axis square to the wall: a circle, any axes)
-                let major = or_decline(unit(sub(fl.dir, scale(wall, slope)), 1e-9).or(unit(sub(corner, centre), 1e-300)))?;
+                let major = or_decline(square_part(&fl.dir, &wall, 1e-9).or(toward(&centre, &corner)))?;
                 let frame = or_decline(Frame::new(centre, wall, Some(major)))?;
                 let a = r / abs(slope);
                 let (t0, t1) = (ellipse_angle(&frame, a, r, corner), ellipse_angle(&frame, a, r, foot));

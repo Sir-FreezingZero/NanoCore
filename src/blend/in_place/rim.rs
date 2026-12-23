@@ -87,7 +87,11 @@ impl Rim {
     fn seam_of(&self, st: &Store, side: usize, at_vertex: &[S]) -> R<Option<(S, f64)>> {
         let f = self.faces[side].f;
         let wires = st.kids(f.fwd());
-        let uses = |x: S| wires.iter().map(|w| st.kids(w.fwd()).iter().filter(|y| y.idx() == x.idx()).count()).sum::<usize>();
+        let uses = |x: S| {
+            let mut n = 0;
+            st.each_use(f, &mut |y| n += (y.idx() == x.idx()) as u32);
+            n
+        };
         if uses(self.edge) != 1 {
             return decline();
         }
@@ -120,7 +124,7 @@ impl Rim {
         let gap = 100.0 * st.tol.lin;
         let start = dot(sub(self.start, self.centre), self.axis);
         let contact = dot(sub(self.contact[side], self.start), self.axis);
-        for x in st.explore(f, Kind::Edge) {
+        for &x in &st.explore(f, Kind::Edge) {
             if x.idx() == self.edge.idx() || self.seam[side].is_some_and(|s| s.0.idx() == x.idx()) || st.e[x.i()].c == NONE {
                 continue;
             }
@@ -174,9 +178,11 @@ impl Rim {
     fn plane_face(&self, st: &mut Store, f: S, circle: S) -> R<S> {
         let fd = st.f[f.i()];
         let mut wires = st.kids(f.fwd()).to_vec();
-        for w in wires.iter_mut().filter(|w| self.is_wire(st, **w)).collect::<Vec<_>>() {
-            let turned = self.turned(st, circle, st.kids(w.fwd())[0]);
-            *w = st.wire(&[turned])?.xor(w.rev());
+        for w in wires.iter_mut() {
+            if self.is_wire(st, *w) {
+                let turned = self.turned(st, circle, st.kids(w.fwd())[0]);
+                *w = st.wire(&[turned])?.xor(w.rev());
+            }
         }
         build::face_auto(st, fd.s, &wires, fd.tol)
     }
@@ -192,7 +198,7 @@ impl Rim {
         st.add_pcurve(shorter, fd.s, kept)?;
         self.circle_pcurve(st, circle, fd.s)?;
         let mut wires = Vec::new();
-        for w in st.kids(f.fwd()).to_vec() {
+        for &w in &st.kids(f.fwd()).to_vec() {
             let uses: Vec<S> = st.kids(w.fwd()).iter().map(|&x| if x.idx() == self.edge.idx() { self.turned(st, circle, x) } else if x.idx() == seam.idx() { shorter.xor(x.rev()) } else { x }).collect();
             wires.push(st.wire(&uses)?.xor(w.rev()));
         }

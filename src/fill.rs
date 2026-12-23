@@ -155,13 +155,13 @@ fn known(st: &mut Store, w: S, by: &[Option<S>], tol: f64) -> R<Option<u32>> {
         if let Some(t) = unit(sub(b, a), tol) {
             if abs(t[0]) > 1e-9 && abs(t[1]) > 1e-9 && half.iter().all(|p| abs(cross(sub(*p, a), t)[2]) <= tol) {
                 let t = if t[1] < 0.0 { scale(t, -1.0) } else { t };
-                let f = Frame { o: madd(f.o, f.z, a[1]), ..f };
+                let f = f.raised(a[1]);
                 return Ok(Some(st.g.cone(f, a[0], atan2(t[0], t[1]))?));
             }
         }
         if let Some((c, r)) = round_fit(&half, 2, tol) {
             if c[0] > r && r < 1e3 * ext {
-                let f = Frame { o: madd(f.o, f.z, c[1]), ..f };
+                let f = f.raised(c[1]);
                 return Ok(Some(st.g.torus(f, c[0], r)?));
             }
         }
@@ -248,7 +248,12 @@ fn plate_solve(kn: &[Vec<f64>; 2], cs: &[Cond], rim: &[Vec<V2>]) -> R<Vec<f64>> 
         }
     }
     let rows: Vec<([usize; 2], [f64; 16])> = cs.iter().map(|c| row(c.at, c.d, c.w)).collect();
-    let trace: f64 = rows.iter().flat_map(|r| &r.1).map(|x| x * x).sum();
+    let mut trace = 0.0;
+    for (_, factors) in &rows {
+        for x in factors {
+            trace += x * x;
+        }
+    }
     // (the energy against the conditions)
     let eps = 1e-8 * trace / et;
     for x in a.iter_mut() {
@@ -412,8 +417,7 @@ fn plate(st: &mut Store, w: S, by: &[Option<S>], thru: &[V3], tol: f64) -> R<S> 
                 q.extend_from_slice(&p[..2]);
             }
             let (k, c, _) = crate::fit::approximate(&ts, &q, 2, 3, 1e-8 * ext)?;
-            let c2: Vec<V2> = c.chunks(2).map(|x| [x[0], x[1]]).collect();
-            let c2 = st.g.nurbs_curve2(3, &c2, None, &k)?;
+            let c2 = st.g.nurbs_curve2(3, c.as_chunks().0, None, &k)?;
             st.add_pcurve(e, s, [c2, NONE])?;
             if err > ed.tol {
                 st.set_tol(e, err * 1.05);
@@ -461,7 +465,7 @@ pub fn fill_by(st: &mut Store, w: S, by: &[Option<S>], tangent: bool, thru: &[V3
             let t = st.e[e.i()].t;
             let t = 0.5 * (t[0] + t[1]);
             let Some(n) = b.and_then(|b| normal_at(st, b, *e, t)) else { return false };
-            normal_at(st, f, *e, t).map_or(true, |m| len(cross(n, m)) > 0.02)
+            normal_at(st, f, *e, t).map_or(true, |m| cross_len(&n, &m) > 0.02)
         });
         !flat && thru.iter().all(|p| eval::project_surf(&st.g, s, eval::surf_range(&st.g, s), *p).2 <= tol)
     };
@@ -498,6 +502,6 @@ pub fn smooth_round(st: &Store, w: S, by: &[Option<S>]) -> bool {
             let ed = &st.e[es[k].i()];
             by[k].and_then(|f| normal_at(st, f, es[k], ed.t[(end != es[k].rev()) as usize]))
         };
-        matches!((at(i, true), at(j, false)), (Some(a), Some(b)) if len(cross(a, b)) < 0.05)
+        matches!((at(i, true), at(j, false)), (Some(a), Some(b)) if cross_len(&a, &b) < 0.05)
     })
 }

@@ -56,7 +56,7 @@ pub fn sew(st: &mut Store, shapes: &[S], tol: f64) -> R<S> {
 /// Whether s is good solids and nothing else.
 pub(crate) fn sound(st: &Store, s: S) -> bool {
     let mut n = 0;
-    for x in st.explore(s, Kind::Solid) {
+    for &x in &st.explore(s, Kind::Solid) {
         if !crate::valid::check(st, x).ok() {
             return false;
         }
@@ -77,13 +77,19 @@ pub fn repair(st: &mut Store, s: S, tol: f64) -> R<S> {
     // tolerance closes is no missing face
     // (sewing widens the tolerances of the faces' own edges and vertices: capping starts
     // from what they were)
-    let tols = |st: &Store| -> (Vec<f64>, Vec<f64>) { (st.v.iter().map(|x| x.tol).collect(), st.e.iter().map(|x| x.tol).collect()) };
-    let reset = |st: &mut Store, t: &(Vec<f64>, Vec<f64>)| {
-        for (x, t) in st.v.iter_mut().zip(&t.0) {
-            x.tol = *t;
+    // (of the vertices, then of the edges; there may be more of both when they are put back)
+    let tols = |st: &Store| {
+        let (mut v, mut e) = (Vec::new(), Vec::new());
+        st.v.iter().for_each(|x| v.push(x.tol));
+        st.e.iter().for_each(|x| e.push(x.tol));
+        (v, e)
+    };
+    let reset = |st: &mut Store, (v, e): &(Vec<f64>, Vec<f64>)| {
+        for i in 0..v.len().min(st.v.len()) {
+            st.v[i].tol = v[i];
         }
-        for (x, t) in st.e.iter_mut().zip(&t.1) {
-            x.tol = *t;
+        for i in 0..e.len().min(st.e.len()) {
+            st.e[i].tol = e[i];
         }
     };
     let was = tols(st);
@@ -148,7 +154,11 @@ fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
     let mut near: Vec<(S, S)> = Vec::new();
     for f in &faces {
         for w in st.kids(f.fwd()) {
-            near.extend(st.kids(*w).iter().filter(|e| free.contains(&e.fwd())).map(|e| (*e, *f)));
+            for e in st.kids(*w) {
+                if free.contains(&e.fwd()) {
+                    near.push((*e, *f));
+                }
+            }
         }
     }
     let runs = build::runs_of(st, free)?;
@@ -194,11 +204,11 @@ fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
         for (j, q) in round.iter().enumerate() {
             let d = sub(q.f.o, r.f.o);
             let h = dot(d, r.f.z);
-            if j != i && !done[r.run] && !done[q.run] && abs(h) > tol && len(cross(d, r.f.z)) <= 2.0 * tol && abs(dot(r.f.z, q.f.z)) > 1.0 - 1e-6 && best.map_or(true, |b| abs(h) < b.0) {
+            if j != i && !done[r.run] && !done[q.run] && abs(h) > tol && cross_len(&d, &r.f.z) <= 2.0 * tol && abs(dot(r.f.z, q.f.z)) > 1.0 - 1e-6 && best.map_or(true, |b| abs(h) < b.0) {
                 best = Some((abs(h), j));
             }
         }
-        let x = unit(sub(r.p, r.f.o), 1e-300).unwrap_or(r.f.x);
+        let x = toward(&r.f.o, &r.p).unwrap_or(r.f.x);
         let z = r.f.z;
         let on = |r: &Ring, k: f64| add(scale(x, r.on[0]), scale(z, k * r.on[1]));
         let t = on(r, 1.0);
@@ -209,7 +219,7 @@ fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
         let l = if let Some((_, j)) = best {
             let q = &round[j];
             let e = madd(q.f.o, x, q.a);
-            let c = unit(sub(e, r.p), 1e-300).unwrap_or(x);
+            let c = toward(&r.p, &e).unwrap_or(x);
             let ct = dot(c, t);
             // the arc that leaves along t, arriving against the other face's way on
             let arr = madd(scale(t, -1.0), c, 2.0 * ct);
@@ -261,7 +271,7 @@ fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
             let e = st.kids(w)[0];
             let t = st.e[e.i()].t[0];
             let nm = |f: S| crate::fill::normal_at(st, f, e, t).unwrap_or([0.0; 3]);
-            open > 1 && by.iter().all(|b| *b == by[0]) && by[0].map_or(false, |b| len(cross(nm(f), nm(b))) < 1e-3)
+            open > 1 && by.iter().all(|b| *b == by[0]) && by[0].map_or(false, |b| cross_len(&nm(f), &nm(b)) < 1e-3)
         };
         match r {
             Ok(f) if !flush(f) => faces.push(f),
@@ -310,7 +320,7 @@ fn branch(st: &mut Store, r: &Ring, w: S, tol: f64) -> R<S> {
     let q = st.v[v.i()].p;
     let h = dot(sub(q, r.f.o), r.f.z);
     let p = madd(q, r.f.z, -h);
-    let f = Frame { x: unit(sub(p, r.f.o), 1e-300).unwrap_or(r.f.x), ..r.f };
+    let f = Frame { x: toward(&r.f.o, &p).unwrap_or(r.f.x), ..r.f };
     let c = st.g.conic(f, r.a, r.a)?;
     let b = st.vertex(p, 0.0)?;
     let ring = st.edge(c, 0.0, TAU, b, b, 0.0)?;
@@ -446,12 +456,12 @@ fn fix(st: &mut Store, edges: &[S], tol: f64, max_gap: f64) -> R<S> {
             if next_idx == 0 {
                 // the first edge's start moves: rebuild it and swap it in
                 let first = out[0];
-                let nf = reattach(st, first, Some(ve), None)?;
+                let nf = reattach(st, first, ve)?;
                 out[0] = nf;
                 out.push(cur);
             } else {
                 out.push(cur);
-                cur = reattach(st, nx, Some(ve), None)?;
+                cur = reattach(st, nx, ve)?;
             }
         } else if d <= max_gap {
             out.push(cur);
@@ -464,17 +474,10 @@ fn fix(st: &mut Store, edges: &[S], tol: f64, max_gap: f64) -> R<S> {
     st.wire(&out)
 }
 
-/// Edge e (oriented) with its start and/or end vertex replaced.
-fn reattach(st: &mut Store, e: S, start: Option<u32>, end: Option<u32>) -> R<S> {
-    let ed = st.e[e.i()];
-    let mut v = ed.v;
-    let (si, ei) = if e.rev() { (1, 0) } else { (0, 1) };
-    if let Some(s) = start {
-        v[si] = s;
-    }
-    if let Some(x) = end {
-        v[ei] = x;
-    }
+/// Edge e (oriented) with its start vertex replaced.
+fn reattach(st: &mut Store, e: S, start: u32) -> R<S> {
+    let mut v = st.e[e.i()].v;
+    v[e.rev() as usize] = start;
     let x = copy_edge(st, e.fwd(), v[0], v[1])?;
     Ok(x.xor(e.rev()))
 }
@@ -506,7 +509,7 @@ fn on_seam(st: &Store, e: u32, s: u32) -> bool {
     // within the edge's tolerance of the period boundary, in space (the parameter
     // distance times the surface's speed across it)
     let mut on = [per[0] > 0.0, per[1] > 0.0];
-    for t in spread(ed.t[0], ed.t[1], 4) {
+    for &t in &spread(ed.t[0], ed.t[1], 4) {
         if on == [false; 2] {
             break;
         }
@@ -525,15 +528,15 @@ fn on_seam(st: &Store, e: u32, s: u32) -> bool {
 /// cone in different frames: an origin moved along the axis, another x direction).
 pub(crate) fn same_domain(x: &crate::geom::Surf, y: &crate::geom::Surf, tol: f64) -> bool {
     use crate::geom::Surf::*;
-    let axis = |p: &Frame, q: &Frame| len(cross(p.z, q.z)) < 1e-12 && len(cross(sub(q.o, p.o), p.z)) <= tol;
+    let axis = |p: &Frame, q: &Frame| cross_len(&p.z, &q.z) < 1e-12 && cross_len(&sub(q.o, p.o), &p.z) <= tol;
     match (x, y) {
         (Cyl { f: p, r: a }, Cyl { f: q, r: b }) => abs(a - b) <= tol && axis(p, q),
         (Sphere { f: p, r: a }, Sphere { f: q, r: b }) => abs(a - b) <= tol && dist(p.o, q.o) <= tol,
-        (Torus { f: p, big: a, r: c }, Torus { f: q, big: b, r: d }) => abs(a - b) <= tol && abs(c - d) <= tol && dist(p.o, q.o) <= tol && len(cross(p.z, q.z)) < 1e-12,
+        (Torus { f: p, big: a, r: c }, Torus { f: q, big: b, r: d }) => abs(a - b) <= tol && abs(c - d) <= tol && dist(p.o, q.o) <= tol && cross_len(&p.z, &q.z) < 1e-12,
         (Cone { f: p, r: a, a: c }, Cone { f: q, r: b, a: d }) => {
             // apex and opening (same axis sense)
             let apex = |f: &Frame, r: f64, ang: f64| madd(f.o, f.z, -r * cos(ang) / sin(ang));
-            abs(c - d) <= 1e-12 && dot(p.z, q.z) > 0.0 && len(cross(p.z, q.z)) < 1e-12 && sin(*c) != 0.0 && dist(apex(p, *a, *c), apex(q, *b, *d)) <= tol
+            abs(c - d) <= 1e-12 && dot(p.z, q.z) > 0.0 && cross_len(&p.z, &q.z) < 1e-12 && sin(*c) != 0.0 && dist(apex(p, *a, *c), apex(q, *b, *d)) <= tol
         }
         _ => false,
     }
@@ -558,7 +561,7 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         match (st.g.surfs[sa as usize], st.g.surfs[sb as usize]) {
             (crate::geom::Surf::Plane { f: p }, crate::geom::Surf::Plane { f: q }) => {
                 let (np, nq) = (if a.rev() { scale(p.z, -1.0) } else { p.z }, if b.rev() { scale(q.z, -1.0) } else { q.z });
-                len(cross(np, nq)) < 1e-12 && dot(np, nq) > 0.0 && abs(dot(sub(q.o, p.o), p.z)) <= st.tol.lin
+                cross_len(&np, &nq) < 1e-12 && dot(np, nq) > 0.0 && abs(dot(sub(q.o, p.o), p.z)) <= st.tol.lin
             }
             // the same cylinder, sphere, torus or cone in other frames (their natural
             // normals all point out of the solid they bound, so the faces' senses agree
