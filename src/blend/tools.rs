@@ -35,12 +35,12 @@ impl Job<'_> {
     /// How many edges of the solid end at vertex v, without seams and edges between coplanar
     /// faces a Boolean left apart.
     pub(super) fn degree(&self, st: &Store, v: u32) -> u32 {
-        self.real_edges.iter().filter(|e| st.e[e.i()].v.contains(&v)).count() as u32
+        st.edges_at(&self.real_edges, v).len() as u32
     }
 
     /// The treated edges that end at vertex v.
     pub(super) fn treated_at(&self, st: &Store, v: u32) -> Vec<usize> {
-        (0..self.treated.len()).filter(|&i| st.e[self.treated[i].edge.i()].v.contains(&v)).collect()
+        which(self.treated.len(), &mut |i| st.e[self.treated[i].edge.i()].v.contains(&v))
     }
 }
 
@@ -87,7 +87,7 @@ pub(super) fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], r
         size,
         treated: &treated,
         meeting: count_ends(st, &edges),
-        real_edges: st.explore(solid, Kind::Edge).into_iter().filter(|e| !not_an_edge(st, solid, *e)).collect(),
+        real_edges: real_edges(st, solid),
     };
     let mut tools = Tools::default();
     for i in 0..treated.len() {
@@ -277,7 +277,9 @@ fn record(st: &mut Store, job: &Job, edges: &[S], made: &Made, surfaces: &[(&OfE
         if im.is_empty() {
             records.push((H::Deleted, t, 0));
         } else if im != [t] {
-            records.extend(im.into_iter().map(|x| (H::Modified, t, x)));
+            for x in im {
+                records.push((H::Modified, t, x));
+            }
         }
     }
     for (of, on) in surfaces {
@@ -285,13 +287,19 @@ fn record(st: &mut Store, job: &Job, edges: &[S], made: &Made, surfaces: &[(&OfE
         for &tool in if of.concave { fuse } else { cut } {
             for f in mass::face_uses(st, tool) {
                 if on.contains(&st.f[f.i()].s) {
-                    records.extend(images(st, st.f[f.i()].tag).into_iter().map(|x| (H::Generated, of.tag, x)));
+                    for x in images(st, st.f[f.i()].tag) {
+                        records.push((H::Generated, of.tag, x));
+                    }
                 }
             }
         }
     }
     let present = st.tags(&st.explore(made.solid, Kind::Edge));
-    records.extend(edges.iter().map(|e| st.e[e.i()].tag).filter(|t| !present.contains(t)).map(|t| (H::Deleted, t, 0)));
+    for t in st.tags(edges) {
+        if !present.contains(&t) {
+            records.push((H::Deleted, t, 0));
+        }
+    }
     record_blend(st, job.solid, edges, job.blend, &records, made.solid)
 }
 
@@ -349,7 +357,8 @@ pub(super) fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
                 if caps.is_empty() {
                     continue;
                 }
-                let rest: Vec<S> = fi.iter().chain(fj.iter()).copied().filter(|f| !caps.contains(&f.idx())).collect();
+                let mut rest = [&fi[..], &fj[..]].concat();
+                rest.retain(|f| !caps.contains(&f.idx()));
                 let m = crate::heal::sew(st, &rest, 10.0 * tol)?;
                 if m.kind() != Kind::Solid || !st.check(m).ok() {
                     return fail(Code::Topology, m.0, 30.0);

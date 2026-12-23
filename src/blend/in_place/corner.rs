@@ -30,10 +30,13 @@ struct Meeting {
 pub(super) fn plan(st: &Store, net: &Net) -> R<Plan> {
     let mut plan = Plan::default();
     let all = st.explore(net.solid, Kind::Edge);
-    let mut vertices: Vec<u32> = net.edges.iter().flat_map(|n| n.ends(st)).collect();
+    let mut vertices: Vec<u32> = Vec::new();
+    for n in &net.edges {
+        vertices.extend_from_slice(&n.ends(st));
+    }
     sort_dedup(&mut vertices);
     for v in vertices {
-        let edges: Vec<S> = all.iter().copied().filter(|x| st.e[x.i()].v.contains(&v)).collect();
+        let edges = st.edges_at(&all, v);
         net.at_vertex(st, v, edges, &mut plan)?;
     }
     Ok(plan)

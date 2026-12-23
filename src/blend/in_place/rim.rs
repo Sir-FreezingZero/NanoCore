@@ -71,7 +71,8 @@ impl Rim {
             seam: [None; 2],
         };
         // at its vertex: only the seams of the curved faces
-        let others: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|x| x.idx() != e.idx() && st.e[x.i()].v.contains(&rim.vertex)).collect();
+        let mut others = st.edges_at(&st.explore(solid, Kind::Edge), rim.vertex);
+        others.retain(|x| x.idx() != e.idx());
         for side in 0..2 {
             rim.seam[side] = rim.seam_of(st, side, &others)?;
         }

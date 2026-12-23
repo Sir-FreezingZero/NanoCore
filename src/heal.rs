@@ -18,7 +18,7 @@ use crate::eval;
 use crate::geom::Curve;
 use crate::mass;
 use crate::math::*;
-use crate::topo::{used_pcurve, Edge, IdMap, Kind, Store, S};
+use crate::topo::{backwards, used_pcurve, Edge, IdMap, Kind, Store, S};
 use alloc::vec::Vec;
 
 mod sew;
@@ -141,7 +141,8 @@ fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
         });
     }
     sort_by(&mut uses, |a, b| a < b);
-    let free: Vec<S> = (0..uses.len()).filter(|&i| (i == 0 || uses[i - 1] != uses[i]) && uses.get(i + 1) != Some(&uses[i])).map(|i| S::new(Kind::Edge, uses[i])).collect();
+    let once = which(uses.len(), &mut |i| (i == 0 || uses[i - 1] != uses[i]) && uses.get(i + 1) != Some(&uses[i]));
+    let free: Vec<S> = once.into_iter().map(|i| S::new(Kind::Edge, uses[i])).collect();
     let n = faces.len();
     // each open edge's face, and the edge as that face uses it
     let mut near: Vec<(S, S)> = Vec::new();
@@ -591,7 +592,7 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
     let mut newf: Vec<Option<S>> = faces.iter().map(|f| Some(*f)).collect();
     let mut map = Vec::new();
     for r in 0..n {
-        let mut grp: Vec<usize> = (0..n).filter(|&k| root(&mut par, k) == r).collect();
+        let mut grp = which(n, &mut |k| root(&mut par, k) == r);
         // all of them in one face; where they do not go into one (two halves of a bore
         // with their seams on opposite sides), as many as do, one after the other
         while grp.len() > 1 {

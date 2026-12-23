@@ -361,6 +361,17 @@ pub fn order(n: usize, less: &dyn Fn(usize, usize) -> bool) -> alloc::vec::Vec<u
     ix
 }
 
+/// The numbers from 0 to n - 1 that pass a test.
+pub fn which(n: usize, passes: &mut dyn FnMut(usize) -> bool) -> alloc::vec::Vec<usize> {
+    let mut out = alloc::vec::Vec::new();
+    for i in 0..n {
+        if passes(i) {
+            out.push(i);
+        }
+    }
+    out
+}
+
 /// n + 1 values evenly spaced from a to b.
 pub fn spread(a: f64, b: f64, n: usize) -> alloc::vec::Vec<f64> {
     let mut v = alloc::vec::Vec::with_capacity(n + 1);

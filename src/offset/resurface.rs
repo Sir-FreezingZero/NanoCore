@@ -436,7 +436,12 @@ impl Resurfacing<'_> {
                 ed.c == NONE && ed.v[0] == v && uses.iter().any(|u| u.f == f)
             })
         };
-        let mut normals: Vec<V3> = around.iter().filter(|f| !collapses(**f)).map(|f| normal(*f)).collect();
+        let mut normals: Vec<V3> = Vec::new();
+        for f in around {
+            if !collapses(*f) {
+                normals.push(normal(*f));
+            }
+        }
         if normals.is_empty() {
             normals.push(normal(around[0]));
         }
@@ -768,8 +773,12 @@ impl Resurfacing<'_> {
             }
             let mut wires = Vec::new();
             for w in self.st.kids(f.fwd()).to_vec() {
-                let kept = self.st.kids(w).iter().filter(|e| !self.gone_edges.contains(&e.idx()));
-                let edges: Vec<S> = kept.map(|e| self.edges.get(e.idx()).map_or(*e, |n| S(n).xor(e.rev()))).collect();
+                let mut edges = Vec::new();
+                for e in self.st.kids(w) {
+                    if !self.gone_edges.contains(&e.idx()) {
+                        edges.push(self.edges.get(e.idx()).map_or(*e, |n| S(n).xor(e.rev())));
+                    }
+                }
                 wires.push(self.st.wire(&edges)?.xor(w.rev()));
             }
             let fd = self.st.f[f.i()];

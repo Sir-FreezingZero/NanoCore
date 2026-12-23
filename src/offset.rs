@@ -22,7 +22,7 @@ use crate::geom::{Curve, Surf};
 use crate::mass;
 use crate::math::*;
 use crate::pcurve;
-use crate::topo::{holds, Kind, Store, S};
+use crate::topo::{backwards, flipped, holds, only, Kind, Store, S};
 use alloc::vec::Vec;
 
 mod resurface;
@@ -243,7 +243,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     for &r in &removed {
         let Some(&rf) = ofs.iter().find(|f| f.idx() == r) else { return Ok(None) };
         let s = st.f[rf.i()].s;
-        let im: Vec<S> = ifs.iter().copied().filter(|f| st.f[f.i()].s == s).collect();
+        let im = only(&ifs, &|f| st.f[f.i()].s == s);
         if im.len() != 1 || im[0].rev() != rf.rev() || st.kids(im[0].fwd()).len() != st.kids(rf.fwd()).len() {
             return Ok(None);
         }
@@ -266,7 +266,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
             }
         }
     }
-    let mut faces: Vec<S> = ofs.iter().copied().filter(|f| !removed.contains(&f.idx())).collect();
+    let mut faces = only(&ofs, &|f| !removed.contains(&f.idx()));
     let mut rims: Vec<(S, S, S)> = Vec::new();
     for &(rf, im) in &pairs {
         let s = st.f[rf.i()].s;
@@ -277,18 +277,17 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
             let lb: Vec<S> = st.kids(b.fwd()).to_vec();
             // (the image's loop the other way round: its edges reversed, in reverse order)
             let na = st.wire(&la)?.xor(a.rev());
-            let lb: Vec<S> = lb.iter().rev().map(|x| x.flip()).collect();
-            let nb = st.wire(&lb)?.xor(b.rev());
+            let nb = st.wire(&backwards(&lb))?.xor(b.rev());
             let rim = st.face(s, &[na, nb], tol)?;
             faces.push(rim.xor(rf.rev()));
             rims.push((rf, im, rim));
         }
     }
-        faces.extend(ifs.iter().filter(|f| !pairs.iter().any(|p| p.1.idx() == f.idx())).map(|f| f.flip()));
+        faces.extend(flipped(&only(&ifs, &|f| !pairs.iter().any(|p| p.1.idx() == f.idx()))));
     let shells = if pairs.is_empty() {
         // closed: the inner body's shell turned inside out is a void
         let a = st.shell(&ofs)?;
-        let b = st.shell(&ifs.iter().map(|f| f.flip()).collect::<Vec<_>>())?;
+        let b = st.shell(&flipped(&ifs))?;
         alloc::vec![a, b]
     } else {
         alloc::vec![st.shell(&faces)?]
@@ -441,7 +440,7 @@ fn thicken_raw(st: &mut Store, shape: S, t: f64) -> R<S> {
         }
         let rb = resurface(st, sh, &news, op)?;
         // free edges get ruled side walls between the edge and its image
-        let mut all: Vec<S> = faces.iter().map(|f| f.flip()).collect();
+        let mut all = flipped(&faces);
         all.extend(mass::face_uses(st, rb.shape));
         let mut sides = M::default();
         for (e, us) in &adj.e {

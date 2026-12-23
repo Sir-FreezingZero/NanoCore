@@ -338,7 +338,8 @@ impl<'a> EdgeTool<'a> {
             // pocket's rim): the removal lies under both extended blends, as the concave
             // outside corner's material does: this tool goes on past the vertex and is cut
             // by the material side of the other blend
-            let others: Vec<usize> = job.treated_at(st, v).into_iter().filter(|&i| i != self.index).collect();
+            let mut others = job.treated_at(st, v);
+            others.retain(|&i| i != self.index);
             if let [o] = others[..] {
                 let other = &job.treated[o];
                 if job.degree(st, v) == 3 && other.sec.convex && !other.sec.revolved {
@@ -429,7 +430,7 @@ impl<'a> EdgeTool<'a> {
     fn concave_corner_end(&self, st: &mut Store, end: usize, d: V3, tools: &mut Tools, out: &mut StraightEnds) -> R<()> {
         let (job, radius) = (self.job, self.job.radius);
         let v = self.ed.v[end];
-        let here = job.treated_at(st, v);
+        let mut here = job.treated_at(st, v);
         let three_edges = job.degree(st, v) == 3;
         let straight_concave = |i: &usize| !job.treated[*i].sec.convex && !job.treated[*i].sec.revolved;
         if job.meeting_at(v) == 3 && three_edges && matches!(job.blend, Blend::Fillet(_)) {
@@ -447,8 +448,9 @@ impl<'a> EdgeTool<'a> {
             out.beyond[end] = if end == 0 { -along } else { along - (self.ed.t[1] - self.ed.t[0]) };
             return Ok(());
         }
-        let other = match here.iter().filter(|&&i| i != self.index).collect::<Vec<_>>()[..] {
-            [o] if job.meeting_at(v) == 2 && three_edges && straight_concave(o) => *o,
+        here.retain(|&i| i != self.index);
+        let other = match here[..] {
+            [o] if job.meeting_at(v) == 2 && three_edges && straight_concave(&o) => o,
             _ => return fail(Code::Unsupported, v, 1.0),
         };
         let away = if end == 0 { scale(d, -1.0) } else { d };

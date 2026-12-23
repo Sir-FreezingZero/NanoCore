@@ -92,6 +92,29 @@ pub fn ids(list: &[S]) -> Vec<u32> {
     list.iter().map(|x| x.idx()).collect()
 }
 
+/// Those of a list that pass a test.
+pub fn only(list: &[S], keep: &dyn Fn(S) -> bool) -> Vec<S> {
+    let mut out = Vec::new();
+    for x in list {
+        if keep(*x) {
+            out.push(*x);
+        }
+    }
+    out
+}
+
+/// The shapes of a list turned over.
+pub fn flipped(list: &[S]) -> Vec<S> {
+    list.iter().map(|x| x.flip()).collect()
+}
+
+/// A run of edge uses gone through the other way.
+pub fn backwards(run: &[S]) -> Vec<S> {
+    let mut out = flipped(run);
+    out.reverse();
+    out
+}
+
 /// The pcurve of an edge for a use of it that goes (or not) against its direction in the face:
 /// a seam has two.
 pub fn used_pcurve(pc: [u32; 2], back: bool) -> u32 {
@@ -597,6 +620,11 @@ impl Store {
     /// Whether x is a part of `root`, whichever way used.
     pub fn touches(&self, root: S, x: S) -> bool {
         holds(&self.explore(root, x.kind()), x)
+    }
+
+    /// Those of the edges that end at vertex v.
+    pub fn edges_at(&self, edges: &[S], v: u32) -> Vec<S> {
+        only(edges, &|e| self.e[e.i()].v.contains(&v))
     }
 
     /// The numbers of the vertices at both ends of every edge, edge by edge.

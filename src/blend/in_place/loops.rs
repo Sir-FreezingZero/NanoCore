@@ -41,7 +41,7 @@ pub(super) fn loops_of(st: &Store, mut uses: Vec<S>) -> R<Vec<Vec<S>>> {
             if at == tail(st, one[0]) {
                 break;
             }
-            let next: Vec<usize> = (0..uses.len()).filter(|&k| tail(st, uses[k]) == at).collect();
+            let next = which(uses.len(), &mut |k| tail(st, uses[k]) == at);
             let [k] = next[..] else { return decline() };
             one.push(uses.remove(k));
         }

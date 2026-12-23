@@ -7,8 +7,7 @@ use super::*;
 /// merely continue them (on the same surface, the edge going on past the vertex).
 pub(super) fn walls_at(st: &Store, solid: S, faces: &[EUse; 2], v: u32) -> Vec<S> {
     let own = faces.map(|u| u.f.idx());
-    let stands = |f: &S| !own.contains(&f.idx()) && st.touches(*f, S::new(Kind::Vertex, v)) && !continues(st, *f, &own);
-    mass::face_uses(st, solid).into_iter().filter(stands).collect()
+    only(&mass::face_uses(st, solid), &|f| !own.contains(&f.idx()) && st.touches(f, S::new(Kind::Vertex, v)) && !continues(st, f, &own))
 }
 
 /// One face of each surface (a fuse leaves coplanar faces apart).

@@ -72,7 +72,8 @@ impl Pipeline<'_> {
             }
             // a split at the edge's own end vertex is no split (tangential contacts give
             // only approximate parameters there)
-            let mut sp: Vec<(f64, u32)> = self.splits[slot].iter().copied().filter(|&(_, v)| v != v0 && v != v1).collect();
+            let mut sp = self.splits[slot].clone();
+            sp.retain(|&(_, v)| v != v0 && v != v1);
             // a contact where the edge only touches gives its parameter to the root of the
             // tolerance: there the vertex says where on the edge it is
             for x in sp.iter_mut() {

@@ -294,7 +294,6 @@ fn patch(st: &mut Store, s: u32, es: &[S], tol: f64) -> R<S> {
     if crate::valid::area2(&l[0]) > 0.0 {
         return Ok(f);
     }
-    let r: Vec<S> = es.iter().rev().map(|e| e.flip()).collect();
-    let w = st.wire(&r)?;
+    let w = st.wire(&backwards(es))?;
     st.face(s, &[w], tol)
 }

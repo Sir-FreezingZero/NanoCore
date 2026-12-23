@@ -13,7 +13,7 @@ use crate::eval;
 use crate::geom::{Curve, Surf};
 use crate::mass;
 use crate::math::*;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{flipped, Kind, Store, S};
 use crate::xform::{self, Tr};
 use alloc::vec::Vec;
 
@@ -301,8 +301,7 @@ pub fn oriented_shell(st: &mut Store, faces: &mut [S], void: bool) -> R<S> {
 pub(crate) fn outward_shell(st: &mut Store, faces: &[S]) -> R<S> {
     let shell = st.shell(faces)?;
     if mass::volume(st, shell)? < 0.0 {
-        let turned: Vec<S> = faces.iter().map(|f| f.flip()).collect();
-        return st.shell(&turned);
+        return st.shell(&flipped(faces));
     }
     Ok(shell)
 }

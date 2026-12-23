@@ -27,7 +27,7 @@ use crate::geom::{Curve, Surf};
 use crate::lineage::H;
 use crate::mass;
 use crate::math::*;
-use crate::topo::{holds, ids, used_pcurve, Edge, Kind, Store, S};
+use crate::topo::{backwards, holds, ids, only, used_pcurve, Edge, Kind, Store, S};
 use crate::xform::Tr;
 use alloc::vec::Vec;
 
@@ -233,7 +233,8 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: 
         let mut k = 0;
         while k < comp.len() {
             let ce = comp[k];
-            let v: Vec<u32> = st.e[ce.i()].v.into_iter().filter(|&x| !pinched(st, ce, x)).collect();
+            let mut v = st.e[ce.i()].v.to_vec();
+            v.retain(|x| !pinched(st, ce, *x));
             let mut j = 0;
             while j < left.len() {
                 if st.e[left[j].i()].v.iter().any(|x| v.contains(x)) {
@@ -295,7 +296,7 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
         let uses = edge_faces(st, solid, e).ok()?;
         conv.push((e, section(st, e.fwd(), &uses).ok()?.convex));
     }
-    let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| !not_an_edge(st, solid, *e)).collect();
+    let all = real_edges(st, solid);
     let mut odd_kind: Option<bool> = None;
     let mut vs = st.ends_of(edges);
     sort_dedup(&mut vs);
@@ -305,7 +306,7 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
         if cx == 0 || cx == at.len() {
             continue;
         }
-        let degree = all.iter().filter(|e| st.e[e.i()].v.contains(&v)).count();
+        let degree = st.edges_at(&all, v).len();
         // (two treated edges only for fillets: the base then runs on along the corner's
         // arc into a face tangent to it; a chamfer's base would end on the other chamfer's
         // narrow face, its fill reaching past that face)
@@ -355,10 +356,10 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
 /// Round `first`, then the rest: each remaining edge is found again in the result as the
 /// edges lying along it (trimmed by the first blends); tangent chains add the new arcs.
 fn staged(st: &mut Store, solid: S, edges: &[S], first: &[S], b: Blend, rad: f64) -> R<S> {
-    let rest: Vec<S> = edges.iter().filter(|e| !holds(first, **e)).copied().collect();
+    let rest = only(edges, &|e| !holds(first, e));
     // the rest's tangent chains in the solid as given (the second stage then grows only
     // along the first stage's new arcs)
-    let rest: Vec<S> = tangent_chains(st, solid, &rest)?.into_iter().filter(|e| !holds(first, *e)).collect();
+    let rest = only(&tangent_chains(st, solid, &rest)?, &|e| !holds(first, e));
     let geo = curves_of(st, &rest);
     let from = st.g.curves.len() as u32;
     let r1 = match direct(st, solid, first, b, &[], 0) {

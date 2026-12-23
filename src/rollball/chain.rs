@@ -21,8 +21,13 @@ impl Chain {
         // an open chain starts at one of its ends (a vertex of one chain edge), if it can
         // where its edge runs forward: the sides, and with them the blend's orientation,
         // follow the edges' own direction, as on a closed chain
-        let uses = |v: u32| given.iter().flat_map(|c| ends_of(*c)).filter(|x| *x == v).count();
-        let ends: Vec<(usize, bool)> = (0..n).flat_map(|k| [(k, true), (k, false)]).filter(|&(k, forward)| uses(ends_of(given[k])[!forward as usize]) == 1).collect();
+        let vertices = st.ends_of(given);
+        let mut ends: Vec<(usize, bool)> = Vec::new();
+        for (i, v) in vertices.iter().enumerate() {
+            if which(2 * n, &mut |j| vertices[j] == *v).len() == 1 {
+                ends.push((i / 2, i % 2 == 0));
+            }
+        }
         let open = !ends.is_empty();
         if open && ends.len() != 2 {
             return fail(Code::Unsupported, given[0].0, 10.0);

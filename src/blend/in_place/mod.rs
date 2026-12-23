@@ -91,7 +91,7 @@ fn all_in_place(st: &mut Store, solid: S, given: &[S], b: Blend, refs: &[S], fro
         match st.g.curves[ed.c as usize] {
             Curve::Conic { .. } if ed.v[0] == ed.v[1] => {
                 // its vertex is its own
-                if edges.iter().filter(|x| st.e[x.i()].v.contains(&ed.v[0])).count() != 1 {
+                if st.edges_at(&edges, ed.v[0]).len() != 1 {
                     return decline();
                 }
                 rims.push(one)

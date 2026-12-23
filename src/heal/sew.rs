@@ -176,7 +176,7 @@ impl Sewing<'_> {
                     continue;
                 };
                 changed = true;
-                if e.rev() { uses.extend(pieces.iter().rev().map(|p| p.flip())) } else { uses.extend(pieces) }
+                uses.extend_from_slice(&if e.rev() { backwards(pieces) } else { pieces.clone() });
             }
             let mut edges = Vec::new();
             for e in uses {

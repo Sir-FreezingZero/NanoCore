@@ -288,12 +288,15 @@ impl Pipeline<'_> {
                 continue;
             }
             let tag = self.st.f[f.i()].tag;
-            let images: Vec<u32> = faces.iter().filter(|x| x.1 == i && there(x.0)).map(|x| self.st.f[x.0.i()].tag).collect();
-            if images.is_empty() {
-                self.st.op_rec(self.op, H::Deleted, tag, 0)?;
+            let mut deleted = true;
+            for x in faces {
+                if x.1 == i && there(x.0) {
+                    deleted = false;
+                    self.st.op_rec(self.op, H::Modified, tag, self.st.f[x.0.i()].tag)?;
+                }
             }
-            for image in images {
-                self.st.op_rec(self.op, H::Modified, tag, image)?;
+            if deleted {
+                self.st.op_rec(self.op, H::Deleted, tag, 0)?;
             }
         }
         Ok(())
@@ -465,7 +468,19 @@ impl<'a> Sample<'a> {
     fn elsewhere(&self, st: &Store) -> Vec<V3> {
         let all = interior_uvs(self.face);
         let apart = 0.25 * all[0].0;
-        let inner = all.iter().filter(|x| x.0 < 0.0).take(6).chain(all.iter().skip(1).filter(|x| x.0 > 0.0).take(2));
-        inner.filter(|x| d2(x.1, self.uv) > apart * apart && abs(x.0) > 0.05 * all[0].0).map(|x| eval::point(&st.g, self.face.s, x.1[0], x.1[1])).collect()
+        // six points off the middles, then two middles
+        let mut some = which(all.len(), &mut |i| all[i].0 < 0.0);
+        some.truncate(6);
+        let mut middles = which(all.len(), &mut |i| i > 0 && all[i].0 > 0.0);
+        middles.truncate(2);
+        some.extend(middles);
+        let mut out = Vec::new();
+        for i in some {
+            let (depth, uv) = all[i];
+            if d2(uv, self.uv) > apart * apart && abs(depth) > 0.05 * all[0].0 {
+                out.push(eval::point(&st.g, self.face.s, uv[0], uv[1]));
+            }
+        }
+        out
     }
 }

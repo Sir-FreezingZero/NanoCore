@@ -138,6 +138,11 @@ pub(super) fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
     })
 }
 
+/// The edges of a solid that are edges between two faces to round (not `not_an_edge`).
+pub(super) fn real_edges(st: &Store, solid: S) -> Vec<S> {
+    only(&st.explore(solid, Kind::Edge), &|e| !not_an_edge(st, solid, e))
+}
+
 /// The selection grown along tangent chains (as OCCT does): an edge that continues a
 /// selected edge with the same tangent at a shared vertex and borders one of its faces
 /// (or a face on the same surface) is filleted too, so a blend never stops abruptly inside a smooth outline.
@@ -149,7 +154,7 @@ pub(super) fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
 /// stage's selection goes on along the first stage's new arcs, not into edges the input
 /// solid had, which were not tangent to the selection there).
 pub(super) fn tangent_chains_from(st: &Store, solid: S, edges: &[S], from: u32) -> R<Vec<S>> {
-    let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| st.e[e.i()].c != NONE).collect();
+    let all = only(&st.explore(solid, Kind::Edge), &|e| st.e[e.i()].c != NONE);
     let mut sel: Vec<S> = edges.iter().map(|e| e.fwd()).collect();
     let mut k = 0;
     while k < sel.len() {

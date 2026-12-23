@@ -174,7 +174,8 @@ impl Pipeline<'_> {
                 hs.push(self.half(if fwd { pc.e } else { pc.e.flip() }, c2, tt, va, vb));
             }
         }
-        let inner: Vec<u32> = self.inner[fi].iter().copied().filter(|p| !bnd.contains(&self.pieces[*p as usize].e.idx())).collect();
+        let mut inner = self.inner[fi].clone();
+        inner.retain(|p| !bnd.contains(&self.pieces[*p as usize].e.idx()));
         if !changed && inner.is_empty() {
             return Ok(alloc::vec![f]);
         }
@@ -183,7 +184,12 @@ impl Pipeline<'_> {
             let pc = self.pieces[pid as usize];
             let ed = self.st.e[pc.e.i()];
             // anchor at a boundary node of the start vertex, if any
-            let anchors: Vec<(f64, V2)> = hs[..nb].iter().filter(|h| h.va == ed.v[0] || h.va == ed.v[1]).map(|h| (if h.va == ed.v[0] { ed.t[0] } else { ed.t[1] }, h.a)).collect();
+            let mut anchors: Vec<(f64, V2)> = Vec::new();
+            for h in &hs[..nb] {
+                if let Some(end) = (0..2).find(|&end| h.va == ed.v[end]) {
+                    anchors.push((ed.t[end], h.a));
+                }
+            }
             let c2 = self.pc_on(pc.e, s, &anchors, fi)?;
             // a piece along a seam of a face that wraps the whole period is a seam for it:
             // the face lies on both sides, one half-edge at each lift, each with the face
@@ -210,7 +216,11 @@ impl Pipeline<'_> {
     /// Internal half-edges ending on a pole (inside a degenerate boundary edge's 2D
     /// span) split that degenerate edge there.
     fn split_poles(&mut self, hs: &mut Vec<Half>, mut nb: usize, s: u32) -> R<()> {
-        let ends: Vec<(u32, V2)> = hs[nb..].iter().flat_map(|h| [(h.va, h.a), (h.vb, h.b)]).collect();
+        let mut ends: Vec<(u32, V2)> = Vec::new();
+        for h in &hs[nb..] {
+            ends.push((h.va, h.a));
+            ends.push((h.vb, h.b));
+        }
         for (v, p) in ends {
             if hs[..nb].iter().any(|h| h.va == v && d2(h.a, p) < 1e-14) {
                 continue;
@@ -342,7 +352,7 @@ impl<'a> Graph<'a> {
     fn next(&self, at: usize) -> Option<usize> {
         let h = &self.halves[at];
         let twin = |x: &Half| x.e == h.e.flip() && x.c2 == h.c2 && self.halves.len() > 1;
-        let ways: Vec<usize> = (0..self.halves.len()).filter(|&c| self.follows(h, c) && !twin(&self.halves[c])).collect();
+        let ways = which(self.halves.len(), &mut |c| self.follows(h, c) && !twin(&self.halves[c]));
         if ways.len() < 2 {
             return ways.first().copied();
         }
@@ -484,7 +494,7 @@ fn crossing(f: &dyn Fn(f64) -> f64, mut lo: (f64, f64), mut hi: (f64, f64), leas
 /// no smaller one does.
 fn nested(lines: &[Vec<V2>], tiny: f64) -> Vec<Vec<usize>> {
     let areas: Vec<f64> = lines.iter().map(|l| crate::valid::area2(l)).collect();
-    let mut faces: Vec<Vec<usize>> = (0..lines.len()).filter(|&i| areas[i] > tiny).map(|i| alloc::vec![i]).collect();
+    let mut faces: Vec<Vec<usize>> = which(lines.len(), &mut |i| areas[i] > tiny).into_iter().map(|i| alloc::vec![i]).collect();
     for i in 0..lines.len() {
         if !(areas[i] < -tiny) {
             continue;

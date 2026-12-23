@@ -22,17 +22,12 @@ use crate::geom::{Curve, Surf};
 use crate::isect;
 use crate::lineage::H;
 use crate::math::*;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{backwards, Kind, Store, S};
 use alloc::vec::Vec;
 
 /// A wire's edges in the order and sense it runs through them.
 fn walked(st: &Store, w: S) -> Vec<S> {
-    let mut edges = st.kids(w).to_vec();
-    if w.rev() {
-        edges.reverse();
-        edges.iter_mut().for_each(|e| *e = e.flip());
-    }
-    edges
+    if w.rev() { backwards(st.kids(w)) } else { st.kids(w).to_vec() }
 }
 
 /// Curves of a wire's edges in traversal order, with the edges' tags.

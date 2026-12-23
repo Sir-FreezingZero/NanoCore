@@ -28,7 +28,7 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
     let mut edges: Vec<((usize, usize), S)> = Vec::new();
     let mut faces = Vec::new();
     for (nrm, h) in planes {
-        let on: Vec<usize> = (0..pts.len()).filter(|&k| abs(dot(*nrm, pts[k]) - h) <= eps).collect();
+        let on = which(pts.len(), &mut |k| abs(dot(*nrm, pts[k]) - h) <= eps);
         if on.len() < 3 {
             continue;
         }
