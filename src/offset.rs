@@ -189,7 +189,9 @@ fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join
         let (solid, um) = crate::heal::unify_map(st, solid)?;
         let rm = after_merge(removed, &um);
         let mut prm = alloc::vec![t, (join == Join::Arc) as u8 as f64];
-        prm.extend(rm.iter().map(|x| *x as f64));
+        for f in &rm {
+            prm.push(*f as f64);
+        }
         let op = st.op_begin(51, &bytes(&prm), &[solid]);
         // the other side of the wall: faces moved by -t; removed faces stay (t > 0), so the
         // cavity meets the solid there (coplanar faces, which the Boolean opens; moving
@@ -568,7 +570,9 @@ pub fn draft(st: &mut Store, solid: S, faces: &[S], dir: V3, o: V3, ang: f64) ->
         let mut prm = alloc::vec![ang];
         prm.extend_from_slice(&dz);
         prm.extend_from_slice(&o);
-        prm.extend(faces.iter().map(|f| f.idx() as f64));
+        for f in faces {
+            prm.push(f.idx() as f64);
+        }
         let op = st.op_begin(53, &bytes(&prm), &[solid]);
         let rb = resurface(st, solid, &news, op)?;
         st.op_end(op, rb.shape);

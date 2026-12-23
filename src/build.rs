@@ -205,7 +205,7 @@ pub fn planar_face(st: &mut Store, wires: &[S]) -> R<S> {
     }
     let outer = wire_samples(st, wires[0], 8);
     let n = newell(&outer);
-    let ext = outer.iter().map(|p| dist(*p, outer[0])).fold(0.0, max);
+    let ext = outer.iter().fold(0.0, |far, p| max(far, dist(*p, outer[0])));
     let z = unit(n, 1e-24 * ext * ext).ok_or(deg(0.0))?;
     // x along the first edge's start direction for readable parameters
     let e0 = st.kids(wires[0])[0];

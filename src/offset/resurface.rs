@@ -446,7 +446,7 @@ impl Resurfacing<'_> {
             normals.push(normal(around[0]));
         }
         let first = normals[0];
-        let angle = normals.iter().map(|n| if dot(*n, first) > 0.0 { cross_len(n, &first) } else { f64::INFINITY }).fold(0.0, max);
+        let angle = normals.iter().fold(0.0, |most, n| max(most, if dot(*n, first) > 0.0 { cross_len(n, &first) } else { f64::INFINITY }));
         (first, angle)
     }
 
@@ -510,7 +510,7 @@ impl Resurfacing<'_> {
         }
         let middle = scale(group.iter().fold([0.0; 3], |c, v| add(c, self.vertex_point(*v))), 1.0 / group.len() as f64);
         let p = solve_point(self.st, &surfaces, middle, self.ltol)?;
-        let tol = group.iter().map(|v| self.st.v[*v as usize].tol).fold(0.0, max);
+        let tol = group.iter().fold(0.0, |t, v| max(t, self.st.v[*v as usize].tol));
         let new = self.st.vertex(p, tol)?;
         for v in group {
             self.vertices.set(*v, new.idx());
@@ -688,7 +688,9 @@ impl Resurfacing<'_> {
         // points of the old edge carried onto both new surfaces
         let carried = |t: f64| solve_point(self.st, &[sa, sb], self.st.point_along(&ed, t), self.ltol);
         let mut points = alloc::vec![ends[0], ends[1], carried(0.5)?];
-        points.extend([1, 2, 3, 5, 6, 7].iter().filter_map(|i| carried(*i as f64 / 8.0).ok()));
+        for i in [1, 2, 3, 5, 6, 7] {
+            points.extend(carried(i as f64 / 8.0).ok());
+        }
         let found = self.branch_through(e, sa, sb, &points)?;
         let (mut c, mut range) = (found.c, found.t);
         let start = |st: &Store, c: u32, r: [f64; 2]| eval::project_curve(&st.g, c, r[0], r[1], ends[0]).0;
@@ -741,7 +743,7 @@ impl Resurfacing<'_> {
         let isect::Ss::Curves(branches) = isect::surf_surf(g, sa, ba, sb, bb_, &bb, self.ltol)? else { return fail(Code::Geometry, e, 2.0) };
         let mut best: Option<(f64, isect::Branch)> = None;
         for b in branches {
-            let off = points.iter().map(|q| eval::project_curve(g, b.c, b.t[0], b.t[1], *q).1).fold(0.0, max);
+            let off = points.iter().fold(0.0, |off, q| max(off, eval::project_curve(g, b.c, b.t[0], b.t[1], *q).1));
             if best.map_or(true, |b| off < b.0) {
                 best = Some((off, b));
             }

@@ -266,6 +266,15 @@ fn rollback<T>(st: &mut Store, mark: crate::topo::Mark, r: R<T>) -> R<T> {
 
 // ------------------------------------------------------------------ loft
 
+/// Where the curves start.
+fn starts(hs: &[Hc]) -> Vec<V3> {
+    let mut out = Vec::new();
+    for h in hs {
+        out.push(h.point(0.0));
+    }
+    out
+}
+
 fn centroid(hs: &[Hc]) -> V3 {
     let mut c = [0.0; 3];
     for h in hs {
@@ -306,7 +315,7 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     }
     // split single closed conics to the edge count of a reference section
     let ri = secs.iter().position(|s| s.len() == k).unwrap();
-    let rv: Vec<V3> = secs[ri].iter().map(|h| h.point(0.0)).collect();
+    let rv = starts(&secs[ri]);
     let rc = centroid(&secs[ri]);
     for (i, &w) in wires.iter().enumerate() {
         if secs[i].len() == k {
@@ -346,7 +355,7 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     if cl {
         for i in 1..secs.len() {
             let (c0, c1) = (centroid(&secs[i - 1]), centroid(&secs[i]));
-            let p0: Vec<V3> = secs[i - 1].iter().map(|h| sub(h.point(0.0), c0)).collect();
+            let p0 = starts(&secs[i - 1]);
             let mut best = (f64::MAX, 0usize, false);
             // the section run the other way: curves in reverse order, each reversed
             let back = |v: &[Hc]| {
@@ -358,11 +367,11 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
             };
             for rev in [false, true] {
                 let cand = if rev { back(&secs[i]) } else { secs[i].clone() };
-                let starts: Vec<V3> = cand.iter().map(|h| h.point(0.0)).collect();
+                let p1 = starts(&cand);
                 for r in 0..k {
                     let mut d = 0.0;
                     for j in 0..k {
-                        d += dist(p0[j], sub(starts[(j + r) % k], c1));
+                        d += dist(sub(p0[j], c0), sub(p1[(j + r) % k], c1));
                     }
                     if d < best.0 - 1e-12 {
                         best = (d, r, rev);
@@ -389,7 +398,9 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     let m = secs.len();
     let breaks: Vec<usize> = if ruled { (0..m).collect() } else { alloc::vec![0, m - 1] };
     let mut prm = alloc::vec![ruled as u8 as f64, solid as u8 as f64];
-    prm.extend(wires.iter().map(|w| w.0 as f64));
+    for w in wires {
+        prm.push(w.0 as f64);
+    }
     let op = st.op_begin(3, &bytes(&prm), wires);
     let sk = skin(st, &mut secs, &v, &breaks, &[], if ruled { 1 } else { 3 }, cl)?;
     // lineage: each face from its first section's edge; section edges from their edges

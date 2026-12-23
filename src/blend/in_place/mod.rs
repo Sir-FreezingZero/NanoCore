@@ -175,7 +175,9 @@ fn with_faces(st: &mut Store, solid: S, replaced: &[(S, S)], added: &[S]) -> R<S
             if placed {
                 return decline();
             }
-            faces.extend(added.iter().map(|a| a.xor(sh.rev())));
+            for a in added {
+                faces.push(a.xor(sh.rev()));
+            }
             placed = true;
         }
         shells.push(st.shell(&faces)?.xor(sh.rev()));

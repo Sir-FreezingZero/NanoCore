@@ -222,7 +222,14 @@ impl Net {
     /// The faces using an edge.
     pub fn uses_of(&self, x: S) -> Vec<EUse> {
         let i = self.uses.partition_point(|y| y.0 < x.idx());
-        self.uses[i..].iter().take_while(|y| y.0 == x.idx()).map(|y| y.1).collect()
+        let mut out = Vec::new();
+        for y in &self.uses[i..] {
+            if y.0 != x.idx() {
+                break;
+            }
+            out.push(y.1);
+        }
+        out
     }
 
     /// The two different faces an edge lies between.

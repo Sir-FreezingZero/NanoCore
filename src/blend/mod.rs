@@ -301,7 +301,8 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
     let mut vs = st.ends_of(edges);
     sort_dedup(&mut vs);
     for v in vs {
-        let at: Vec<&(S, bool)> = conv.iter().filter(|(e, _)| st.e[e.i()].v.contains(&v)).collect();
+        let mut at = conv.clone();
+        at.retain(|(e, _)| st.e[e.i()].v.contains(&v));
         let cx = at.iter().filter(|x| x.1).count();
         if cx == 0 || cx == at.len() {
             continue;
@@ -345,7 +346,8 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
     // the whole kind first (all a pocket's concave edges, all a boss's convex ones), so the
     // stages agree at every corner
     let k = odd_kind?;
-    let first: Vec<S> = conv.iter().filter(|x| x.1 == k).map(|x| x.0).collect();
+    conv.retain(|x| x.1 == k);
+    let first: Vec<S> = conv.iter().map(|x| x.0).collect();
     if first.is_empty() || first.len() == edges.len() {
         None
     } else {

@@ -7,6 +7,12 @@ fn key(v: [u32; 2]) -> u64 {
     ((v[0].min(v[1]) as u64) << 32) | v[0].max(v[1]) as u64
 }
 
+/// Cuts sorted along their edge, one for each vertex where the same comes several times running.
+fn in_order(cuts: &mut Vec<(f64, u32)>) {
+    sort_places(cuts);
+    cuts.dedup_by(|a, b| a.1 == b.1);
+}
+
 impl Pipeline<'_> {
     /// Registers a new piece: edge e between its vertices v, cut from the edge src.
     fn new_piece(&mut self, e: S, v: [u32; 2], src: u32) -> u32 {
@@ -87,8 +93,7 @@ impl Pipeline<'_> {
                 }
             }
             sp.retain(|&(t, _)| t > ed.t[0] && t < ed.t[1]);
-            sort_places(&mut sp);
-            sp.dedup_by(|a, b| a.1 == b.1);
+            in_order(&mut sp);
             let mut ts = alloc::vec![(ed.t[0], v0)];
             ts.extend(sp);
             ts.push((ed.t[1], v1));
@@ -218,8 +223,7 @@ impl Pipeline<'_> {
     /// The runs of a branch between its vertices: (range, vertices), or the whole of
     /// a closed one that passes none (no vertices).
     fn runs(&mut self, br: &isect::Branch, mut cuts: Vec<(f64, u32)>) -> R<Vec<([f64; 2], [u32; 2])>> {
-        sort_places(&mut cuts);
-        cuts.dedup_by(|x, y| x.1 == y.1);
+        in_order(&mut cuts);
         let between = |a: (f64, u32), b: (f64, u32)| ([a.0, b.0], [a.1, b.1]);
         let mut out = Vec::new();
         for w in cuts.windows(2) {
