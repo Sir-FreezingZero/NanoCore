@@ -4,7 +4,8 @@
 // and after a change that must not change results (a clean-up).
 // Usage: node tools/fingerprint.mjs OUT.json [old.json] [set ...]   (sets: s1, bat_corners,
 // cad, ...; all of them by default; a directory: the STEP files in it, imported. env WASM:
-// another build; EVERY: one edge in so many)
+// another build; EVERY: one edge in so many; MESH=0.1: the parts' meshes at that deflection
+// too)
 // Runs in two processes.
 import { readFileSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -19,12 +20,16 @@ let count = 0;
 const mine = () => count++ % 2 === +share;
 const sha = (s) => createHash('sha1').update(k.save(s)).digest('hex').slice(0, 16);
 const rec = {};
+const mesh = (name, p) => {
+  if (!process.env.MESH) return;
+  try { const m = k.tessellate(p, { deflection: +process.env.MESH }), h = createHash('sha1'); for (const a of Object.values(m)) if (ArrayBuffer.isView(a)) h.update(Buffer.from(a.buffer, a.byteOffset, a.byteLength)); rec[name + '#mesh'] = h.digest('hex').slice(0, 16); } catch (e) { rec[name + '#mesh'] = e.message; }
+};
 const middle = (e) => { // the point at the middle of an edge's parameter range
   const i = k.edgeInfo(e); return i.curve === null ? null : [...k.curveEval(i.curve, (i.range[0] + i.range[1]) / 2).point];
 };
 const build = (name, steps) => {
   k.reset(); let p = null, n = 0;
-  try { for (const s of steps) { n++; p = step(k, p, s); } rec[name] = sha(p); return p; } catch (e) { rec[name] = `step ${n}: ${e.message}`; return null; }
+  try { for (const s of steps) { n++; p = step(k, p, s); } rec[name] = sha(p); mesh(name, p); return p; } catch (e) { rec[name] = `step ${n}: ${e.message}`; return null; }
 };
 const work = () => {
   const sets = [];
@@ -33,7 +38,7 @@ const work = () => {
   for (const [s, defs] of sets) if (wanted(s)) for (const d of defs) if (mine()) build(`${s}/${d.name}`, d.steps);
   for (const dir of only.filter((d) => d.includes('/'))) for (const f of readdirSync(dir, { recursive: true }).filter((f) => /\.ste?p$/i.test(f)).sort()) {
     if (!mine()) continue;
-    k.reset(); try { rec[`${dir}${f}`] = sha(k.importStep(readFileSync(dir + f))); } catch (e) { rec[`${dir}${f}`] = e.message; }
+    k.reset(); try { const p = k.importStep(readFileSync(dir + f)); rec[`${dir}${f}`] = sha(p); mesh(dir + f, p); } catch (e) { rec[`${dir}${f}`] = e.message; }
   }
   // every edge of the random CAD-like parts (one in `every`), filleted and chamfered alone
   const every = +(process.env.EVERY ?? 3);
