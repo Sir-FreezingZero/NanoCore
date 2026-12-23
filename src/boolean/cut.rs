@@ -7,33 +7,24 @@ fn key(v: [u32; 2]) -> u64 {
     ((v[0].min(v[1]) as u64) << 32) | v[0].max(v[1]) as u64
 }
 
+/// Cuts sorted along their edge, one for each vertex where the same comes several times running.
+fn in_order(cuts: &mut Vec<(f64, u32)>) {
+    sort_places(cuts);
+    cuts.dedup_by(|a, b| a.1 == b.1);
+}
+
 impl Pipeline<'_> {
-    /// Register a piece (v0 -> v1 along edge e, whose midpoint is m); an existing piece
-    /// with the same ends and midpoint is returned instead (same direction flag).
-    pub(super) fn piece(&mut self, e: S, v: [u32; 2], m: V3, src: u32) -> (u32, bool) {
-        let key = key(v);
-        let lo = self.pkeys.partition_point(|x| x.0 < key);
-        let mut i = lo;
-        while i < self.pkeys.len() && self.pkeys[i].0 == key {
-            let pid = self.pkeys[i].1;
-            let pe = self.pieces[pid as usize].e;
-            if self.st.e[pe.i()].c != NONE && self.st.e[e.i()].c != NONE {
-                let ed = self.st.e[pe.i()];
-                let d = eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], m).1;
-                if d <= 10.0 * self.tol + ed.tol {
-                    let ne = self.st.e[e.i()];
-                    let dm = eval::curve(&self.st.g, ne.c, 0.5 * (ne.t[0] + ne.t[1])).d1;
-                    return (pid, self.same_dir(pid, v, m, if e.rev() { scale(dm, -1.0) } else { dm }));
-                }
-            }
-            i += 1;
-        }
+    /// Registers a new piece: edge e between its vertices v, cut from the edge src.
+    fn new_piece(&mut self, e: S, v: [u32; 2], src: u32) -> u32 {
+        let id = self.pieces.len() as u32;
         self.pieces.push(Piece { e, v, src });
-        let id = self.pieces.len() as u32 - 1;
-        self.pkeys.insert(lo, (key, id));
-        (id, true)
+        let key = key(v);
+        self.pkeys.insert(self.pkeys.partition_point(|x| x.0 < key), (key, id));
+        id
     }
 
+    /// The registered piece with ends v and midpoint m, if there is one, and whether it runs
+    /// the way of the direction dm there.
     pub(super) fn piece_lookup(&self, v: [u32; 2], m: V3, dm: V3) -> Option<(u32, bool)> {
         let key = key(v);
         let mut i = self.pkeys.partition_point(|x| x.0 < key);
@@ -87,7 +78,8 @@ impl Pipeline<'_> {
             }
             // a split at the edge's own end vertex is no split (tangential contacts give
             // only approximate parameters there)
-            let mut sp: Vec<(f64, u32)> = self.splits[slot].iter().copied().filter(|&(_, v)| v != v0 && v != v1).collect();
+            let mut sp = self.splits[slot].clone();
+            sp.retain(|&(_, v)| v != v0 && v != v1);
             // a contact where the edge only touches gives its parameter to the root of the
             // tolerance: there the vertex says where on the edge it is
             for x in sp.iter_mut() {
@@ -101,8 +93,7 @@ impl Pipeline<'_> {
                 }
             }
             sp.retain(|&(t, _)| t > ed.t[0] && t < ed.t[1]);
-            crate::math::sort_by(&mut sp, |a, b| a.0 < b.0);
-            sp.dedup_by(|a, b| a.1 == b.1);
+            in_order(&mut sp);
             let mut ts = alloc::vec![(ed.t[0], v0)];
             ts.extend(sp);
             ts.push((ed.t[1], v1));
@@ -114,28 +105,18 @@ impl Pipeline<'_> {
                     continue;
                 }
                 let m = eval::curve_pt(&self.st.g, ed.c, 0.5 * (ta + tb));
-                let ne = if unchanged {
-                    e
-                } else {
-                    // a candidate; only created if no existing piece matches
-                    S::NONE
-                };
-                let (pid, same) = if ne != S::NONE {
-                    self.piece(ne, [va, vb], m, e.idx())
-                } else {
-                    // look up first with a probe edge = the original (same curve)
-                    let probe = self.piece_lookup([va, vb], m, scale(eval::curve(&self.st.g, ed.c, 0.5 * (ta + tb)).d1, if tb >= ta { 1.0 } else { -1.0 }));
-                    match probe {
-                        Some(r) => r,
-                        None => {
-                            let x = self.st.edge(ed.c, ta, tb, S::new(Kind::Vertex, va), S::new(Kind::Vertex, vb), ed.tol)?;
-                            for v in [va, vb] {
-                                crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), ed.tol);
-                            }
-                            // pcurves: same parameter, so the original 2D curves serve
-                            self.st.copy_pcurves(e, x)?;
-                            self.piece(x, [va, vb], m, e.idx())
+                let (pid, same) = match self.piece_lookup([va, vb], m, eval::curve(&self.st.g, ed.c, 0.5 * (ta + tb)).d1) {
+                    Some(known) => known,
+                    None if unchanged => (self.new_piece(e, [va, vb], e.idx()), true),
+                    None => {
+                        let ends = [va, vb].map(|v| S::new(Kind::Vertex, v));
+                        let x = self.st.edge(ed.c, ta, tb, ends[0], ends[1], ed.tol)?;
+                        for v in ends {
+                            crate::pcurve::raise_vtol(self.st, v, ed.tol);
                         }
+                        // pcurves: same parameter, so the original 2D curves serve
+                        self.st.copy_pcurves(e, x)?;
+                        (self.new_piece(x, [va, vb], e.idx()), true)
                     }
                 };
                 self.epieces[slot].push((pid, same, ta, tb));
@@ -185,7 +166,7 @@ impl Pipeline<'_> {
         for &(slot, face, v) in &self.hits {
             let e = self.edges[slot as usize].0;
             let edges = if face as usize == b { &ea } else if face as usize == a { &eb } else { continue };
-            if edges.iter().any(|x| x.idx() == e.idx()) {
+            if holds(edges, e) {
                 out.extend(on_branch(self.st.v[v as usize].p, v));
             }
         }
@@ -242,10 +223,12 @@ impl Pipeline<'_> {
     /// The runs of a branch between its vertices: (range, vertices), or the whole of
     /// a closed one that passes none (no vertices).
     fn runs(&mut self, br: &isect::Branch, mut cuts: Vec<(f64, u32)>) -> R<Vec<([f64; 2], [u32; 2])>> {
-        crate::math::sort_by(&mut cuts, |x, y| x.0 < y.0);
-        cuts.dedup_by(|x, y| x.1 == y.1);
+        in_order(&mut cuts);
         let between = |a: (f64, u32), b: (f64, u32)| ([a.0, b.0], [a.1, b.1]);
-        let mut out: Vec<_> = cuts.windows(2).map(|w| between(w[0], w[1])).collect();
+        let mut out = Vec::new();
+        for w in cuts.windows(2) {
+            out.push(between(w[0], w[1]));
+        }
         if !br.closed {
             return Ok(out);
         }
@@ -304,7 +287,7 @@ impl Pipeline<'_> {
                 for v in ends {
                     crate::pcurve::raise_vtol(self.st, v, tol);
                 }
-                let (id, _) = self.piece(e, v, middle.p, NONE);
+                let id = self.new_piece(e, v, NONE);
                 if self.op != NONE {
                     for x in faces {
                         let (from, to) = (self.st.f[self.faces[x].f.i()].tag, self.st.e[e.i()].tag);
@@ -330,10 +313,8 @@ impl Pipeline<'_> {
             for &(pid, ..) in &self.epieces[slot as usize].clone() {
                 let pe = self.pieces[pid as usize].e;
                 let ed = self.st.e[pe.i()];
-                let m = eval::curve_pt(&self.st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
-                let fi = &self.faces[fidx as usize];
-                let (u, v, _) = eval::invert(&self.st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
-                if in_face(self.st, fi, [u, v], m, 10.0 * self.tol) != 0 && !self.inner[fidx as usize].contains(&pid) {
+                let m = self.st.middle_of(&ed);
+                if self.point_in(fidx as usize, m, 10.0 * self.tol) != 0 && !self.inner[fidx as usize].contains(&pid) {
                     self.inner[fidx as usize].push(pid);
                 }
             }

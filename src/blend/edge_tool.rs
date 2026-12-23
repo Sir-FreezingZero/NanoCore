@@ -146,11 +146,6 @@ impl<'a> EdgeTool<'a> {
         past_walls(st, walls, v, along, &self.profile, self.sec, self.job.radius).ok_or(Error::new(Code::Unsupported, v, info))
     }
 
-    /// Point `[x, y]` of the section's plane in space.
-    fn place(&self, p: V2) -> V3 {
-        add(add(self.sec.origin, scale(self.sec.a, p[0])), scale(self.sec.b, p[1]))
-    }
-
     /// The middle of the blend's section at places along the edge (none if it changes).
     fn middles(&self, st: &Store) -> Vec<V3> {
         if self.sec.free {
@@ -184,15 +179,14 @@ impl<'a> EdgeTool<'a> {
         let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
         let length = ed.t[1] - ed.t[0];
         for (side, contact) in [self.profile[1].0, self.profile[2].0].into_iter().enumerate() {
-            let from = self.place(contact);
+            let from = self.sec.place(contact);
             let line = |t: f64| (madd(from, d, t), d);
             let mut on = false;
             for f in one_surface(st, self.job.solid, self.faces[side].f) {
                 let fi = finfo(st, f, 0, tol)?;
                 let mid = madd(from, d, 0.5 * length);
-                let (u, v, _) = eval::invert(&st.g, fi.s, mid, None, [-1e9, 1e9, -1e9, 1e9]);
-                on |= in_face(st, &fi, [u, v], mid, tol) != 0;
-                for border in st.explore(f, Kind::Edge) {
+                on |= in_face(st, &fi, st.g.nearest(fi.s, mid, None).0, mid, tol) != 0;
+                for &border in &st.explore(f, Kind::Edge) {
                     let bd = st.e[border.i()];
                     // (edges at the blended edge's ends: its corners trim the line there)
                     if bd.c == NONE || not_an_edge(st, self.job.solid, border) || border.idx() == self.edge.idx() || bd.v.iter().any(|v| ed.v.contains(v)) {
@@ -216,17 +210,17 @@ impl<'a> EdgeTool<'a> {
     fn meets_other_faces(&self, st: &mut Store, tool: S) -> R<bool> {
         let tol = st.tol.lin;
         let mut near = Vec::new();
-        for f in mass::face_uses(st, self.job.solid) {
+        for &f in &mass::face_uses(st, self.job.solid) {
             if st.explore(f, Kind::Vertex).iter().any(|x| self.ed.v.contains(&x.idx())) {
                 near.push(finfo(st, f, 0, tol)?);
             }
         }
         let Ok(lines) = boolean(st, Op::Section, &[self.job.solid, tool], 0.0) else { return Ok(false) };
         Ok(st.explore(lines, Kind::Edge).iter().map(|x| st.e[x.i()]).filter(|x| x.c != NONE).any(|x| {
-            let mid = eval::curve_pt(&st.g, x.c, 0.5 * (x.t[0] + x.t[1]));
+            let mid = st.middle_of(&x);
             !near.iter().any(|fi| {
-                let (u, v, d) = eval::invert(&st.g, fi.s, mid, None, [-1e9, 1e9, -1e9, 1e9]);
-                d <= tol + x.tol && in_face(st, fi, [u, v], mid, tol + x.tol) != 0
+                let (uv, off) = st.g.nearest(fi.s, mid, None);
+                off <= tol + x.tol && in_face(st, fi, uv, mid, tol + x.tol) != 0
             })
         }))
     }
@@ -239,14 +233,20 @@ impl<'a> EdgeTool<'a> {
         if ed.v[0] == ed.v[1] {
             // round and closed: in two halves
             let t = 0.5 * (ed.t[0] + ed.t[1]);
-            let halves = alloc::vec![marched(st, [ed.t[0], t], [0.0; 2])?, marched(st, [t, ed.t[1]], [0.0; 2])?];
+            let mut halves = Vec::new();
+            for half in [[ed.t[0], t], [t, ed.t[1]]] {
+                halves.push(marched(st, half, [0.0; 2])?);
+            }
             let ring = merge_chains(st, halves)?;
             return if ring.len() == 1 { Ok(ring[0]) } else { fail(Code::Topology, self.edge.0, 30.0) };
         }
         let mut beyond = [0.0; 2];
         // (wall, end, the share of the edge that end's trimming looks at)
         let mut trims: Vec<(S, usize, f64)> = Vec::new();
-        for end in (0..2).filter(|&end| !self.joined[end]) {
+        for end in 0..2 {
+            if self.joined[end] {
+                continue;
+            }
             let walls = self.walls(st, end);
             if walls.is_empty() {
                 continue;
@@ -278,7 +278,7 @@ impl<'a> EdgeTool<'a> {
         let length = ed.t[1] - ed.t[0];
         let ends = if self.sec.convex { self.straight_convex_ends(st, d, plan, at_wall)? } else { self.straight_concave_ends(st, d, plan, tools, at_wall)? };
         let [m0, m1] = ends.beyond;
-        let start = |p: V2, along: f64| madd(add(add(madd(self.sec.origin, d, -m0), scale(self.sec.a, p[0])), scale(self.sec.b, p[1])), d, along);
+        let start = |p: V2, along: f64| madd(self.sec.place_from(madd(self.sec.origin, d, -m0), p), d, along);
         let piece = |st: &mut Store, from: f64, l: f64| -> R<S> {
             let face = profile_face(st, &self.profile, &self.lines, &|p| start(p, from))?;
             build::extrude(st, face, scale(d, l))
@@ -319,7 +319,10 @@ impl<'a> EdgeTool<'a> {
         let (job, radius) = (self.job, self.job.radius);
         let mut out = StraightEnds::default();
         let stretch = if let Plan::Through(x) = plan { x } else { 1.0 };
-        for end in (0..2).filter(|&end| !self.joined[end]) {
+        for end in 0..2 {
+            if self.joined[end] {
+                continue;
+            }
             out.beyond[end] = 2.0 * radius * stretch;
             let v = self.ed.v[end];
             let p = st.v[v as usize].p;
@@ -338,7 +341,8 @@ impl<'a> EdgeTool<'a> {
             // pocket's rim): the removal lies under both extended blends, as the concave
             // outside corner's material does: this tool goes on past the vertex and is cut
             // by the material side of the other blend
-            let others: Vec<usize> = job.treated_at(st, v).into_iter().filter(|&i| i != self.index).collect();
+            let mut others = job.treated_at(st, v);
+            others.retain(|&i| i != self.index);
             if let [o] = others[..] {
                 let other = &job.treated[o];
                 if job.degree(st, v) == 3 && other.sec.convex && !other.sec.revolved {
@@ -379,13 +383,19 @@ impl<'a> EdgeTool<'a> {
     /// see `concave_corner_end`.
     fn straight_concave_ends(&self, st: &mut Store, d: V3, plan: Plan, tools: &mut Tools, at_wall: &mut bool) -> R<StraightEnds> {
         let mut out = StraightEnds::default();
-        for end in (0..2).filter(|&end| self.alone(end)) {
+        for end in 0..2 {
+            if !self.alone(end) {
+                continue;
+            }
             let walls = one_per_surface(st, &self.walls(st, end));
             if !walls.iter().all(|f| square_to(st, *f, d)) {
                 out.beyond[end] = self.past_concave_end(st, end, &walls, d, plan, at_wall, &mut out.walls)?;
             }
         }
-        for end in (0..2).filter(|&end| !self.joined[end] && !self.alone(end)) {
+        for end in 0..2 {
+            if self.joined[end] || self.alone(end) {
+                continue;
+            }
             self.concave_corner_end(st, end, d, tools, &mut out)?;
         }
         Ok(out)
@@ -423,7 +433,7 @@ impl<'a> EdgeTool<'a> {
     fn concave_corner_end(&self, st: &mut Store, end: usize, d: V3, tools: &mut Tools, out: &mut StraightEnds) -> R<()> {
         let (job, radius) = (self.job, self.job.radius);
         let v = self.ed.v[end];
-        let here = job.treated_at(st, v);
+        let mut here = job.treated_at(st, v);
         let three_edges = job.degree(st, v) == 3;
         let straight_concave = |i: &usize| !job.treated[*i].sec.convex && !job.treated[*i].sec.revolved;
         if job.meeting_at(v) == 3 && three_edges && matches!(job.blend, Blend::Fillet(_)) {
@@ -441,8 +451,9 @@ impl<'a> EdgeTool<'a> {
             out.beyond[end] = if end == 0 { -along } else { along - (self.ed.t[1] - self.ed.t[0]) };
             return Ok(());
         }
-        let other = match here.iter().filter(|&&i| i != self.index).collect::<Vec<_>>()[..] {
-            [o] if job.meeting_at(v) == 2 && three_edges && straight_concave(o) => *o,
+        here.retain(|&i| i != self.index);
+        let other = match here[..] {
+            [o] if job.meeting_at(v) == 2 && three_edges && straight_concave(&o) => o,
             _ => return fail(Code::Unsupported, v, 1.0),
         };
         let away = if end == 0 { scale(d, -1.0) } else { d };
@@ -486,7 +497,7 @@ impl<'a> EdgeTool<'a> {
         let outline = [(q1, prof[1].1), (q2, None), (at(0.0, far), None), (at(far, far), None), (at(far, 0.0), None)];
         let half = overlap + reach + radius;
         let from = madd(sec.origin, d, dot(sub(st.v[v as usize].p, sec.origin), d) - half);
-        let face = profile_face(st, &outline, &[!matches!(self.job.blend, Blend::Fillet(_))], &|p: V2| add(add(from, scale(sec.a, p[0])), scale(sec.b, p[1])))?;
+        let face = profile_face(st, &outline, &[!matches!(self.job.blend, Blend::Fillet(_))], &|p| sec.place_from(from, p))?;
         build::extrude(st, face, scale(d, 2.0 * half))
     }
 
@@ -501,7 +512,10 @@ impl<'a> EdgeTool<'a> {
         // walls that trim an end; how far (in angle) the tool goes on past each
         let mut trims: Vec<(S, usize)> = Vec::new();
         let mut beyond = [0.0; 2];
-        for end in (0..2).filter(|&end| !closed && !self.joined[end]) {
+        for end in 0..2 {
+            if closed || self.joined[end] {
+                continue;
+            }
             beyond[end] = if sec.convex { self.past_convex_arc(st, end, f, rho, plan, at_wall, &mut trims)? } else { self.past_concave_arc(st, end, f, rho, plan, at_wall, &mut trims)? };
         }
         // a corner tighter than the blend: its section ends at the axis (past it the blends of
@@ -509,7 +523,7 @@ impl<'a> EdgeTool<'a> {
         let (prof, lines) = if closed { (self.profile.clone(), [self.lines[0], self.lines[1], self.lines[2], true]) } else { at_axis(&self.profile, self.lines) };
         let piece = |st: &mut Store, from: f64, angle: f64| -> R<S> {
             let turn = Tr::rotate(sec.origin, f.z, from);
-            let face = profile_face(st, &prof, &lines[..prof.len()], &|p| turn.pt(self.place(p)))?;
+            let face = profile_face(st, &prof, &lines[..prof.len()], &|p| turn.pt(self.sec.place(p)))?;
             build::revolve(st, face, sec.origin, f.z, angle)
         };
         let mut tool = piece(st, -beyond[0], if closed { TAU } else { span + beyond[0] + beyond[1] })?;
@@ -555,7 +569,7 @@ impl<'a> EdgeTool<'a> {
             return Ok(0.0);
         }
         let turn = if end == 0 { -0.5 * far } else { self.ed.t[1] - self.ed.t[0] + 0.5 * far };
-        let probe = Tr::rotate(sec.origin, f.z, turn).pt(madd(self.place(sec.e), sec.between(-1.0), 0.1 * radius));
+        let probe = Tr::rotate(sec.origin, f.z, turn).pt(madd(self.sec.place(sec.e), sec.between(-1.0), 0.1 * radius));
         if classify(st, self.job.solid, probe, st.tol.lin)? != 1 {
             return Ok(far);
         }

@@ -48,13 +48,18 @@ pub(crate) fn tool(st: &mut Store, e: S, range: [f64; 2], faces: &[EUse; 2], b: 
     let mut contacts = [S::NONE; 2];
     let mut corners = [[S::NONE; 2]; 2];
     for k in 0..2 {
-        corners[k] = [st.vertex(skin.secs[0].q[k], m.tol)?, st.vertex(skin.secs[last].q[k], m.tol)?];
+        for (corner, i) in corners[k].iter_mut().zip([0, last]) {
+            *corner = st.vertex(skin.secs[i].q[k], m.tol)?;
+        }
         let along: Vec<(Params, V3)> = skin.secs.iter().map(|x| (x.x, x.q[k])).collect();
         contacts[k] = m.edge_through(st, &along, &[k], corners[k])?;
         let border = st.g.line2([0.0, k as f64], [1.0, 0.0])?;
         st.add_pcurve(contacts[k], skin.surface, [border, NONE])?;
     }
-    let ends = [m.end(st, 0, &skin, corners.map(|c| c[0]))?, m.end(st, 1, &skin, corners.map(|c| c[1]))?];
+    let mut ends = Vec::new();
+    for i in 0..2 {
+        ends.push(m.end(st, i, &skin, corners.map(|c| c[i]))?);
+    }
     let edge = m.edge_line(st, &ends)?;
 
     let mut faces = Vec::new();
@@ -73,11 +78,7 @@ pub(crate) fn tool(st: &mut Store, e: S, range: [f64; 2], faces: &[EUse; 2], b: 
         faces.push(patch(st, plane, &around, m.tol)?);
     }
     crate::build::orient_faces(st, &mut faces);
-    let mut shell = st.shell(&faces)?;
-    if mass::volume(st, shell)? < 0.0 {
-        let turned: Vec<S> = faces.iter().map(|f| f.flip()).collect();
-        shell = st.shell(&turned)?;
-    }
+    let shell = crate::build::outward_shell(st, &faces)?;
     let out = st.solid(&[shell])?;
     let report = st.check(out);
     if report.ok() { Ok(out) } else { Err(report.first.unwrap_or(m.no(19.0))) }
@@ -90,7 +91,7 @@ impl Marching {
         let curve = st.e[edge.i()].c;
         let mut pcurves = [NONE; 2];
         for k in 0..2 {
-            pcurves[k] = used_pcurve(&faces[k], st.pcurve(edge, roll.sides[k].s).ok_or(no(13.0))?);
+            pcurves[k] = used_pcurve(st.pcurve(edge, roll.sides[k].s).ok_or(no(13.0))?, faces[k].rev);
         }
         let mut ends = [Spot { x: [[0.0; 2]; 2], p: [0.0; 3], d: [0.0; 3] }; 2];
         for k in 0..2 {
@@ -130,7 +131,10 @@ impl Marching {
             // (exactly the end: the next tool of a chain starts there)
             spots[n] = Spot { x: self.roll.near(self.ends[1].x, spots[n].x), ..self.ends[1] };
         }
-        let secs = spots.iter().map(|a| self.roll.at(st, a)).collect::<Option<Vec<Section>>>()?;
+        let mut secs = Vec::new();
+        for a in &spots {
+            secs.push(self.roll.at(st, a)?);
+        }
         Some((spots, secs, mids))
     }
 
@@ -159,18 +163,20 @@ impl Marching {
     fn edge_through(&self, st: &mut Store, along: &[(Params, V3)], sides: &[usize], v: [S; 2]) -> R<S> {
         let n = along.len() - 1;
         let tau: Vec<f64> = crate::math::spread(0.0, 1.0, n);
-        let points: Vec<f64> = along.iter().flat_map(|a| a.1).collect();
+        let mut points: Vec<f64> = Vec::new();
+        for a in along {
+            points.extend_from_slice(&a.1);
+        }
         let c3 = curve(&mut st.g, &tau, &points, 3)?;
         let mut tol = self.tol;
         let mut pcurves = [NONE; 2];
         for &k in sides {
-            let params: Vec<f64> = along.iter().flat_map(|a| a.0[k]).collect();
-            pcurves[k] = curve(&mut st.g, &tau, &params, 2)?;
-            for j in 0..4 * n {
-                let u = (j as f64 + 0.5) / (4 * n) as f64;
-                let q = eval::curve2_pt(&st.g, pcurves[k], u);
-                tol = tol.max(1.5 * dist(eval::point(&st.g, self.roll.sides[k].s, q[0], q[1]), eval::curve_pt(&st.g, c3, u)));
+            let mut params: Vec<f64> = Vec::new();
+            for a in along {
+                params.extend_from_slice(&a.0[k]);
             }
+            pcurves[k] = curve(&mut st.g, &tau, &params, 2)?;
+            tol = tol.max(1.5 * strays(&st.g, self.roll.sides[k].s, pcurves[k], c3, n));
         }
         let e = held(st, c3, [0.0, 1.0], v, tol)?;
         for v in v {
@@ -238,7 +244,7 @@ impl Marching {
                 let q = eval::surf(&st.g, s, u[0], u[1]);
                 // the shortest way back into the plane along the surface
                 let m = unit(cross(q.su, q.sv), 1e-300).unwrap_or(n);
-                let w = unit(sub(n, scale(m, dot(n, m))), 1e-12)?;
+                let w = square_part(&n, &m, 1e-12)?;
                 let (e, f, g) = (dot(q.su, q.su), dot(q.su, q.sv), dot(q.sv, q.sv));
                 let (c, d) = (dot(q.su, w), dot(q.sv, w));
                 let det = e * g - f * f;
@@ -254,7 +260,7 @@ impl Marching {
     }
 
     /// The edge itself between its ends' continuations, from tip to tip.
-    fn edge_line(&self, st: &mut Store, ends: &[End; 2]) -> R<Vec<S>> {
+    fn edge_line(&self, st: &mut Store, ends: &[End]) -> R<Vec<S>> {
         if !(ends[1].t > ends[0].t) {
             return Err(self.no(18.0));
         }
@@ -293,7 +299,6 @@ fn patch(st: &mut Store, s: u32, es: &[S], tol: f64) -> R<S> {
     if crate::valid::area2(&l[0]) > 0.0 {
         return Ok(f);
     }
-    let r: Vec<S> = es.iter().rev().map(|e| e.flip()).collect();
-    let w = st.wire(&r)?;
+    let w = st.wire(&backwards(es))?;
     st.face(s, &[w], tol)
 }

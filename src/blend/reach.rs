@@ -49,8 +49,7 @@ impl Reach<'_> {
             return self.whole(st, tool, part, found);
         }
         // (carved, it can be in several pieces)
-        let args = [&[tool], &found.carried[..]].concat();
-        let carved = boolean(st, Op::Cut, &args, 0.0)?;
+        let carved = boolean_on(st, Op::Cut, tool, &found.carried)?;
         let pieces = st.explore(carved, Kind::Solid);
         let tool = self.at_edge(st, &pieces)?;
         let part = self.part_at_edge(st, tool)?;
@@ -66,7 +65,7 @@ impl Reach<'_> {
     fn whole(&self, st: &Store, tool: S, part: Part, found: Findings) -> R<S> {
         let ed = st.e[self.edge.i()];
         for k in 0..9 {
-            let p = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * (0.02 + 0.12 * k as f64));
+            let p = st.point_along(&ed, 0.02 + 0.12 * k as f64);
             if found.bad || classify(st, part.solid, p, 10.0 * st.tol.lin)? != 2 {
                 return self.no();
             }
@@ -83,7 +82,7 @@ impl Reach<'_> {
 
     /// Distance of a point from the surface of one of the edge's faces.
     fn off(&self, st: &Store, u: &EUse, p: V3) -> f64 {
-        eval::invert(&st.g, st.f[u.f.i()].s, p, None, [-1e9, 1e9, -1e9, 1e9]).2
+        st.g.nearest(st.f[u.f.i()].s, p, None).1
     }
 
     /// The planes the tool ends in past the edge's ends (`flush`: or in a face that ends the
@@ -94,9 +93,9 @@ impl Reach<'_> {
         let past = [0, 1].map(|k| self.flush && square_end(st, self.solid, ed.v[k], leaving(st, self.edge, ed.t[k])));
         let ends = ed.t.map(|t| eval::curve_pt(&st.g, ed.c, t));
         let mut out: Vec<Frame> = Vec::new();
-        for f in mass::face_uses(st, tool) {
+        for &f in &mass::face_uses(st, tool) {
             let Surf::Plane { f: plane } = st.g.surfs[st.f[f.i()].s as usize] else { continue };
-            let corners: Vec<V3> = st.explore(f, Kind::Vertex).iter().map(|w| st.v[w.i()].p).collect();
+            let corners = st.points(&st.explore(f, Kind::Vertex));
             let crosses = |p: &V3| (0..2).all(|k| past[k] || dist(ends[k], *p) > 100.0 * st.tol.lin) && self.faces.iter().all(|u| self.off(st, u, *p) <= near);
             let lies_in_one = || self.faces.iter().any(|u| corners.iter().all(|p| self.off(st, u, *p) <= near));
             if corners.iter().any(crosses) && !lies_in_one() {
@@ -108,13 +107,13 @@ impl Reach<'_> {
 
     /// Of several solids the one the middle of the edge is on.
     fn at_edge(&self, st: &Store, solids: &[S]) -> R<S> {
-        let ed = st.e[self.edge.i()];
-        let middle = eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
+        let middle = st.middle_of(&st.e[self.edge.i()]);
         solids.iter().copied().find(|s| matches!(classify(st, *s, middle, 10.0 * st.tol.lin), Ok(2))).map_or_else(|| self.no(), Ok)
     }
 
     fn part_at_edge(&self, st: &mut Store, tool: S) -> R<Part> {
-        let taken = if self.convex { boolean(st, Op::Common, &[self.solid, tool], 0.0)? } else { boolean(st, Op::Cut, &[tool, self.solid], 0.0)? };
+        let (op, args) = if self.convex { (Op::Common, [self.solid, tool]) } else { (Op::Cut, [tool, self.solid]) };
+        let taken = boolean(st, op, &args, 0.0)?;
         let all = st.explore(taken, Kind::Solid);
         Ok(Part { solid: self.at_edge(st, &all)?, alone: all.len() == 1 })
     }
@@ -123,12 +122,11 @@ impl Reach<'_> {
     /// off the solid's boundary is where something stands on that face.
     fn look(&self, st: &mut Store, part: S, ends: &[Frame]) -> R<Findings> {
         let tol = st.tol.lin;
-        let box_ = mass::bbox(st, part)?;
-        let size = dist([box_[0], box_[1], box_[2]], [box_[3], box_[4], box_[5]]);
+        let size = diagonal(&mass::bbox(st, part)?);
         let mut found = Findings { carried: Vec::new(), bad: false };
-        for f in mass::face_uses(st, part) {
+        for &f in &mass::face_uses(st, part) {
             let info = finfo(st, f, 0, tol)?;
-            let Some(&(_, uv)) = interior_uvs(&info, false).first() else { continue };
+            let Some(uv) = inner_point(&info) else { continue };
             let p = eval::point(&st.g, info.s, uv[0], uv[1]);
             let of = self.faces.iter().find(|u| self.off(st, u, p) <= tol);
             if of.is_none() && !ends.iter().any(|c| abs(dot(sub(p, c.o), c.z)) <= tol) || classify(st, self.solid, p, tol)? == 2 {
@@ -154,10 +152,10 @@ impl Reach<'_> {
     /// along the normal each of the outline's edges is still on the solid's boundary.
     fn stands_square(&self, st: &Store, f: S, into: V3, size: f64) -> R<bool> {
         let tol = st.tol.lin;
-        for x in st.explore(f, Kind::Edge) {
+        for &x in &st.explore(f, Kind::Edge) {
             let xd = st.e[x.i()];
             if xd.c != NONE {
-                let p = eval::curve_pt(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1]));
+                let p = st.middle_of(&xd);
                 if classify(st, self.solid, p, tol)? == 2 && classify(st, self.solid, madd(p, into, -1e-3 * size), tol)? != 2 {
                     return Ok(false);
                 }

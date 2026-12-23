@@ -175,6 +175,11 @@ impl Plan {
         self.corners.iter().find(|x| x.0 == (v, f.idx())).map(|x| x.1)
     }
 
+    /// Where the corners of face `side` of a blended edge go, at the edge's two ends.
+    pub fn corners_of(&self, st: &Store, n: &NetEdge, side: usize) -> [Option<V3>; 2] {
+        n.ends(st).map(|v| self.corner(v, n.faces[side].f))
+    }
+
     pub fn cut_back(&mut self, x: S, v: u32, to: V3) {
         self.cuts.push(((x.idx(), v), to));
     }
@@ -202,9 +207,7 @@ impl Net {
         let faces = mass::face_uses(st, solid);
         let mut uses: Vec<(u32, EUse)> = Vec::new();
         for &f in &faces {
-            for w in st.kids(f.fwd()) {
-                uses.extend(st.kids(*w).iter().map(|x| (x.idx(), EUse { f, rev: x.rev() ^ w.rev() })));
-            }
+            st.each_use(f, &mut |x| uses.push((x.idx(), EUse { f, rev: x.rev() })));
         }
         crate::math::sort_by(&mut uses, |a, b| a.0 < b.0);
         let radius = if let Blend::Fillet(r) = b { Some(r) } else { None };
@@ -219,7 +222,14 @@ impl Net {
     /// The faces using an edge.
     pub fn uses_of(&self, x: S) -> Vec<EUse> {
         let i = self.uses.partition_point(|y| y.0 < x.idx());
-        self.uses[i..].iter().take_while(|y| y.0 == x.idx()).map(|y| y.1).collect()
+        let mut out = Vec::new();
+        for y in &self.uses[i..] {
+            if y.0 != x.idx() {
+                break;
+            }
+            out.push(y.1);
+        }
+        out
     }
 
     /// The two different faces an edge lies between.
@@ -270,8 +280,7 @@ impl Net {
             if faces.iter().any(|u| !is_plane(st, u.f)) || dist(sec.origin, start) > self.tol {
                 return decline();
             }
-            let place = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
-            Shape::Line(Line { start, dir, length, contact: contact.map(place), middle: place(middle), axis: place(centre) })
+            Shape::Line(Line { start, dir, length, contact: contact.map(|p| sec.place(p)), middle: sec.place(middle), axis: sec.place(centre) })
         };
         Ok(NetEdge { edge: e.fwd(), faces, convex: sec.convex, shape, reach: contact.map(|p| n2(d2v(p, sec.e))) })
     }
@@ -284,5 +293,5 @@ pub(super) fn line_of(st: &Store, x: S) -> Option<(V3, V3, f64)> {
         return None;
     }
     let (a, b) = (eval::curve_pt(&st.g, xd.c, xd.t[0]), eval::curve_pt(&st.g, xd.c, xd.t[1]));
-    Some((a, unit(sub(b, a), 1e-300)?, dist(a, b)))
+    Some((a, toward(&a, &b)?, dist(a, b)))
 }

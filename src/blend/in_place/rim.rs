@@ -57,7 +57,6 @@ impl Rim {
         if !sec.revolved || profile.len() != 3 {
             return decline();
         }
-        let place = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
         let mut rim = Rim {
             edge: e,
             vertex: ed.v[0],
@@ -65,14 +64,15 @@ impl Rim {
             axis: sec.b,
             radius,
             faces,
-            start: place(sec.e),
-            contact: [place(profile[1].0), place(profile[2].0)],
+            start: sec.place(sec.e),
+            contact: [sec.place(profile[1].0), sec.place(profile[2].0)],
             sec,
             profile,
             seam: [None; 2],
         };
         // at its vertex: only the seams of the curved faces
-        let others: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|x| x.idx() != e.idx() && st.e[x.i()].v.contains(&rim.vertex)).collect();
+        let mut others = st.edges_at(&st.explore(solid, Kind::Edge), rim.vertex);
+        others.retain(|x| x.idx() != e.idx());
         for side in 0..2 {
             rim.seam[side] = rim.seam_of(st, side, &others)?;
         }
@@ -87,7 +87,11 @@ impl Rim {
     fn seam_of(&self, st: &Store, side: usize, at_vertex: &[S]) -> R<Option<(S, f64)>> {
         let f = self.faces[side].f;
         let wires = st.kids(f.fwd());
-        let uses = |x: S| wires.iter().map(|w| st.kids(w.fwd()).iter().filter(|y| y.idx() == x.idx()).count()).sum::<usize>();
+        let uses = |x: S| {
+            let mut n = 0;
+            st.each_use(f, &mut |y| n += (y.idx() == x.idx()) as u32);
+            n
+        };
         if uses(self.edge) != 1 {
             return decline();
         }
@@ -120,7 +124,7 @@ impl Rim {
         let gap = 100.0 * st.tol.lin;
         let start = dot(sub(self.start, self.centre), self.axis);
         let contact = dot(sub(self.contact[side], self.start), self.axis);
-        for x in st.explore(f, Kind::Edge) {
+        for &x in &st.explore(f, Kind::Edge) {
             if x.idx() == self.edge.idx() || self.seam[side].is_some_and(|s| s.0.idx() == x.idx()) || st.e[x.i()].c == NONE {
                 continue;
             }
@@ -142,8 +146,7 @@ impl Rim {
     /// the section revolved about the axis.
     fn blend_face(&self, st: &mut Store, b: Blend) -> R<(S, [S; 2])> {
         let sec = &self.sec;
-        let place = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
-        let section = profile_face(st, &self.profile, &sec.lines(b), &place)?;
+        let section = profile_face(st, &self.profile, &sec.lines(b), &|p| sec.place(p))?;
         let ring = build::revolve(st, section, sec.origin, self.axis, TAU)?;
         let (vertices, edges) = (st.explore(ring, Kind::Vertex), st.explore(ring, Kind::Edge));
         let circle = |p: V3| -> R<S> {
@@ -156,7 +159,7 @@ impl Rim {
         let circles = [circle(self.contact[0])?, circle(self.contact[1])?];
         let between = |f: &S| {
             let around = st.explore(*f, Kind::Edge);
-            circles.iter().all(|c| around.iter().any(|x| x.idx() == c.idx()))
+            circles.iter().all(|c| holds(&around, *c))
         };
         let face = or_decline(mass::face_uses(st, ring).into_iter().find(between))?;
         Ok((if sec.convex { face.flip() } else { face }, circles))
@@ -175,9 +178,11 @@ impl Rim {
     fn plane_face(&self, st: &mut Store, f: S, circle: S) -> R<S> {
         let fd = st.f[f.i()];
         let mut wires = st.kids(f.fwd()).to_vec();
-        for w in wires.iter_mut().filter(|w| self.is_wire(st, **w)).collect::<Vec<_>>() {
-            let turned = self.turned(st, circle, st.kids(w.fwd())[0]);
-            *w = st.wire(&[turned])?.xor(w.rev());
+        for w in wires.iter_mut() {
+            if self.is_wire(st, *w) {
+                let turned = self.turned(st, circle, st.kids(w.fwd())[0]);
+                *w = st.wire(&[turned])?.xor(w.rev());
+            }
         }
         build::face_auto(st, fd.s, &wires, fd.tol)
     }
@@ -193,7 +198,7 @@ impl Rim {
         st.add_pcurve(shorter, fd.s, kept)?;
         self.circle_pcurve(st, circle, fd.s)?;
         let mut wires = Vec::new();
-        for w in st.kids(f.fwd()).to_vec() {
+        for &w in &st.kids(f.fwd()).to_vec() {
             let uses: Vec<S> = st.kids(w.fwd()).iter().map(|&x| if x.idx() == self.edge.idx() { self.turned(st, circle, x) } else if x.idx() == seam.idx() { shorter.xor(x.rev()) } else { x }).collect();
             wires.push(st.wire(&uses)?.xor(w.rev()));
         }
@@ -209,8 +214,7 @@ impl Rim {
             [min(a[0], b[0]), min(a[1], b[1])]
         };
         let (want, have) = (low(rims, st.e[self.edge.i()].t), low(pc, st.e[circle.i()].t));
-        let period = eval::periods(&st.g, s);
-        let shift = [0, 1].map(|j| if period[j] > 0.0 { period[j] * round((want[j] - have[j]) / period[j]) } else { 0.0 });
+        let shift = whole_periods(eval::periods(&st.g, s), have, want);
         if shift != [0.0, 0.0] {
             pc = crate::pcurve::shifted(&mut st.g, pc, shift)?;
         }

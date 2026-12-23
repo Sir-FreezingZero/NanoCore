@@ -46,9 +46,11 @@ impl Changes {
         for (old, new) in faces {
             let (old, new) = (st.f[old.i()].tag, st.f[new.i()].tag);
             let mut known = false;
-            for x in self.faces.iter_mut().filter(|x| x.1 == old) {
-                x.1 = new;
-                known = true;
+            for x in self.faces.iter_mut() {
+                if x.1 == old {
+                    x.1 = new;
+                    known = true;
+                }
             }
             if !known {
                 self.faces.push((old, new));
@@ -59,7 +61,9 @@ impl Changes {
     /// Takes in one step; returns its solid.
     fn step(&mut self, st: &Store, done: Done) -> S {
         self.replaced(st, &done.faces);
-        self.blends.extend(done.blends.iter().map(|(e, f)| (st.e[e.i()].tag, st.f[f.i()].tag)));
+        for (e, f) in &done.blends {
+            self.blends.push((st.tag(*e), st.tag(*f)));
+        }
         done.solid
     }
 }
@@ -91,7 +95,7 @@ fn all_in_place(st: &mut Store, solid: S, given: &[S], b: Blend, refs: &[S], fro
         match st.g.curves[ed.c as usize] {
             Curve::Conic { .. } if ed.v[0] == ed.v[1] => {
                 // its vertex is its own
-                if edges.iter().filter(|x| st.e[x.i()].v.contains(&ed.v[0])).count() != 1 {
+                if st.edges_at(&edges, ed.v[0]).len() != 1 {
                     return decline();
                 }
                 rims.push(one)
@@ -100,16 +104,17 @@ fn all_in_place(st: &mut Store, solid: S, given: &[S], b: Blend, refs: &[S], fro
             _ => return decline(),
         }
     }
-    let tags: Vec<u32> = mass::face_uses(st, solid).iter().map(|f| st.f[f.i()].tag).collect();
+    let tags = st.tags(&mass::face_uses(st, solid));
     let mut changes = Changes::default();
     // the blended edges' faces split from a neighbour on the same surface (the seams a
     // Boolean leaves) are merged with it first: a blend's strip may cross where a seam was
     let mut surfaces: Vec<u32> = Vec::new();
     for e in &edges {
-        surfaces.extend(edge_faces(st, solid, *e)?.iter().map(|x| st.f[x.f.i()].s));
+        surfaces.extend(st.surfaces(&edge_faces(st, solid, *e)?.map(|x| x.f)));
     }
     let (mut now, merged) = crate::heal::unify_sel(st, solid, Some(&surfaces))?;
-    changes.replaced(st, &merged.iter().map(|&(old, new)| (S::new(Kind::Face, old), new)).collect::<Vec<_>>());
+    let merged: Vec<(S, S)> = merged.iter().map(|&(old, new)| (S::new(Kind::Face, old), new)).collect();
+    changes.replaced(st, &merged);
     if !network.is_empty() {
         let done = rebuild::network(st, now, &network, b)?;
         now = changes.step(st, done);
@@ -120,10 +125,16 @@ fn all_in_place(st: &mut Store, solid: S, given: &[S], b: Blend, refs: &[S], fro
     }
     let mut records: Vec<(H, u32, u32)> = Vec::new();
     for t in tags {
-        records.extend(changes.faces.iter().find(|x| x.0 == t).map(|x| (H::Modified, t, x.1)));
+        if let Some(x) = changes.faces.iter().find(|x| x.0 == t) {
+            records.push((H::Modified, t, x.1));
+        }
     }
-    records.extend(changes.blends.iter().map(|&(e, f)| (H::Generated, e, f)));
-    records.extend(changes.blends.iter().map(|&(e, _)| (H::Deleted, e, 0)));
+    for &(e, f) in &changes.blends {
+        records.push((H::Generated, e, f));
+    }
+    for &(e, _) in &changes.blends {
+        records.push((H::Deleted, e, 0));
+    }
     record_blend(st, solid, given, b, &records, now)?;
     Ok(now)
 }
@@ -145,14 +156,14 @@ fn by_reference(mut faces: [EUse; 2], reference: Option<S>) -> R<[EUse; 2]> {
 fn with_faces(st: &mut Store, solid: S, replaced: &[(S, S)], added: &[S]) -> R<S> {
     let mut shells = Vec::new();
     let mut placed = false;
-    for sh in st.kids(solid).to_vec() {
+    for &sh in &st.kids(solid).to_vec() {
         let mut faces: Vec<S> = Vec::new();
         let mut hit = false;
         for f in st.kids(sh.fwd()) {
             match replaced.iter().find(|r| r.0.idx() == f.idx()) {
                 Some((_, new)) => {
                     // (once for faces merged into one)
-                    if !faces.iter().any(|x| x.idx() == new.idx()) {
+                    if !holds(&faces, *new) {
                         faces.push(new.xor(f.rev()));
                     }
                     hit = true;
@@ -164,20 +175,15 @@ fn with_faces(st: &mut Store, solid: S, replaced: &[(S, S)], added: &[S]) -> R<S
             if placed {
                 return decline();
             }
-            faces.extend(added.iter().map(|a| a.xor(sh.rev())));
+            for a in added {
+                faces.push(a.xor(sh.rev()));
+            }
             placed = true;
         }
         shells.push(st.shell(&faces)?.xor(sh.rev()));
     }
     let out = st.solid(&shells)?.xor(solid.rev());
     if placed && st.check(out).ok() { Ok(out) } else { decline() }
-}
-
-/// A plane face's plane: its normal away from the material, and its height along that.
-fn plane_of(st: &Store, f: S) -> Option<(V3, f64)> {
-    let Surf::Plane { f: p } = st.g.surfs[st.f[f.i()].s as usize] else { return None };
-    let n = if f.rev() { scale(p.z, -1.0) } else { p.z };
-    Some((n, dot(n, p.o)))
 }
 
 fn is_plane(st: &Store, f: S) -> bool {

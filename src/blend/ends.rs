@@ -6,9 +6,8 @@ use super::*;
 /// The faces of `solid` standing at vertex v: not the edge's own (`faces`), nor any that
 /// merely continue them (on the same surface, the edge going on past the vertex).
 pub(super) fn walls_at(st: &Store, solid: S, faces: &[EUse; 2], v: u32) -> Vec<S> {
-    let own: Vec<u32> = faces.iter().map(|u| u.f.idx()).collect();
-    let stands = |f: &S| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v) && !continues(st, *f, &own);
-    mass::face_uses(st, solid).into_iter().filter(stands).collect()
+    let own = faces.map(|u| u.f.idx());
+    only(&mass::face_uses(st, solid), &|f| !own.contains(&f.idx()) && st.touches(f, S::new(Kind::Vertex, v)) && !continues(st, f, &own))
 }
 
 /// One face of each surface (a fuse leaves coplanar faces apart).
@@ -24,12 +23,12 @@ pub(super) fn one_per_surface(st: &Store, faces: &[S]) -> Vec<S> {
 
 /// Whether a face is a plane normal to d.
 pub(super) fn square_to(st: &Store, f: S, d: V3) -> bool {
-    matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f } if len(cross(f.z, d)) <= 1e-9)
+    matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f } if cross_len(&f.z, &d) <= 1e-9)
 }
 
 /// How squarely direction d runs into a wall at p: the cosine between d and its normal.
 pub(super) fn slant(st: &Store, wall: S, p: V3, d: V3) -> Option<f64> {
-    Some(abs(dot(normal_near(st, wall, p)?, d)))
+    Some(abs(dot(st.g.normal_near(st.f[wall.i()].s, p)?, d)))
 }
 
 /// Length that takes a section reaching `reach` from its edge through a wall of that slant,
@@ -54,7 +53,7 @@ pub(super) fn tangent_end(st: &Store, uses: &[EUse; 2], e: S, t: f64, walls: &[S
     let p = eval::curve_pt(&st.g, st.e[e.i()].c, t);
     for u in uses {
         let (no, _) = frame_at(st, u, e, t)?;
-        if walls.iter().any(|w| normal_near(st, *w, p).map_or(false, |n| abs(dot(no, n)) > 1.0 - 1e-9)) {
+        if walls.iter().any(|w| st.g.normal_near(st.f[w.i()].s, p).map_or(false, |n| abs(dot(no, n)) > 1.0 - 1e-9)) {
             return Ok(true);
         }
     }
@@ -64,7 +63,7 @@ pub(super) fn tangent_end(st: &Store, uses: &[EUse; 2], e: S, t: f64, walls: &[S
 /// Whether the solid ends at vertex v in a plane face square to the edge, which leaves v
 /// along d.
 pub(super) fn square_end(st: &Store, solid: S, v: u32, d: V3) -> bool {
-    mass::face_uses(st, solid).iter().any(|f| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if dot(pf.z, d) * (if f.rev() { -1.0 } else { 1.0 }) <= 1e-12 - 1.0) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v))
+    mass::face_uses(st, solid).iter().any(|f| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if dot(pf.z, d) * (if f.rev() { -1.0 } else { 1.0 }) <= 1e-12 - 1.0) && st.touches(*f, S::new(Kind::Vertex, v)))
 }
 
 /// How far a tool has to go on past vertex v (along d) to be through the walls there, as far
@@ -102,7 +101,7 @@ pub(super) fn side_of(st: &mut Store, face: S, keep: V3, at: V3, size: f64) -> R
         }
         Surf::Cyl { f, r } => {
             let h0 = along(&f) - 2.0 * size;
-            build::cylinder(st, Frame { o: madd(f.o, f.z, h0), x: f.x, z: f.z }, r, 4.0 * size)?
+            build::cylinder(st, f.raised(h0), r, 4.0 * size)?
         }
         Surf::Sphere { f, r } => build::sphere(st, f, r)?,
         Surf::Torus { f, big, r } => build::torus(st, f, big, r)?,
@@ -116,7 +115,7 @@ pub(super) fn side_of(st: &mut Store, face: S, keep: V3, at: V3, size: f64) -> R
             if !(h1 > h0) {
                 return Ok(None);
             }
-            build::cone(st, Frame { o: madd(f.o, f.z, h0), x: f.x, z: f.z }, rad(h0), rad(h1), h1 - h0)?
+            build::cone(st, f.raised(h0), rad(h0), rad(h1), h1 - h0)?
         }
         _ => return Ok(None),
     };

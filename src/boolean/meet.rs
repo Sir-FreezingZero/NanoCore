@@ -3,14 +3,6 @@
 use super::*;
 use alloc::collections::BTreeMap;
 
-type Box3 = [f64; 6];
-
-fn edge_box(st: &Store, e: S) -> Box3 {
-    let mut b = [INF, INF, INF, -INF, -INF, -INF];
-    mass::edge_box(st, e, &mut b);
-    b
-}
-
 fn boxes_near(a: &Box3, b: &Box3, by: f64) -> bool {
     (0..3).all(|k| a[k] <= b[k + 3] + by && b[k] <= a[k + 3] + by)
 }
@@ -60,7 +52,7 @@ impl Pipeline<'_> {
                 }
                 // the edge lies in the surface: its crossings with the face's boundary
                 self.on.push((slot as u32, face as u32));
-                for other in self.st.explore(self.faces[face].f, Kind::Edge) {
+                for &other in &self.st.explore(self.faces[face].f, Kind::Edge) {
                     let od = self.st.e[other.i()];
                     if od.c != NONE && boxes_near(boxes.entry(other.idx()).or_insert_with(|| edge_box(self.st, other)), &own, self.tol + ed.tol + od.tol) {
                         self.edges_meet(slot, other)?;
@@ -117,8 +109,7 @@ impl Pipeline<'_> {
             let (t, vd) = (ed.t[k], self.st.v[ed.v[k] as usize]);
             let mut hint = None;
             if abs(isect::fval(&self.st.g, s, vd.p, &mut hint).0) <= reach + vd.tol && !hits.iter().any(|x| abs(x.t - t) < 1e-9 * (1.0 + abs(t))) {
-                let (u, v, _) = eval::invert(&self.st.g, s, vd.p, hint, ANYWHERE);
-                hits.push(isect::Hit { t, p: vd.p, uv: [u, v], tangent: false });
+                hits.push(isect::Hit { t, p: vd.p, uv: self.st.g.nearest(s, vd.p, hint).0, tangent: false });
             }
         }
         for h in hits {
@@ -132,7 +123,7 @@ impl Pipeline<'_> {
             let band = isect::band_curve_surf(&self.st.g, ed.c, h.t, s, h.uv, reach);
             let on_edge = |st: &Store, q: V3| eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], q);
             let off = |st: &Store, q: V3, vt: f64| -> Option<f64> {
-                let (a, b) = (on_edge(st, q).1, eval::invert(&st.g, s, q, None, ANYWHERE).2);
+                let (a, b) = (on_edge(st, q).1, st.g.nearest(s, q, None).1);
                 (a <= reach + vt && b <= tol + vt).then(|| a.max(b))
             };
             let (v, known) = self.vtx_meet(h.p, if band.is_finite() { band } else { reach }, &off)?;
@@ -143,7 +134,7 @@ impl Pipeline<'_> {
                 continue;
             }
             // on the face's boundary: that edge is split too
-            for other in self.st.explore(self.faces[face].f, Kind::Edge) {
+            for &other in &self.st.explore(self.faces[face].f, Kind::Edge) {
                 let (od, there) = (self.st.e[other.i()], self.slot(other));
                 if od.c == NONE || there == NONE {
                     continue;
@@ -184,12 +175,13 @@ impl Pipeline<'_> {
         // where either face's edges cross the other face: on both surfaces, seeds for tracing
         // (a section too small for the seed grid passes through them)
         let [ea, eb] = [fa, fb].map(|f| self.st.explore(f.f, Kind::Edge));
-        let hits = self.hits.iter().filter(|h| {
-            let e = self.edges[h.0 as usize].0;
-            let of = |edges: &[S]| edges.iter().any(|x| x.idx() == e.idx());
-            (h.1 as usize == b && of(&ea)) || (h.1 as usize == a && of(&eb))
-        });
-        let known: Vec<V3> = hits.map(|h| self.st.v[h.2 as usize].p).collect();
+        let mut known: Vec<V3> = Vec::new();
+        for &(slot, face, v) in &self.hits {
+            let e = self.edges[slot as usize].0;
+            if (face as usize == b && holds(&ea, e)) || (face as usize == a && holds(&eb, e)) {
+                known.push(self.st.v[v as usize].p);
+            }
+        }
         let (sa, sb) = (fa.s, fb.s);
         let (ba, bb) = (search_box(&self.st.g, fa), search_box(&self.st.g, fb));
         let Ss::Curves(branches) = isect::surf_surf_at(&mut self.st.g, sa, ba, sb, bb, &bounds, self.tol, &known)? else { return Ok(()) };
@@ -205,7 +197,9 @@ impl Pipeline<'_> {
                 }
             }
         }
-        self.pending.extend(branches.into_iter().zip(crossings).map(|(branch, crossings)| Section { faces: [a, b], branch, crossings, bounds }));
+        for (branch, crossings) in branches.into_iter().zip(crossings) {
+            self.pending.push(Section { faces: [a, b], branch, crossings, bounds });
+        }
         Ok(())
     }
 
@@ -252,8 +246,7 @@ impl Pipeline<'_> {
     /// Where a point near a face lies: 0 out, 1 in, 2 on the boundary.
     pub(super) fn point_in(&self, face: usize, p: V3, tol: f64) -> u8 {
         let f = &self.faces[face];
-        let (u, v, _) = eval::invert(&self.st.g, f.s, p, None, ANYWHERE);
-        in_face(self.st, f, [u, v], p, tol)
+        in_face(self.st, f, self.st.g.nearest(f.s, p, None).0, p, tol)
     }
 
     /// A vertex made where sections cross lies on an edge of one of `fs` when the
@@ -264,7 +257,7 @@ impl Pipeline<'_> {
         let p = self.st.v[v as usize].p;
         let r = self.tol + self.st.v[v as usize].tol;
         for &x in fs {
-            for e in self.st.explore(self.faces[x].f, Kind::Edge) {
+            for &e in &self.st.explore(self.faces[x].f, Kind::Edge) {
                 let slot = self.slot(e);
                 let ed = self.st.e[e.i()];
                 if slot == NONE || ed.c == NONE || ed.v.contains(&v) {

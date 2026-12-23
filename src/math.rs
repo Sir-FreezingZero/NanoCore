@@ -361,6 +361,17 @@ pub fn order(n: usize, less: &dyn Fn(usize, usize) -> bool) -> alloc::vec::Vec<u
     ix
 }
 
+/// The numbers from 0 to n - 1 that pass a test.
+pub fn which(n: usize, passes: &mut dyn FnMut(usize) -> bool) -> alloc::vec::Vec<usize> {
+    let mut out = alloc::vec::Vec::new();
+    for i in 0..n {
+        if passes(i) {
+            out.push(i);
+        }
+    }
+    out
+}
+
 /// n + 1 values evenly spaced from a to b.
 pub fn spread(a: f64, b: f64, n: usize) -> alloc::vec::Vec<f64> {
     let mut v = alloc::vec::Vec::with_capacity(n + 1);
@@ -391,6 +402,12 @@ pub fn sort_by<T: Copy>(v: &mut [T], less: impl Fn(&T, &T) -> bool) {
 /// Sort then remove duplicates.
 pub fn sort_dedup_u64(v: &mut alloc::vec::Vec<u64>) {
     sort_u64(v);
+    v.dedup();
+}
+
+/// Sorts numbers and removes duplicates.
+pub fn sort_dedup(v: &mut alloc::vec::Vec<u32>) {
+    sort_by(v, |a, b| a < b);
     v.dedup();
 }
 
@@ -519,6 +536,31 @@ pub fn unit(a: V3, eps: f64) -> Option<V3> {
         Some(scale(a, 1.0 / l))
     }
 }
+/// The point on three planes (normal, height along it), and the determinant of their normals:
+/// nil where they have no single point in common.
+pub fn common_point([(a, h), (b, i), (c, j)]: [(V3, f64); 3]) -> (V3, f64) {
+    let det = dot(a, cross(b, c));
+    (scale(add(add(scale(cross(b, c), h), scale(cross(c, a), i)), scale(cross(a, b), j)), 1.0 / det), det)
+}
+
+/// Unit vector from one point toward another; None if they are one point.
+#[inline(never)]
+pub fn toward(from: &V3, to: &V3) -> Option<V3> {
+    unit(sub(*to, *from), 1e-300)
+}
+
+/// Unit vector along what a has square to the unit vector n; None if that is shorter than eps.
+#[inline(never)]
+pub fn square_part(a: &V3, n: &V3, eps: f64) -> Option<V3> {
+    unit(sub(*a, scale(*n, dot(*a, *n))), eps)
+}
+
+/// Length of the cross product: for unit vectors the sine of the angle between them.
+#[inline(never)]
+pub fn cross_len(a: &V3, b: &V3) -> f64 {
+    len(cross(*a, *b))
+}
+
 /// Any unit vector perpendicular to unit vector `z`.
 pub fn perp(z: V3) -> V3 {
     let a = if abs(z[0]) < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
@@ -550,6 +592,10 @@ impl Frame {
     pub fn y(&self) -> V3 {
         cross(self.z, self.x)
     }
+    /// The frame moved by h along its main axis.
+    pub fn raised(&self, h: f64) -> Frame {
+        Frame { o: madd(self.o, self.z, h), ..*self }
+    }
     /// Local (u,v,w) to world point.
     #[inline]
     pub fn to_world(&self, l: V3) -> V3 {
@@ -571,6 +617,55 @@ impl Frame {
     pub fn dir_world(&self, l: V3) -> V3 {
         sub(self.to_world(l), self.o)
     }
+}
+
+/// The whole periods (nil where a parameter has none) that bring the parameters `from` next to
+/// `to`.
+pub fn whole_periods(per: V2, from: V2, to: V2) -> V2 {
+    [0, 1].map(|k| if per[k] > 0.0 { per[k] * round((to[k] - from[k]) / per[k]) } else { 0.0 })
+}
+
+/// An axis-aligned box: its least corner, then its greatest.
+pub type Box3 = [f64; 6];
+
+/// The box of nothing.
+pub const NO_BOX: Box3 = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+
+pub fn diagonal(b: &Box3) -> f64 {
+    dist([b[0], b[1], b[2]], [b[3], b[4], b[5]])
+}
+
+/// The box widened on every side.
+pub fn widened(b: &Box3, by: f64) -> Box3 {
+    [b[0] - by, b[1] - by, b[2] - by, b[3] + by, b[4] + by, b[5] + by]
+}
+
+/// The box widened to hold another.
+pub fn with_box(b: &Box3, x: &Box3) -> Box3 {
+    [min(b[0], x[0]), min(b[1], x[1]), min(b[2], x[2]), max(b[3], x[3]), max(b[4], x[4]), max(b[5], x[5])]
+}
+
+/// Places on a curve, each with a vertex, sorted along it.
+pub fn sort_places(v: &mut [(f64, u32)]) {
+    sort_by(v, |a, b| a.0 < b.0);
+}
+
+/// Puts a and b into one of the groups, with all that is in a group with either.
+pub fn join_groups(groups: &mut alloc::vec::Vec<alloc::vec::Vec<u32>>, a: u32, b: u32) {
+    let mut one = alloc::vec::Vec::new();
+    groups.retain(|g| {
+        let apart = !g.contains(&a) && !g.contains(&b);
+        if !apart {
+            one.extend_from_slice(g);
+        }
+        apart
+    });
+    for x in [a, b] {
+        if !one.contains(&x) {
+            one.push(x);
+        }
+    }
+    groups.push(one);
 }
 
 /// Union-find over `up[i]`, the link of i (its own number at a root): the root of i's group,

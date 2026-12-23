@@ -19,7 +19,7 @@ use crate::lineage::H;
 use crate::mass;
 use crate::math::*;
 use crate::pcurve;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{used_pcurve, Kind, Store, S};
 use alloc::vec::Vec;
 
 /// A face's new surface and the distance it moved along its outward normal (0 when the
@@ -43,8 +43,7 @@ pub(super) fn natural_normal(st: &Store, s: u32, uv: V2) -> V3 {
 
 /// uv of point p on face surface s (near `hint`).
 pub(super) fn uv_on(st: &Store, s: u32, p: V3, hint: Option<V2>) -> V2 {
-    let (u, v, _) = eval::invert(&st.g, s, p, hint, [-1e9, 1e9, -1e9, 1e9]);
-    [u, v]
+    st.g.nearest(s, p, hint).0
 }
 
 /// Point nearest x on all surfaces (signed distance functions; Gauss-Newton with
@@ -155,23 +154,31 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
             return st.g.conic(f, r, r);
         }
     }
-    // interpolation at the edge's own parameters, refined to the approximation tolerance
-    let tol = st.tol.approx * 0.1;
-    let mut n = 16;
+    // interpolation at the edge's own parameters
+    let (cps, knots) = fitted(&|t| at(t).0, [t0, t1], 16, 1024, st.tol.approx * 0.1)?;
+    st.g.nurbs_curve(3, &cps, None, &knots)
+}
+
+/// The cubic spline through points of a curve given by its parameter, at n stations over
+/// `range`, doubled (up to `most`) until it is within tol of the curve midway between them:
+/// control points and knots.
+fn fitted(at: &dyn Fn(f64) -> V3, range: [f64; 2], mut n: usize, most: usize, tol: f64) -> R<(Vec<V3>, Vec<f64>)> {
     loop {
-        let ts: Vec<f64> = crate::math::spread(t0, t1, n);
-        let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t).0).collect();
+        let ts: Vec<f64> = crate::math::spread(range[0], range[1], n);
+        let mut pts: Vec<f64> = Vec::new();
+        for t in &ts {
+            pts.extend_from_slice(&at(*t));
+        }
         let (kn, cp) = fit::interpolate(&ts, &pts, 3, 3)?;
         let mut q = [0.0; 3];
         let mut err: f64 = 0.0;
         for i in 0..n {
             let t = 0.5 * (ts[i] + ts[i + 1]);
             fit::value(&kn, 3, &cp, 3, t, &mut q);
-            err = err.max(dist(q, at(t).0));
+            err = err.max(dist(q, at(t)));
         }
-        if err <= tol || n >= 1024 {
-            let cps: Vec<V3> = cp.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-            return st.g.nurbs_curve(3, &cps, None, &kn);
+        if err <= tol || n >= most {
+            return Ok((cp.as_chunks().0.to_vec(), kn));
         }
         n *= 2;
     }
@@ -183,28 +190,12 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
 fn rewrap(st: &mut Store, c: u32, r0: f64, per: f64, ta: f64, tb: f64) -> R<u32> {
     let g = &st.g;
     let at = |t: f64| eval::curve_pt(g, c, r0 + eval::rem(t - r0, per));
-    let tol = st.tol.approx * 0.1;
-    let mut n = match &g.curves[c as usize] {
+    let n = match &g.curves[c as usize] {
         Curve::Nurbs(h) => h.n[0] as usize,
         _ => 16,
     };
-    loop {
-        let ts: Vec<f64> = crate::math::spread(ta, tb, n);
-        let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t)).collect();
-        let (kn, cp) = fit::interpolate(&ts, &pts, 3, 3)?;
-        let mut q = [0.0; 3];
-        let mut err: f64 = 0.0;
-        for i in 0..n {
-            let t = 0.5 * (ts[i] + ts[i + 1]);
-            fit::value(&kn, 3, &cp, 3, t, &mut q);
-            err = err.max(dist(q, at(t)));
-        }
-        if err <= tol || n >= 4096 {
-            let cps: Vec<V3> = cp.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-            return st.g.nurbs_curve(3, &cps, None, &kn);
-        }
-        n *= 2;
-    }
+    let (cps, knots) = fitted(&at, [ta, tb], n, 4096, st.tol.approx * 0.1)?;
+    st.g.nurbs_curve(3, &cps, None, &knots)
 }
 
 /// The same curve run backwards: (curve, new range).
@@ -237,15 +228,13 @@ pub(super) struct Adj {
 pub(super) fn adjacency(st: &Store, faces: &[S]) -> Adj {
     let mut e: Vec<(u32, Vec<EUse>)> = Vec::new();
     for &f in faces {
-        for &w in st.kids(f.fwd()) {
-            for &eu in st.kids(w) {
-                let u = EUse { f: f.idx(), back: eu.rev() ^ w.rev(), frev: f.rev() };
-                match e.binary_search_by_key(&eu.idx(), |x| x.0) {
-                    Ok(i) => e[i].1.push(u),
-                    Err(i) => e.insert(i, (eu.idx(), alloc::vec![u])),
-                }
+        st.each_use(f, &mut |x| {
+            let u = EUse { f: f.idx(), back: x.rev(), frev: f.rev() };
+            match e.binary_search_by_key(&x.idx(), |y| y.0) {
+                Ok(i) => e[i].1.push(u),
+                Err(i) => e.insert(i, (x.idx(), alloc::vec![u])),
             }
-        }
+        });
     }
     Adj { e }
 }
@@ -256,7 +245,7 @@ pub(super) fn side(st: &Store, e: S, u: &EUse, t: f64) -> Option<(V3, V3)> {
     let ed = st.e[e.i()];
     let s = st.f[u.f as usize].s;
     let pc = st.pcurve(e, s)?;
-    let c2 = if u.back && pc[1] != NONE { pc[1] } else { pc[0] };
+    let c2 = used_pcurve(pc, u.back);
     let q = eval::curve2_pt(&st.g, c2, t);
     let nn = natural_normal(st, s, q);
     let mut tg = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300)?;
@@ -277,7 +266,7 @@ pub(super) fn edge_kind(st: &Store, e: S, uses: &[EUse]) -> u8 {
     for i in 0..3 {
         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * (0.25 + 0.25 * i as f64);
         let (Some((n1, _)), Some((n2, i2))) = (side(st, e, &uses[0], t), side(st, e, &uses[1], t)) else { return 0 };
-        if len(cross(n1, n2)) < 1e-7 && dot(n1, n2) > 0.0 {
+        if cross_len(&n1, &n2) < 1e-7 && dot(n1, n2) > 0.0 {
             continue;
         }
         kind = if dot(i2, n1) < 0.0 { 1 } else { 2 };
@@ -299,7 +288,7 @@ fn kink(st: &Store, e: S, uses: &[EUse]) -> Option<f64> {
         if dot(n1, n2) <= 0.0 {
             return None;
         }
-        m = m.max(len(cross(n1, n2)));
+        m = m.max(cross_len(&n1, &n2));
     }
     Some(m)
 }
@@ -321,7 +310,7 @@ pub fn resurface(st: &mut Store, shape: S, news: &[(u32, New)], op: u32) -> R<Re
     r.collapse()?;
     r.move_edges()?;
     let faces = r.new_faces()?;
-    let shape = rebuild(r.st, shape, &mut faces.into_iter())?;
+    let shape = r.st.over_faces(shape, &mut faces.into_iter())?.ok_or(Error::new(Code::Degenerate, shape.0, 0.0))?;
     Ok(Rebuilt { shape, emap: r.edges })
 }
 
@@ -447,12 +436,17 @@ impl Resurfacing<'_> {
                 ed.c == NONE && ed.v[0] == v && uses.iter().any(|u| u.f == f)
             })
         };
-        let mut normals: Vec<V3> = around.iter().filter(|f| !collapses(**f)).map(|f| normal(*f)).collect();
+        let mut normals: Vec<V3> = Vec::new();
+        for f in around {
+            if !collapses(*f) {
+                normals.push(normal(*f));
+            }
+        }
         if normals.is_empty() {
             normals.push(normal(around[0]));
         }
         let first = normals[0];
-        let angle = normals.iter().map(|n| if dot(*n, first) > 0.0 { len(cross(*n, first)) } else { f64::INFINITY }).fold(0.0, max);
+        let angle = normals.iter().fold(0.0, |most, n| max(most, if dot(*n, first) > 0.0 { cross_len(n, &first) } else { f64::INFINITY }));
         (first, angle)
     }
 
@@ -475,11 +469,7 @@ impl Resurfacing<'_> {
             let new = sub(self.vertex_point(ed.v[1]), self.vertex_point(ed.v[0]));
             if dot(old, new) < 0.0 || len(new) <= self.ltol {
                 self.gone_edges.push(*e);
-                let (touched, rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| ed.v.iter().any(|v| g.contains(v)));
-                let mut one = touched.concat();
-                one.extend(ed.v.into_iter().filter(|v| !one.contains(v)).collect::<Vec<_>>());
-                groups = rest;
-                groups.push(one);
+                join_groups(&mut groups, ed.v[0], ed.v[1]);
             }
         }
         if groups.is_empty() {
@@ -491,9 +481,8 @@ impl Resurfacing<'_> {
             if self.gone_faces.contains(&f.idx()) || !edges.iter().any(|e| self.gone_edges.contains(&e.idx())) {
                 continue;
             }
-            let mut left: Vec<u32> = edges.iter().flat_map(|e| self.st.e[e.i()].v).map(merged).collect();
-            crate::math::sort_by(&mut left, |a, b| a < b);
-            left.dedup();
+            let mut left: Vec<u32> = self.st.ends_of(&edges).into_iter().map(merged).collect();
+            sort_dedup(&mut left);
             if left.len() <= 2 {
                 self.gone_faces.push(f.idx());
             }
@@ -521,7 +510,7 @@ impl Resurfacing<'_> {
         }
         let middle = scale(group.iter().fold([0.0; 3], |c, v| add(c, self.vertex_point(*v))), 1.0 / group.len() as f64);
         let p = solve_point(self.st, &surfaces, middle, self.ltol)?;
-        let tol = group.iter().map(|v| self.st.v[*v as usize].tol).fold(0.0, max);
+        let tol = group.iter().fold(0.0, |t, v| max(t, self.st.v[*v as usize].tol));
         let new = self.st.vertex(p, tol)?;
         for v in group {
             self.vertices.set(*v, new.idx());
@@ -634,8 +623,7 @@ impl Resurfacing<'_> {
         let Some(before) = self.st.pcurve(S::new(Kind::Edge, old), self.st.f[f as usize].s) else { return Ok(c2) };
         let middle = |c: u32, t: [f64; 2]| eval::curve2_pt(&self.st.g, c, 0.5 * (t[0] + t[1]));
         let (was, is) = (middle(before[0], self.st.e[old as usize].t), middle(c2, self.st.e[new.i()].t));
-        let by = [0, 1].map(|k| if period[k] > 0.0 { period[k] * round((was[k] - is[k]) / period[k]) } else { 0.0 });
-        pcurve::shifted(&mut self.st.g, c2, by)
+        pcurve::shifted(&mut self.st.g, c2, whole_periods(period, is, was))
     }
 
     /// Whether an edge's faces move so that it goes along with them, as the image of its
@@ -698,9 +686,11 @@ impl Resurfacing<'_> {
         let (sa, sb) = (self.surface(uses[0].f), self.surface(uses[1].f));
         let ends = ed.v.map(|v| self.vertex_point(v));
         // points of the old edge carried onto both new surfaces
-        let carried = |t: f64| solve_point(self.st, &[sa, sb], eval::curve_pt(&self.st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * t), self.ltol);
+        let carried = |t: f64| solve_point(self.st, &[sa, sb], self.st.point_along(&ed, t), self.ltol);
         let mut points = alloc::vec![ends[0], ends[1], carried(0.5)?];
-        points.extend([1, 2, 3, 5, 6, 7].iter().filter_map(|i| carried(*i as f64 / 8.0).ok()));
+        for i in [1, 2, 3, 5, 6, 7] {
+            points.extend(carried(i as f64 / 8.0).ok());
+        }
         let found = self.branch_through(e, sa, sb, &points)?;
         let (mut c, mut range) = (found.c, found.t);
         let start = |st: &Store, c: u32, r: [f64; 2]| eval::project_curve(&st.g, c, r[0], r[1], ends[0]).0;
@@ -746,17 +736,14 @@ impl Resurfacing<'_> {
                 bb[k + 3] = bb[k + 3].max(q[k]);
             }
         }
-        let more = 0.05 * dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]) + 10.0 * self.ltol;
-        for k in 0..3 {
-            bb[k] -= more;
-            bb[k + 3] += more;
-        }
+        let more = 0.05 * diagonal(&bb) + 10.0 * self.ltol;
+        bb = widened(&bb, more);
         let g = &mut self.st.g;
         let (ba, bb_) = (isect::param_box(g, sa, &bb), isect::param_box(g, sb, &bb));
         let isect::Ss::Curves(branches) = isect::surf_surf(g, sa, ba, sb, bb_, &bb, self.ltol)? else { return fail(Code::Geometry, e, 2.0) };
         let mut best: Option<(f64, isect::Branch)> = None;
         for b in branches {
-            let off = points.iter().map(|q| eval::project_curve(g, b.c, b.t[0], b.t[1], *q).1).fold(0.0, max);
+            let off = points.iter().fold(0.0, |off, q| max(off, eval::project_curve(g, b.c, b.t[0], b.t[1], *q).1));
             if best.map_or(true, |b| off < b.0) {
                 best = Some((off, b));
             }
@@ -788,8 +775,12 @@ impl Resurfacing<'_> {
             }
             let mut wires = Vec::new();
             for w in self.st.kids(f.fwd()).to_vec() {
-                let kept = self.st.kids(w).iter().filter(|e| !self.gone_edges.contains(&e.idx()));
-                let edges: Vec<S> = kept.map(|e| self.edges.get(e.idx()).map_or(*e, |n| S(n).xor(e.rev()))).collect();
+                let mut edges = Vec::new();
+                for e in self.st.kids(w) {
+                    if !self.gone_edges.contains(&e.idx()) {
+                        edges.push(self.edges.get(e.idx()).map_or(*e, |n| S(n).xor(e.rev())));
+                    }
+                }
                 wires.push(self.st.wire(&edges)?.xor(w.rev()));
             }
             let fd = self.st.f[f.i()];
@@ -799,35 +790,5 @@ impl Resurfacing<'_> {
             out.push(Some(new.xor(f.rev())));
         }
         Ok(out)
-    }
-}
-
-/// The containers again over the new faces (None: a face that vanished).
-fn rebuild(st: &mut Store, s: S, faces: &mut dyn Iterator<Item = Option<S>>) -> R<S> {
-    Ok(rebuild_o(st, s, faces)?.ok_or(Error::new(Code::Degenerate, s.0, 0.0))?)
-}
-
-fn rebuild_o(st: &mut Store, s: S, faces: &mut dyn Iterator<Item = Option<S>>) -> R<Option<S>> {
-    match s.kind() {
-        Kind::Face => faces.next().ok_or(Error::new(Code::Internal, s.0, 0.0)),
-        Kind::Shell | Kind::Solid | Kind::Compound => {
-            let kids = st.kids(s.fwd()).to_vec();
-            let mut nk = Vec::new();
-            for k in kids {
-                if let Some(x) = rebuild_o(st, k.xor(s.rev()), faces)? {
-                    nk.push(x.xor(s.rev()));
-                }
-            }
-            if nk.is_empty() {
-                return Ok(None);
-            }
-            let r = match s.kind() {
-                Kind::Shell => st.shell(&nk)?,
-                Kind::Solid => st.solid(&nk)?,
-                _ => st.compound(&nk)?,
-            };
-            Ok(Some(r.xor(s.rev())))
-        }
-        _ => fail(Code::WrongKind, s.0, 0.0),
     }
 }

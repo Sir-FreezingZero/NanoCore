@@ -14,7 +14,7 @@
 
 use crate::blend::{self, Blend};
 use crate::boolean::{self, Op};
-use crate::build::{oriented_shell, planar_face, M};
+use crate::build::{bytes, flat_face, oriented_shell, planar_face, M};
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
 use crate::fit;
@@ -22,15 +22,11 @@ use crate::geom::{Curve, Surf};
 use crate::mass;
 use crate::math::*;
 use crate::pcurve;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{backwards, flipped, holds, only, Kind, Store, S};
 use alloc::vec::Vec;
 
 mod resurface;
 pub use resurface::*;
-
-fn bytes(v: &[f64]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
 
 /// The surface at signed distance d along the natural normal (su x sv), with the same
 /// (u, v) parameterisation.
@@ -41,14 +37,14 @@ pub fn offset_surf(st: &mut Store, s: u32, d: f64) -> R<u32> {
     let g = &mut st.g;
     let bad = |x: f64| -> R<u32> { fail(Code::Degenerate, s, x) };
     match g.surfs[s as usize] {
-        Surf::Plane { f } => g.plane(Frame { o: madd(f.o, f.z, d), ..f }),
+        Surf::Plane { f } => g.plane(f.raised(d)),
         Surf::Cyl { f, r } => if r + d > 0.0 { g.cylinder(f, r + d) } else { bad(r + d) },
         Surf::Cone { f, r, a } => {
             let (sa, ca) = sincos(a);
             if r + d * ca < 0.0 {
                 return bad(r + d * ca);
             }
-            g.cone(Frame { o: madd(f.o, f.z, -d * sa), ..f }, r + d * ca, a)
+            g.cone(f.raised(-d * sa), r + d * ca, a)
         }
         Surf::Sphere { f, r } => if r + d > 0.0 { g.sphere(f, r + d) } else { bad(r + d) },
         Surf::Torus { f, big, r } => if r + d > 0.0 { g.torus(f, big, r + d) } else { bad(r + d) },
@@ -97,7 +93,7 @@ fn offset_faces(st: &mut Store, shape: S, dist_of: &dyn Fn(u32) -> f64, op: u32,
     // edges where the offset faces separate: convex edges of faces moving outward,
     // concave edges of faces moving inward (both faces moving the same way)
     let adj = adjacency(st, &faces);
-    let mut gap = Vec::new();
+    let mut gap: Vec<u32> = Vec::new();
     if join == Join::Arc {
         for (e, us) in &adj.e {
             let es = S::new(Kind::Edge, *e);
@@ -110,12 +106,15 @@ fn offset_faces(st: &mut Store, shape: S, dist_of: &dyn Fn(u32) -> f64, op: u32,
             }
             let k = edge_kind(st, es, us);
             if (k == 1 && da > 0.0) || (k == 2 && da < 0.0) {
-                gap.push((*e, abs(da)));
+                gap.push(*e);
             }
         }
     }
     let rb = resurface(st, shape, &news, op)?;
-    let edges = gap.iter().filter_map(|(e, _)| rb.emap.get(*e).map(S)).collect();
+    let mut edges = Vec::new();
+    for e in gap {
+        edges.extend(rb.emap.get(e).map(S));
+    }
     Ok((rb.shape, edges))
 }
 
@@ -167,7 +166,7 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
         let _ = st.rollback(mark);
         let r2 = (|| {
             let (solid, um) = crate::heal::unify_map(st, solid)?;
-            let rm: Vec<u32> = removed.iter().map(|f| um.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect();
+            let rm = after_merge(removed, &um);
             hollow_slabs(st, solid, &rm, t)
         })();
         if r2.is_ok() {
@@ -179,13 +178,20 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
     rollback(st, mark, r)
 }
 
+/// The faces' numbers after `unify_map`, which gave the pairs (old, new).
+fn after_merge(faces: &[S], merged: &[(u32, S)]) -> Vec<u32> {
+    faces.iter().map(|f| merged.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect()
+}
+
 /// Hollow by offsetting the faces (same topology).
 fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<S> {
     {
         let (solid, um) = crate::heal::unify_map(st, solid)?;
-        let rm: Vec<u32> = removed.iter().map(|f| um.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect();
+        let rm = after_merge(removed, &um);
         let mut prm = alloc::vec![t, (join == Join::Arc) as u8 as f64];
-        prm.extend(rm.iter().map(|x| *x as f64));
+        for f in &rm {
+            prm.push(*f as f64);
+        }
         let op = st.op_begin(51, &bytes(&prm), &[solid]);
         // the other side of the wall: faces moved by -t; removed faces stay (t > 0), so the
         // cavity meets the solid there (coplanar faces, which the Boolean opens; moving
@@ -232,25 +238,23 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
         return Ok(None);
     }
     let (osh, ish) = (outer_sh[0].xor(solid.rev()), inner_sh[0].xor(inner.rev()));
-    let ofs: Vec<S> = st.kids(osh.fwd()).iter().map(|f| f.xor(osh.rev())).collect();
-    let ifs: Vec<S> = st.kids(ish.fwd()).iter().map(|f| f.xor(ish.rev())).collect();
+    let (ofs, ifs) = (mass::face_uses(st, osh), mass::face_uses(st, ish));
     // openings and their images (one face of the inner body on the same surface, as many
     // loops), not meeting one another
     let mut pairs: Vec<(S, S)> = Vec::new();
     let mut removed = removed.to_vec();
-    crate::math::sort_by(&mut removed, |a, b| a < b);
-    removed.dedup();
+    sort_dedup(&mut removed);
     for &r in &removed {
         let Some(&rf) = ofs.iter().find(|f| f.idx() == r) else { return Ok(None) };
         let s = st.f[rf.i()].s;
-        let im: Vec<S> = ifs.iter().copied().filter(|f| st.f[f.i()].s == s).collect();
+        let im = only(&ifs, &|f| st.f[f.i()].s == s);
         if im.len() != 1 || im[0].rev() != rf.rev() || st.kids(im[0].fwd()).len() != st.kids(rf.fwd()).len() {
             return Ok(None);
         }
         // every edge of the opening convex (its neighbours move in away from it, so the
         // image lies within it)
         let adj = adjacency(st, &ofs);
-        for e in st.explore(rf, Kind::Edge) {
+        for &e in &st.explore(rf, Kind::Edge) {
             let Some(us) = adj.e.iter().find(|x| x.0 == e.idx()).map(|x| &x.1) else { return Ok(None) };
             if us.len() != 2 || edge_kind(st, e, us) != 1 {
                 return Ok(None);
@@ -261,12 +265,12 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     for (i, a) in pairs.iter().enumerate() {
         let ea = st.explore(a.0, Kind::Edge);
         for b in &pairs[i + 1..] {
-            if st.explore(b.0, Kind::Edge).iter().any(|x| ea.iter().any(|y| y.idx() == x.idx())) {
+            if st.explore(b.0, Kind::Edge).iter().any(|x| holds(&ea, *x)) {
                 return Ok(None);
             }
         }
     }
-    let mut faces: Vec<S> = ofs.iter().copied().filter(|f| !removed.contains(&f.idx())).collect();
+    let mut faces = only(&ofs, &|f| !removed.contains(&f.idx()));
     let mut rims: Vec<(S, S, S)> = Vec::new();
     for &(rf, im) in &pairs {
         let s = st.f[rf.i()].s;
@@ -277,19 +281,17 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
             let lb: Vec<S> = st.kids(b.fwd()).to_vec();
             // (the image's loop the other way round: its edges reversed, in reverse order)
             let na = st.wire(&la)?.xor(a.rev());
-            let lb: Vec<S> = lb.iter().rev().map(|x| x.flip()).collect();
-            let nb = st.wire(&lb)?.xor(b.rev());
+            let nb = st.wire(&backwards(&lb))?.xor(b.rev());
             let rim = st.face(s, &[na, nb], tol)?;
             faces.push(rim.xor(rf.rev()));
             rims.push((rf, im, rim));
         }
     }
-    let im_ids: Vec<u32> = pairs.iter().map(|p| p.1.idx()).collect();
-    faces.extend(ifs.iter().filter(|f| !im_ids.contains(&f.idx())).map(|f| f.flip()));
+        faces.extend(flipped(&only(&ifs, &|f| !pairs.iter().any(|p| p.1.idx() == f.idx()))));
     let shells = if pairs.is_empty() {
         // closed: the inner body's shell turned inside out is a void
         let a = st.shell(&ofs)?;
-        let b = st.shell(&ifs.iter().map(|f| f.flip()).collect::<Vec<_>>())?;
+        let b = st.shell(&flipped(&ifs))?;
         alloc::vec![a, b]
     } else {
         alloc::vec![st.shell(&faces)?]
@@ -298,14 +300,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     // the solid's faces were valid and the inner body has just been checked in full: what
     // is new is the assembly (topology) and the rims (an outer loop going round
     // counter-clockwise in the surface's (u, v), the image's loop clockwise inside it)
-    let area = |l: &Vec<V2>| {
-        let mut a = 0.0;
-        for i in 0..l.len() {
-            let (p, q) = (l[i], l[(i + 1) % l.len()]);
-            a += p[0] * q[1] - p[1] * q[0];
-        }
-        0.5 * a
-    };
+    let area = |l: &Vec<V2>| crate::valid::area2(l);
     for &(_, _, rim) in &rims {
         let ls = mass::uv_loops(st, rim, 4)?;
         if ls.len() != 2 || !(area(&ls[0]) > 0.0) || !(area(&ls[1]) < 0.0) || ls[1].iter().any(|q| mass::winding_uv(&ls[..1], *q) == 0) {
@@ -361,8 +356,7 @@ fn hollow_slabs(st: &mut Store, solid: S, removed: &[u32], t: f64) -> R<S> {
     }
     for v in balls {
         let p = st.v[v as usize].p;
-        let f = crate::math::Frame::new(p, [0.0, 0.0, 1.0], None).ok_or(Error::new(Code::Internal, v, 0.0))?;
-        cutters.push(crate::build::sphere(st, f, t)?);
+        cutters.push(crate::build::sphere(st, Frame { o: p, ..Frame::WORLD }, t)?);
     }
     // (the cavity does not depend on the order of the cuts, but an order can pass through
     // a shape where two cutters only just touch: then the other way round)
@@ -389,30 +383,26 @@ fn carve(st: &mut Store, solid: S, cutters: &[S]) -> R<S> {
 /// a line, a torus sector for a circular arc, a swept disk otherwise.
 fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
     let p0 = eval::curve(&st.g, c, t0);
+    let degenerate = |info: f64| Error::new(Code::Degenerate, c, info);
+    let along = unit(p0.d1, 1e-300).ok_or(degenerate(0.0));
     match st.g.curves[c as usize] {
         Curve::Line { .. } => {
             let p1 = eval::curve_pt(&st.g, c, t1);
             let d = sub(p1, p0.p);
             let l = len(d);
-            let f = crate::math::Frame::new(p0.p, d, None).ok_or(Error::new(Code::Degenerate, c, l))?;
+            let f = Frame::new(p0.p, d, None).ok_or(degenerate(l))?;
             crate::build::cylinder(st, f, r, l)
         }
         Curve::Conic { f, a, b } if abs(a - b) <= 1e-12 * a => {
             // a disk about the arc's start, in the plane of the circle's axis, revolved
-            let rad = unit(sub(p0.p, f.o), 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
-            let df = crate::math::Frame::new(p0.p, unit(p0.d1, 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?, Some(rad)).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
-            let v = st.vertex(madd(p0.p, rad, r), 0.0)?;
-            let ce = crate::build::arc_edge(st, df, r, 0.0, 2.0 * core::f64::consts::PI, v, v)?;
-            let w = st.wire(&[ce])?;
-            let disk = planar_face(st, &[w])?;
+            let rad = toward(&f.o, &p0.p).ok_or(degenerate(0.0))?;
+            let df = Frame::new(p0.p, along?, Some(rad)).ok_or(degenerate(0.0))?;
+            let disk = crate::build::disk(st, df, r, madd(p0.p, rad, r))?;
             crate::build::revolve(st, disk, f.o, f.z, t1 - t0)
         }
         _ => {
-            let df = crate::math::Frame::new(p0.p, unit(p0.d1, 1e-300).ok_or(Error::new(Code::Degenerate, c, 0.0))?, None).ok_or(Error::new(Code::Degenerate, c, 0.0))?;
-            let v = st.vertex(madd(p0.p, df.x, r), 0.0)?;
-            let ce = crate::build::arc_edge(st, df, r, 0.0, 2.0 * core::f64::consts::PI, v, v)?;
-            let w = st.wire(&[ce])?;
-            let disk = planar_face(st, &[w])?;
+            let df = Frame::new(p0.p, along?, None).ok_or(degenerate(0.0))?;
+            let disk = crate::build::disk(st, df, r, madd(p0.p, df.x, r))?;
             let va = st.vertex(p0.p, 0.0)?;
             let vb = st.vertex(eval::curve_pt(&st.g, c, t1), 0.0)?;
             let path = st.edge(c, t0, t1, va, vb, 0.0)?;
@@ -447,7 +437,7 @@ fn thicken_raw(st: &mut Store, shape: S, t: f64) -> R<S> {
         }
         let rb = resurface(st, sh, &news, op)?;
         // free edges get ruled side walls between the edge and its image
-        let mut all: Vec<S> = faces.iter().map(|f| f.flip()).collect();
+        let mut all = flipped(&faces);
         all.extend(mass::face_uses(st, rb.shape));
         let mut sides = M::default();
         for (e, us) in &adj.e {
@@ -487,8 +477,7 @@ fn wall(st: &mut Store, a: S, b: S, s0: S, s1: S) -> R<S> {
     let loop_ = [a, s1, b.flip(), s0.flip()];
     let m = st.mark();
     let flat = if s0 != s1 {
-        let w = st.wire(&loop_)?;
-        planar_face(st, &[w])
+        flat_face(st, &loop_)
     } else {
         // the ring's boundary is a and b reversed; the larger one goes first (the outer
         // boundary sets the plane's normal, as the ruled wall's loop would orient it)
@@ -501,7 +490,10 @@ fn wall(st: &mut Store, a: S, b: S, s0: S, s1: S) -> R<S> {
         return Ok(f);
     }
     let _ = st.rollback(m);
-    let mut hs = [fit::to_hc(&st.g, ea.c, ea.t[0], ea.t[1])?, fit::to_hc(&st.g, eb.c, eb.t[0], eb.t[1])?];
+    let mut hs = Vec::new();
+    for e in [ea, eb] {
+        hs.push(fit::to_hc(&st.g, e.c, e.t[0], e.t[1])?);
+    }
     fit::compat(&mut hs)?;
     let n = hs[0].n();
     let mut cps = Vec::new();
@@ -554,7 +546,7 @@ pub fn draft(st: &mut Store, solid: S, faces: &[S], dir: V3, o: V3, ang: f64) ->
                 Surf::Plane { f: pf } => {
                     // outward normal n (perpendicular to dir) turns towards dir by ang
                     let n = scale(pf.z, sg);
-                    let h = unit(sub(n, scale(dz, dot(n, dz))), 1e-9).ok_or(Error::new(Code::Degenerate, f.0, 1.0))?;
+                    let h = square_part(&n, &dz, 1e-9).ok_or(Error::new(Code::Degenerate, f.0, 1.0))?;
                     // a point of the hinge (the plane's line in the neutral plane): move
                     // from the plane's origin within the plane along dir's projection
                     let w = sub(dz, scale(n, dot(n, dz)));
@@ -564,12 +556,12 @@ pub fn draft(st: &mut Store, solid: S, faces: &[S], dir: V3, o: V3, ang: f64) ->
                     let z = scale(n2, sg);
                     st.g.plane(Frame { o: hinge_pt, x: perp(z), z })?
                 }
-                Surf::Cyl { f: cf, r } if len(cross(cf.z, dz)) < 1e-12 => {
+                Surf::Cyl { f: cf, r } if cross_len(&cf.z, &dz) < 1e-12 => {
                     // the circle in the neutral plane stays; radius shrinks along dir
                     let h = dot(sub(o, cf.o), cf.z);
                     let a = if dot(cf.z, dz) > 0.0 { -ang } else { ang };
                     let a = if sg < 0.0 { -a } else { a };
-                    st.g.cone(Frame { o: madd(cf.o, cf.z, h), ..cf }, r, a)?
+                    st.g.cone(cf.raised(h), r, a)?
                 }
                 _ => return fail(Code::Unsupported, f.0, 2.0),
             };
@@ -578,7 +570,9 @@ pub fn draft(st: &mut Store, solid: S, faces: &[S], dir: V3, o: V3, ang: f64) ->
         let mut prm = alloc::vec![ang];
         prm.extend_from_slice(&dz);
         prm.extend_from_slice(&o);
-        prm.extend(faces.iter().map(|f| f.idx() as f64));
+        for f in faces {
+            prm.push(f.idx() as f64);
+        }
         let op = st.op_begin(53, &bytes(&prm), &[solid]);
         let rb = resurface(st, solid, &news, op)?;
         st.op_end(op, rb.shape);

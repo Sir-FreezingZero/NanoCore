@@ -26,7 +26,11 @@ pub(super) fn network(st: &mut Store, solid: S, edges: &[(S, Option<S>)], b: Ble
         // (a run is one face, made with the edge it is named by)
         if new.runs[i] == i {
             let face = new.blend_face(st, i)?;
-            blends.extend((0..net.edges.len()).filter(|&k| new.runs[k] == i).map(|k| (net.edges[k].edge, face)));
+            for (n, run) in net.edges.iter().zip(&new.runs) {
+                if *run == i {
+                    blends.push((n.edge, face));
+                }
+            }
             added.push(face);
         }
     }
@@ -47,7 +51,7 @@ impl Net {
         }
         for i in 0..run.len() {
             let r = run[i];
-            let members: Vec<usize> = (0..run.len()).filter(|&k| run[k] == r).collect();
+            let members = which(run.len(), &mut |k| run[k] == r);
             let joints = plan.joints.iter().filter(|x| run[x.1] == r).count();
             if members.len() > 1 && joints + 1 != members.len() {
                 members.into_iter().for_each(|k| run[k] = k);
@@ -73,6 +77,7 @@ struct Rebuild<'a> {
 }
 
 impl Rebuild<'_> {
+    /// The new vertex at a point.
     fn vertex(&mut self, st: &mut Store, p: V3) -> R<S> {
         if let Some(x) = self.vertices.iter().find(|x| x.0 == p) {
             return Ok(x.1);
@@ -88,7 +93,7 @@ impl Rebuild<'_> {
         for n in &self.net.edges {
             let mut both = [S::NONE; 2];
             for side in 0..2 {
-                let [a, b] = n.ends(st).map(|v| self.plan.corner(v, n.faces[side].f));
+                let [a, b] = self.plan.corners_of(st, n, side);
                 let (a, b) = (self.vertex(st, or_decline(a)?)?, self.vertex(st, or_decline(b)?)?);
                 both[side] = match &n.shape {
                     Shape::Line(_) => build::line_edge(st, a, b)?,
@@ -116,9 +121,13 @@ impl Rebuild<'_> {
             let new = st.edge(xd.c, range[0], range[1], v[0], v[1], xd.tol)?;
             // on curved faces it keeps its pcurves (a part of the same curve)
             let old = S::new(Kind::Edge, x);
-            let mut surfaces: Vec<u32> = self.net.uses_of(old).iter().filter(|u| !is_plane(st, u.f)).map(|u| st.f[u.f.i()].s).collect();
-            crate::math::sort_by(&mut surfaces, |a, b| a < b);
-            surfaces.dedup();
+            let mut surfaces: Vec<u32> = Vec::new();
+            for u in self.net.uses_of(old) {
+                if !is_plane(st, u.f) {
+                    surfaces.push(st.f[u.f.i()].s);
+                }
+            }
+            sort_dedup(&mut surfaces);
             for s in surfaces {
                 if let Some(pc) = st.pcurve(old, s) {
                     st.add_pcurve(new, s, pc)?;
@@ -159,7 +168,8 @@ impl Rebuild<'_> {
             }
             EndCurve::Ellipse(frame, major, minor) => {
                 let (ta, tb) = (corner::ellipse_angle(&frame, major, minor, from), corner::ellipse_angle(&frame, major, minor, to));
-                if ta < tb { self.ellipse_edge(st, frame, [major, minor], [ta, tb], [a, b]) } else { self.ellipse_edge(st, frame, [major, minor], [tb, ta], [b, a]) }
+                let (range, ends) = if ta < tb { ([ta, tb], [a, b]) } else { ([tb, ta], [b, a]) };
+                self.ellipse_edge(st, frame, [major, minor], range, ends)
             }
             EndCurve::Across(normal, centre, through) => {
                 // half axes: the radius normal to the cylinder's axis, r / cos along the
@@ -168,7 +178,7 @@ impl Rebuild<'_> {
                 let r = or_decline(self.net.radius)?;
                 let slope = dot(line.dir, normal);
                 // (the axis square to the plane: a circle, any axes)
-                let x = or_decline(unit(sub(line.dir, scale(normal, slope)), 1e-9).or(unit(sub(from, centre), 1e-300)))?;
+                let x = or_decline(square_part(&line.dir, &normal, 1e-9).or(toward(&centre, &from)))?;
                 let half = [r / abs(slope), r];
                 // about the normal or against it: the way that passes the middle
                 for z in [normal, scale(normal, -1.0)] {
@@ -221,7 +231,11 @@ impl Rebuild<'_> {
             let new = if is_plane(st, f) { build::face_auto(st, fd.s, &wires, fd.tol)? } else { st.face(fd.s, &wires, fd.tol)? };
             out.push((f, new));
             for group in groups.iter().filter(|g| g.contains(&f.idx())) {
-                out.extend(self.net.faces.iter().filter(|g| g.idx() != f.idx() && group.contains(&g.idx())).map(|g| (*g, new)));
+                for g in &self.net.faces {
+                    if g.idx() != f.idx() && group.contains(&g.idx()) {
+                        out.push((*g, new));
+                    }
+                }
             }
         }
         Ok(out)
@@ -229,7 +243,7 @@ impl Rebuild<'_> {
 
     fn trimmed_loops(&self, st: &mut Store, f: S) -> R<Loops> {
         let mut out = Vec::new();
-        for w in st.kids(f.fwd()).to_vec() {
+        for &w in &st.kids(f.fwd()).to_vec() {
             let mut uses: Vec<S> = Vec::new();
             for &x in st.kids(w.fwd()) {
                 let new = if let Some(i) = self.net.blended(x) {
@@ -256,16 +270,7 @@ impl Rebuild<'_> {
     fn joined_faces(&self) -> Vec<Vec<u32>> {
         let mut groups: Vec<Vec<u32>> = Vec::new();
         for join in &self.plan.joins {
-            let pair = join.faces.map(|f| f.idx());
-            let (touched, rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| pair.iter().any(|f| g.contains(f)));
-            let mut one: Vec<u32> = touched.concat();
-            for f in pair {
-                if !one.contains(&f) {
-                    one.push(f);
-                }
-            }
-            groups = rest;
-            groups.push(one);
+            join_groups(&mut groups, join.faces[0].idx(), join.faces[1].idx());
         }
         groups
     }
@@ -280,14 +285,17 @@ impl Rebuild<'_> {
             if group.contains(&f.idx()) {
                 first.get_or_insert(i);
                 for (l, reversed) in core::mem::take(own) {
-                    if reversed { uses.extend(l.iter().rev().map(|x| x.flip())) } else { uses.extend(l) }
+                    uses.extend_from_slice(&if reversed { backwards(&l) } else { l });
                 }
             }
         }
         let first = or_decline(first)?;
         let all = uses.clone();
         uses.retain(|u| !all.iter().any(|w| w.idx() == u.idx() && w.rev() != u.rev()));
-        for join in self.plan.joins.iter().filter(|j| group.contains(&j.faces[0].idx())) {
+        for join in &self.plan.joins {
+            if !group.contains(&join.faces[0].idx()) {
+                continue;
+            }
             // from where the loops leave off to where they go on
             let end = or_decline(self.ends[join.end])?;
             let surplus = |v: u32| uses.iter().map(|u| (head(st, *u) == v) as i32 - (tail(st, *u) == v) as i32).sum::<i32>().signum();
@@ -301,7 +309,7 @@ impl Rebuild<'_> {
         let mut joined = loops_of(st, uses)?;
         // the outer loop first: the one counter-clockwise about the surface's normal
         let Surf::Plane { f: plane } = st.g.surfs[st.f[loops[first].0.i()].s as usize] else { return decline() };
-        let outer: Vec<usize> = (0..joined.len()).filter(|&k| dot(loop_area(st, &joined[k]), plane.z) > 0.0).collect();
+        let outer = which(joined.len(), &mut |k| dot(loop_area(st, &joined[k]), plane.z) > 0.0);
         let [outer] = outer[..] else { return decline() };
         joined.swap(0, outer);
         loops[first].1 = joined.into_iter().map(|l| (l, false)).collect();
@@ -314,11 +322,18 @@ impl Rebuild<'_> {
     fn blend_face(&self, st: &mut Store, i: usize) -> R<S> {
         let n = &self.net.edges[i];
         let mut around: Vec<S> = Vec::new();
-        for k in (0..self.runs.len()).filter(|&k| self.runs[k] == i) {
-            around.extend(self.contacts[k]);
+        for k in 0..self.runs.len() {
+            if self.runs[k] != i {
+                continue;
+            }
+            around.extend_from_slice(&self.contacts[k]);
             // (a second end curve after the first ones)
             for second in [false, true] {
-                around.extend((0..self.ends.len()).filter(|&e| self.plan.ends[e].blend == k && self.is_second(e) == second).filter_map(|e| self.ends[e]));
+                for (e, curve) in self.ends.iter().enumerate() {
+                    if self.plan.ends[e].blend == k && self.is_second(e) == second {
+                        around.extend(*curve);
+                    }
+                }
             }
         }
         let first = around.remove(0);
@@ -345,7 +360,7 @@ impl Rebuild<'_> {
     fn blend_surface(&self, st: &mut Store, n: &NetEdge, middle: V3) -> R<(u32, bool)> {
         match (&n.shape, self.net.radius) {
             (Shape::Line(l), Some(r)) => {
-                let out = or_decline(unit(sub(middle, madd(l.axis, l.dir, 0.5 * l.length)), 1e-300))?;
+                let out = or_decline(toward(&madd(l.axis, l.dir, 0.5 * l.length), &middle))?;
                 let frame = or_decline(Frame::new(l.axis, l.dir, Some(out)))?;
                 Ok((st.g.cylinder(frame, r)?, false))
             }
@@ -384,7 +399,12 @@ impl Rebuild<'_> {
     /// The face at a corner of three blends, between their end curves.
     fn patch_face(&mut self, st: &mut Store, patch: &Patch) -> R<S> {
         let (centre, points) = (patch.centre, patch.points);
-        let mut arcs: Vec<S> = (0..self.ends.len()).filter(|&e| self.plan.ends[e].vertex == patch.vertex).filter_map(|e| self.ends[e]).collect();
+        let mut arcs: Vec<S> = Vec::new();
+        for (end, curve) in self.plan.ends.iter().zip(&self.ends) {
+            if end.vertex == patch.vertex {
+                arcs.extend(*curve);
+            }
+        }
         // from the first corner point (a fillet's pole)
         let pole = self.vertex(st, points[0])?;
         let k = or_decline(arcs.iter().position(|a| st.e[a.i()].v.contains(&pole.idx())))?;
@@ -392,7 +412,7 @@ impl Rebuild<'_> {
         let mut around = chained(st, first, arcs)?;
         let mean = scale(add(add(points[0], points[1]), points[2]), 1.0 / 3.0);
         let (middle, surface) = match self.net.radius {
-            Some(r) => (madd(centre, unit(sub(mean, centre), 1e-300).unwrap_or([0.0; 3]), r), ball(st, centre, r, points, pole, &mut around)?),
+            Some(r) => (madd(centre, toward(&centre, &mean).unwrap_or([0.0; 3]), r), ball(st, centre, r, points, pole, &mut around)?),
             None => {
                 let z = or_decline(unit(cross(sub(points[1], points[0]), sub(points[2], points[0])), 1e-300))?;
                 let frame = or_decline(Frame::new(points[0], z, None))?;
@@ -409,7 +429,7 @@ impl Rebuild<'_> {
 /// (exact iso-parametric pcurves). The pole closes the loop `around` in (u, v): a degenerate
 /// edge from the arriving meridian to the leaving one.
 fn ball(st: &mut Store, centre: V3, r: f64, points: [V3; 3], pole: S, around: &mut Vec<S>) -> R<u32> {
-    let z = or_decline(unit(sub(points[0], centre), 1e-300))?;
+    let z = or_decline(toward(&centre, &points[0]))?;
     let x = or_decline(unit(sub(add(points[1], points[2]), scale(centre, 2.0)), 1e-300))?;
     let frame = or_decline(Frame::new(centre, z, Some(x)))?;
     let sphere = st.g.sphere(frame, r)?;
@@ -428,10 +448,9 @@ fn ball(st: &mut Store, centre: V3, r: f64, points: [V3; 3], pole: S, around: &m
 /// A face on a new surface within the loop `around` (either way round), its normal at the
 /// point `middle` of it the way `out` points (away from the material).
 fn new_face(st: &mut Store, surface: u32, mut around: Vec<S>, middle: V3, out: V3, plane: bool) -> R<S> {
-    let (u, v, _) = eval::invert(&st.g, surface, middle, None, [-1e9, 1e9, -1e9, 1e9]);
-    let normal = or_decline(unit(eval::normal(&eval::surf(&st.g, surface, u, v)), 1e-300))?;
+    let normal = or_decline(st.g.normal_near(surface, middle))?;
     if dot(loop_area(st, &around), normal) < 0.0 {
-        around = around.iter().rev().map(|x| x.flip()).collect();
+        around = backwards(&around);
     }
     let wire = st.wire(&around)?;
     let face = if plane {

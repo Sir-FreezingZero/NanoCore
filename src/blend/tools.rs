@@ -35,12 +35,12 @@ impl Job<'_> {
     /// How many edges of the solid end at vertex v, without seams and edges between coplanar
     /// faces a Boolean left apart.
     pub(super) fn degree(&self, st: &Store, v: u32) -> u32 {
-        self.real_edges.iter().filter(|e| st.e[e.i()].v.contains(&v)).count() as u32
+        st.edges_at(&self.real_edges, v).len() as u32
     }
 
     /// The treated edges that end at vertex v.
     pub(super) fn treated_at(&self, st: &Store, v: u32) -> Vec<usize> {
-        (0..self.treated.len()).filter(|&i| st.e[self.treated[i].edge.i()].v.contains(&v)).collect()
+        which(self.treated.len(), &mut |i| st.e[self.treated[i].edge.i()].v.contains(&v))
     }
 }
 
@@ -77,8 +77,7 @@ impl Tools {
 /// Blend `edges` of `solid` (and what continues them tangentially) with tools and Booleans.
 /// `from`: see `tangent_chains_from`.
 pub(super) fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], radius: f64, from: u32) -> R<S> {
-    let bb = mass::bbox(st, solid)?;
-    let size = dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]);
+    let size = diagonal(&mass::bbox(st, solid)?);
     let edges = in_walk_order(st, tangent_chains_from(st, solid, edges, from)?);
     let treated = sections(st, solid, &edges, refs)?;
     let job = Job {
@@ -88,7 +87,7 @@ pub(super) fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], r
         size,
         treated: &treated,
         meeting: count_ends(st, &edges),
-        real_edges: st.explore(solid, Kind::Edge).into_iter().filter(|e| !not_an_edge(st, solid, *e)).collect(),
+        real_edges: real_edges(st, solid),
     };
     let mut tools = Tools::default();
     for i in 0..treated.len() {
@@ -101,7 +100,7 @@ pub(super) fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], r
     }
     mitre_tight_corners(st, &job, &mut tools)?;
     // History per edge goes by the surfaces of its own tool's faces.
-    let surfaces: Vec<(&OfEdge, Vec<u32>)> = tools.of_edge.iter().map(|x| (x, mass::face_uses(st, tools.of(x)).iter().map(|f| st.f[f.i()].s).collect())).collect();
+    let surfaces: Vec<(&OfEdge, Vec<u32>)> = tools.of_edge.iter().map(|x| (x, st.surfaces(&mass::face_uses(st, tools.of(x))))).collect();
     // The tools of a tangent chain as one solid each: consecutive tools meet on a shared
     // end cap and their curved faces are tangent along its edge; as separate Boolean
     // arguments they would be intersected there, a singular (tangential) problem.
@@ -141,8 +140,12 @@ fn sections(st: &Store, solid: S, edges: &[S], refs: &[S]) -> R<Vec<Treated>> {
                 return fail(Code::InvalidArg, first.0, i as f64);
             }
         }
-        let sec = section(st, e.fwd(), &faces).or_else(|_| free_section(st, e.fwd(), &faces))?;
-        out.push(Treated { edge: e.fwd(), faces, sec });
+        let e = e.fwd();
+        let sec = match section(st, e, &faces) {
+            Ok(sec) => sec,
+            Err(_) => free_section(st, e, &faces)?,
+        };
+        out.push(Treated { edge: e, faces, sec });
     }
     Ok(out)
 }
@@ -150,7 +153,7 @@ fn sections(st: &Store, solid: S, edges: &[S], refs: &[S]) -> R<Vec<Treated>> {
 /// (vertex, number of the edges' ends there)
 fn count_ends(st: &Store, edges: &[S]) -> Vec<(u32, u32)> {
     let mut out: Vec<(u32, u32)> = Vec::new();
-    for v in edges.iter().flat_map(|e| st.e[e.i()].v) {
+    for &v in &st.ends_of(edges) {
         match out.iter_mut().find(|x| x.0 == v) {
             Some(x) => x.1 += 1,
             None => out.push((v, 1)),
@@ -220,13 +223,14 @@ fn apply(st: &mut Store, solid: S, cut: &[S], fuse: &[S]) -> R<Made> {
         if tools.is_empty() {
             continue;
         }
-        let mut args = alloc::vec![made.solid];
-        args.extend_from_slice(tools);
-        made.solid = boolean(st, op, &args, 0.0)?;
+        made.solid = boolean_on(st, op, made.solid, tools)?;
         made.ops.push(st.ops.len() as u32 - 1);
         last = tools;
     }
-    let on: Vec<u32> = last.iter().flat_map(|t| mass::face_uses(st, *t)).map(|f| st.f[f.i()].s).collect();
+    let mut on = Vec::new();
+    for t in last {
+        on.extend(st.surfaces(&mass::face_uses(st, *t)));
+    }
     let (one, merged) = crate::heal::unify_sel(st, made.solid, Some(&on))?;
     made.merged = merged.iter().map(|(old, new)| (st.f[*old as usize].tag, st.f[new.i()].tag)).collect();
     made.solid = one;
@@ -243,7 +247,7 @@ fn apply(st: &mut Store, solid: S, cut: &[S], fuse: &[S]) -> R<Made> {
 /// The history of the whole blend as one operation: faces trimmed or gone, the blend faces
 /// from their edges, the edges gone.
 fn record(st: &mut Store, job: &Job, edges: &[S], made: &Made, surfaces: &[(&OfEdge, Vec<u32>)], cut: &[S], fuse: &[S]) -> R<()> {
-    let there: Vec<u32> = st.explore(made.solid, Kind::Face).iter().map(|f| st.f[f.i()].tag).collect();
+    let there = st.tags(&st.explore(made.solid, Kind::Face));
     // what became of a face through the Booleans (Modified records, or unchanged)
     let images = |st: &Store, tag: u32| -> Vec<u32> {
         let mut now = alloc::vec![tag];
@@ -271,27 +275,35 @@ fn record(st: &mut Store, job: &Job, edges: &[S], made: &Made, surfaces: &[(&OfE
         out
     };
     let mut records: Vec<(H, u32, u32)> = Vec::new();
-    for f in mass::face_uses(st, job.solid) {
+    for &f in &mass::face_uses(st, job.solid) {
         let t = st.f[f.i()].tag;
         let im = images(st, t);
         if im.is_empty() {
             records.push((H::Deleted, t, 0));
         } else if im != [t] {
-            records.extend(im.into_iter().map(|x| (H::Modified, t, x)));
+            for x in im {
+                records.push((H::Modified, t, x));
+            }
         }
     }
     for (of, on) in surfaces {
         // the faces (of the tool, merged or not) on this edge's own tool's surfaces
         for &tool in if of.concave { fuse } else { cut } {
-            for f in mass::face_uses(st, tool) {
+            for &f in &mass::face_uses(st, tool) {
                 if on.contains(&st.f[f.i()].s) {
-                    records.extend(images(st, st.f[f.i()].tag).into_iter().map(|x| (H::Generated, of.tag, x)));
+                    for x in images(st, st.f[f.i()].tag) {
+                        records.push((H::Generated, of.tag, x));
+                    }
                 }
             }
         }
     }
-    let present: Vec<u32> = st.explore(made.solid, Kind::Edge).iter().map(|e| st.e[e.i()].tag).collect();
-    records.extend(edges.iter().map(|e| st.e[e.i()].tag).filter(|t| !present.contains(t)).map(|t| (H::Deleted, t, 0)));
+    let present = st.tags(&st.explore(made.solid, Kind::Edge));
+    for t in st.tags(edges) {
+        if !present.contains(&t) {
+            records.push((H::Deleted, t, 0));
+        }
+    }
     record_blend(st, job.solid, edges, job.blend, &records, made.solid)
 }
 
@@ -316,9 +328,8 @@ pub(super) fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
     let tol = st.tol.lin;
     // a planar face's plane (outward), centroid and area
     let key = |st: &Store, f: S| -> Option<(V3, V3, f64)> {
-        let Surf::Plane { f: pf } = st.g.surfs[st.f[f.i()].s as usize] else { return None };
+        let (n, _) = plane_of(st, f)?;
         let m = mass::props(st, f).ok()?;
-        let n = if f.rev() { scale(pf.z, -1.0) } else { pf.z };
         Some((n, m.area_center, m.area))
     };
     // (each face's key worked out once: the search starts over after every merge)
@@ -350,7 +361,8 @@ pub(super) fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
                 if caps.is_empty() {
                     continue;
                 }
-                let rest: Vec<S> = fi.iter().chain(fj.iter()).copied().filter(|f| !caps.contains(&f.idx())).collect();
+                let mut rest = [&fi[..], &fj[..]].concat();
+                rest.retain(|f| !caps.contains(&f.idx()));
                 let m = crate::heal::sew(st, &rest, 10.0 * tol)?;
                 if m.kind() != Kind::Solid || !st.check(m).ok() {
                     return fail(Code::Topology, m.0, 30.0);

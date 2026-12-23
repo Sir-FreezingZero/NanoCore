@@ -83,11 +83,21 @@ pub(crate) fn normal_at(st: &Store, f: S, e: S, t: f64) -> Option<V3> {
     unit(eval::normal(&eval::surf(&st.g, s, q[0], q[1])), 1e-300)
 }
 
+/// The mean of points, and how far the farthest is from it.
+fn middle_and_reach(pts: &[V3]) -> (V3, f64) {
+    let mid = scale(pts.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / pts.len() as f64);
+    (mid, pts.iter().fold(0.0, |m: f64, p| m.max(dist(*p, mid))))
+}
+
+/// The first of the points farthest from `o`, or `start` where none is farther than that.
+fn farthest(pts: &[V3], o: V3, start: V3) -> V3 {
+    pts.iter().fold(start, |a, p| if dist(*p, o) > dist(a, o) { *p } else { a })
+}
+
 /// The cylinder, sphere, cone or torus the closed wire w lies on.
 fn known(st: &mut Store, w: S, by: &[Option<S>], tol: f64) -> R<Option<u32>> {
     let pts = wire_samples(st, w, 16);
-    let mid = scale(pts.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / pts.len() as f64);
-    let ext = pts.iter().fold(0.0, |m: f64, p| m.max(dist(*p, mid)));
+    let (mid, ext) = middle_and_reach(&pts);
     let tol = max(tol, 1e-7 * ext);
     // axes: (point, direction, whether the point is on it)
     let mut ax: Vec<(V3, V3, bool)> = Vec::new();
@@ -140,27 +150,18 @@ fn known(st: &mut Store, w: S, by: &[Option<S>], tol: f64) -> R<Option<u32>> {
         let (true, Some(f)) = (on, frame(o, d)) else { continue };
         // the boundary turned into one half plane: (distance from the axis, height)
         let half: Vec<V3> = pts.iter().map(|p| { let l = f.to_local(*p); [sqrt(l[0] * l[0] + l[1] * l[1]), l[2], 0.0] }).collect();
-        let (mut a, mut b) = (half[0], half[0]);
-        for p in &half {
-            if dist(*p, half[0]) > dist(a, half[0]) {
-                a = *p;
-            }
-        }
-        for p in &half {
-            if dist(*p, a) > dist(b, a) {
-                b = *p;
-            }
-        }
+        let a = farthest(&half, half[0], half[0]);
+        let b = farthest(&half, a, half[0]);
         if let Some(t) = unit(sub(b, a), tol) {
             if abs(t[0]) > 1e-9 && abs(t[1]) > 1e-9 && half.iter().all(|p| abs(cross(sub(*p, a), t)[2]) <= tol) {
                 let t = if t[1] < 0.0 { scale(t, -1.0) } else { t };
-                let f = Frame { o: madd(f.o, f.z, a[1]), ..f };
+                let f = f.raised(a[1]);
                 return Ok(Some(st.g.cone(f, a[0], atan2(t[0], t[1]))?));
             }
         }
         if let Some((c, r)) = round_fit(&half, 2, tol) {
             if c[0] > r && r < 1e3 * ext {
-                let f = Frame { o: madd(f.o, f.z, c[1]), ..f };
+                let f = f.raised(c[1]);
                 return Ok(Some(st.g.torus(f, c[0], r)?));
             }
         }
@@ -247,7 +248,12 @@ fn plate_solve(kn: &[Vec<f64>; 2], cs: &[Cond], rim: &[Vec<V2>]) -> R<Vec<f64>> 
         }
     }
     let rows: Vec<([usize; 2], [f64; 16])> = cs.iter().map(|c| row(c.at, c.d, c.w)).collect();
-    let trace: f64 = rows.iter().flat_map(|r| &r.1).map(|x| x * x).sum();
+    let mut trace = 0.0;
+    for (_, factors) in &rows {
+        for x in factors {
+            trace += x * x;
+        }
+    }
     // (the energy against the conditions)
     let eps = 1e-8 * trace / et;
     for x in a.iter_mut() {
@@ -314,10 +320,9 @@ fn plate_solve(kn: &[Vec<f64>; 2], cs: &[Cond], rim: &[Vec<V2>]) -> R<Vec<f64>> 
 fn plate(st: &mut Store, w: S, by: &[Option<S>], thru: &[V3], tol: f64) -> R<S> {
     let es = st.kids(w).to_vec();
     let pts = wire_samples(st, w, 32);
-    let mid = scale(pts.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / pts.len() as f64);
-    let ext = pts.iter().fold(0.0, |m: f64, p| m.max(dist(*p, mid)));
+    let (mid, ext) = middle_and_reach(&pts);
     let z = unit(newell(&pts), 1e-9 * ext * ext).ok_or(Error::new(Code::Degenerate, w.0, 0.0))?;
-    let far = pts.iter().fold(mid, |a, p| if dist(*p, mid) > dist(a, mid) { *p } else { a });
+    let far = farthest(&pts, mid, mid);
     let d = sub(far, mid);
     let f = Frame::new(mid, z, Some(madd(d, z, -dot(d, z)))).ok_or(Error::new(Code::Degenerate, w.0, 0.0))?;
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [-f64::INFINITY; 2]);
@@ -412,8 +417,7 @@ fn plate(st: &mut Store, w: S, by: &[Option<S>], thru: &[V3], tol: f64) -> R<S> 
                 q.extend_from_slice(&p[..2]);
             }
             let (k, c, _) = crate::fit::approximate(&ts, &q, 2, 3, 1e-8 * ext)?;
-            let c2: Vec<V2> = c.chunks(2).map(|x| [x[0], x[1]]).collect();
-            let c2 = st.g.nurbs_curve2(3, &c2, None, &k)?;
+            let c2 = st.g.nurbs_curve2(3, c.as_chunks().0, None, &k)?;
             st.add_pcurve(e, s, [c2, NONE])?;
             if err > ed.tol {
                 st.set_tol(e, err * 1.05);
@@ -445,7 +449,7 @@ pub fn fill(st: &mut Store, b: &[S], near: &[S], thru: &[V3], tol: f64) -> R<S> 
     }
     let mut by: Vec<Option<S>> = Vec::new();
     for e in st.kids(w) {
-        by.push(near.iter().copied().find(|f| f.kind() == Kind::Face && st.explore(*f, Kind::Edge).iter().any(|x| x.idx() == e.idx())));
+        by.push(near.iter().copied().find(|f| f.kind() == Kind::Face && st.touches(*f, *e)));
     }
     fill_by(st, w, &by, !near.is_empty(), thru, tol, true)
 }
@@ -461,7 +465,7 @@ pub fn fill_by(st: &mut Store, w: S, by: &[Option<S>], tangent: bool, thru: &[V3
             let t = st.e[e.i()].t;
             let t = 0.5 * (t[0] + t[1]);
             let Some(n) = b.and_then(|b| normal_at(st, b, *e, t)) else { return false };
-            normal_at(st, f, *e, t).map_or(true, |m| len(cross(n, m)) > 0.02)
+            normal_at(st, f, *e, t).map_or(true, |m| cross_len(&n, &m) > 0.02)
         });
         !flat && thru.iter().all(|p| eval::project_surf(&st.g, s, eval::surf_range(&st.g, s), *p).2 <= tol)
     };
@@ -498,6 +502,6 @@ pub fn smooth_round(st: &Store, w: S, by: &[Option<S>]) -> bool {
             let ed = &st.e[es[k].i()];
             by[k].and_then(|f| normal_at(st, f, es[k], ed.t[(end != es[k].rev()) as usize]))
         };
-        matches!((at(i, true), at(j, false)), (Some(a), Some(b)) if len(cross(a, b)) < 0.05)
+        matches!((at(i, true), at(j, false)), (Some(a), Some(b)) if cross_len(&a, &b) < 0.05)
     })
 }

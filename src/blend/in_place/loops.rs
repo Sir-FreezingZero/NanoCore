@@ -41,7 +41,7 @@ pub(super) fn loops_of(st: &Store, mut uses: Vec<S>) -> R<Vec<Vec<S>>> {
             if at == tail(st, one[0]) {
                 break;
             }
-            let next: Vec<usize> = (0..uses.len()).filter(|&k| tail(st, uses[k]) == at).collect();
+            let next = which(uses.len(), &mut |k| tail(st, uses[k]) == at);
             let [k] = next[..] else { return decline() };
             one.push(uses.remove(k));
         }
@@ -82,7 +82,7 @@ pub(super) fn loop_pcurves(st: &mut Store, s: u32, lp: &[S], wrev: bool) -> R<()
     for x in lp {
         match st.pcurve(*x, s) {
             // (a seam's use against its own direction in the face goes by the second)
-            Some(c) => pc.push((if x.rev() ^ wrev && c[1] != NONE { c[1] } else { c[0] }, true)),
+            Some(c) => pc.push((used_pcurve(c, x.rev() ^ wrev), true)),
             None => {
                 if lp.iter().filter(|y| y.idx() == x.idx()).count() != 1 {
                     return decline();
@@ -102,12 +102,7 @@ pub(super) fn loop_pcurves(st: &mut Store, s: u32, lp: &[S], wrev: bool) -> R<()
         let (j, pj) = ((k0 + i) % n, (k0 + i - 1) % n);
         let prev_end = ends(st, lp[pj], pc[pj].0).1;
         let start = ends(st, lp[j], pc[j].0).0;
-        let mut sh = [0.0; 2];
-        for k in 0..2 {
-            if per[k] > 0.0 {
-                sh[k] = per[k] * round((prev_end[k] - start[k]) / per[k]);
-            }
-        }
+        let sh = whole_periods(per, start, prev_end);
         if sh != [0.0, 0.0] {
             if pc[j].1 {
                 return decline();

@@ -13,7 +13,7 @@ use crate::eval;
 use crate::geom::{Curve, Surf};
 use crate::mass;
 use crate::math::*;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{flipped, Kind, Store, S};
 use crate::xform::{self, Tr};
 use alloc::vec::Vec;
 
@@ -177,12 +177,18 @@ pub fn face_auto(st: &mut Store, s: u32, wires: &[S], tol: f64) -> R<S> {
     let f = st.face(s, wires, tol)?;
     if matches!(st.g.surfs[s as usize], Surf::Plane { .. }) {
         for &w in wires {
-            for e in st.kids(w).to_vec() {
+            for &e in &st.kids(w).to_vec() {
                 pcurve_plane(st, e, s)?;
             }
         }
     }
     Ok(f)
+}
+
+/// Planar face within one loop of edges.
+pub fn flat_face(st: &mut Store, edges: &[S]) -> R<S> {
+    let w = st.wire(edges)?;
+    planar_face(st, &[w])
 }
 
 /// Planar face from closed wires (first = outer). The plane normal is chosen so the
@@ -199,7 +205,7 @@ pub fn planar_face(st: &mut Store, wires: &[S]) -> R<S> {
     }
     let outer = wire_samples(st, wires[0], 8);
     let n = newell(&outer);
-    let ext = outer.iter().map(|p| dist(*p, outer[0])).fold(0.0, max);
+    let ext = outer.iter().fold(0.0, |far, p| max(far, dist(*p, outer[0])));
     let z = unit(n, 1e-24 * ext * ext).ok_or(deg(0.0))?;
     // x along the first edge's start direction for readable parameters
     let e0 = st.kids(wires[0])[0];
@@ -218,7 +224,7 @@ pub fn planar_face(st: &mut Store, wires: &[S]) -> R<S> {
     }
     let s = st.g.plane(f)?;
     for &w in &ws {
-        for e in st.kids(w).to_vec() {
+        for &e in &st.kids(w).to_vec() {
             pcurve_plane(st, e, s)?;
         }
     }
@@ -233,13 +239,11 @@ pub fn orient_faces(st: &Store, faces: &mut [S]) {
     // (edge index << 32 | face slot << 1 | effective direction) for every edge use
     let mut uses: Vec<u64> = Vec::new();
     for (i, f) in faces.iter().enumerate() {
-        for w in st.kids(f.fwd()) {
-            for e in st.kids(*w) {
-                if st.e[e.i()].c != NONE {
-                    uses.push(((e.idx() as u64) << 32) | ((i as u64) << 1) | (e.rev() ^ w.rev()) as u64);
-                }
+        st.each_use(*f, &mut |e| {
+            if st.e[e.i()].c != NONE {
+                uses.push(((e.idx() as u64) << 32) | ((i as u64) << 1) | e.rev() as u64);
             }
-        }
+        });
     }
     sort_u64(&mut uses);
     let face_of = |u: u64| (u as u32) >> 1;
@@ -255,24 +259,22 @@ pub fn orient_faces(st: &Store, faces: &mut [S]) {
         while let Some(i) = stack.pop() {
             let fi = flip[i as usize] == 1;
             // every edge of face i
-            for w in st.kids(faces[i as usize].fwd()) {
-                for e in st.kids(*w) {
-                    let k = (e.idx() as u64) << 32;
-                    let lo = lower_bound(&uses, k);
-                    let hi = lower_bound(&uses, k + (1 << 32));
-                    if hi - lo != 2 || face_of(uses[lo]) == face_of(uses[lo + 1]) {
-                        continue;
-                    }
-                    let (a, b) = if face_of(uses[lo]) == i { (uses[lo], uses[lo + 1]) } else { (uses[lo + 1], uses[lo]) };
-                    let j = face_of(b) as usize;
-                    // want (a.dir ^ fi) != (b.dir ^ fj)
-                    let fj = !(dir_of(a) ^ fi ^ dir_of(b));
-                    if flip[j] < 0 {
-                        flip[j] = fj as i8;
-                        stack.push(j as u32);
-                    }
+            st.each_use(faces[i as usize], &mut |e| {
+                let k = (e.idx() as u64) << 32;
+                let lo = lower_bound(&uses, k);
+                let hi = lower_bound(&uses, k + (1 << 32));
+                if hi - lo != 2 || face_of(uses[lo]) == face_of(uses[lo + 1]) {
+                    return;
                 }
-            }
+                let (a, b) = if face_of(uses[lo]) == i { (uses[lo], uses[lo + 1]) } else { (uses[lo + 1], uses[lo]) };
+                let j = face_of(b) as usize;
+                // want (a.dir ^ fi) != (b.dir ^ fj)
+                let fj = !(dir_of(a) ^ fi ^ dir_of(b));
+                if flip[j] < 0 {
+                    flip[j] = fj as i8;
+                    stack.push(j as u32);
+                }
+            });
         }
     }
     for (i, f) in faces.iter_mut().enumerate() {
@@ -295,10 +297,24 @@ pub fn oriented_shell(st: &mut Store, faces: &mut [S], void: bool) -> R<S> {
     Ok(sh)
 }
 
+/// Closed shell from faces consistently oriented already, turned if it is inside out.
+pub(crate) fn outward_shell(st: &mut Store, faces: &[S]) -> R<S> {
+    let shell = st.shell(faces)?;
+    if mass::volume(st, shell)? < 0.0 {
+        return st.shell(&flipped(faces));
+    }
+    Ok(shell)
+}
+
 // ------------------------------------------------------------------ extrude
 
-fn bytes(v: &[f64]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+/// Numbers as an operation's stored parameters.
+pub(crate) fn bytes(v: &[f64]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 * v.len());
+    for x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
 }
 
 /// What a swept profile gives: a planar face its solid; a wire or an edge the sheet of
@@ -342,7 +358,7 @@ fn far_cap(st: &mut Store, op: u32, prof: S, tr: &Tr, edges: &[S], es: &M) -> R<
         st.add_pcurve(far(e), s, pc)?;
     }
     let mut ws = Vec::new();
-    for w in st.kids(prof).to_vec() {
+    for &w in &st.kids(prof).to_vec() {
         let l: Vec<S> = st.kids(w).iter().map(|e| far(*e).xor(e.rev())).collect();
         ws.push(st.wire(&l)?.xor(w.rev()));
     }
@@ -395,26 +411,26 @@ pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
         let ed = st.e[e.i()];
         let tes = S::new(Kind::Edge, te.get(e.idx()).unwrap());
         let vv = |k: usize| S::new(Kind::Edge, ve.get(ed.v[k]).unwrap());
-        // surface, sign of u along t, pcurves of bottom/top edges, uv of a vertex
-        let (s, sg, pb, pt, frame) = match st.g.curves[ed.c as usize] {
+        // surface, sign of u along t, where u starts on the top edge, the frame of a plane
+        let (s, sg, top, frame) = match st.g.curves[ed.c as usize] {
             Curve::Line { o, d: ld } => {
                 let z = unit(cross(ld, d), 1e-12).ok_or(deg(2.0))?;
                 let f = Frame { o, x: ld, z };
                 let s = st.g.plane(f)?;
                 let y = f.y();
-                (s, 1.0, st.g.line2([0.0, 0.0], [1.0, 0.0])?, st.g.line2([dot(vec, ld), dot(vec, y)], [1.0, 0.0])?, Some(f))
+                (s, 1.0, [dot(vec, ld), dot(vec, y)], Some(f))
             }
             Curve::Conic { f, a, b } if a == b && abs(abs(dot(f.z, d)) - 1.0) < 1e-12 => {
                 let sg = if dot(f.z, d) > 0.0 { 1.0 } else { -1.0 };
                 let s = st.g.cylinder(Frame { o: f.o, x: f.x, z: d }, a)?;
-                (s, sg, st.g.line2([0.0, 0.0], [sg, 0.0])?, st.g.line2([0.0, l], [sg, 0.0])?, None)
+                (s, sg, [0.0, l], None)
             }
             _ => {
                 let s = st.g.extrusion(ed.c, d)?;
-                (s, 1.0, st.g.line2([0.0, 0.0], [1.0, 0.0])?, st.g.line2([0.0, l], [1.0, 0.0])?, None)
+                (s, 1.0, [0.0, l], None)
             }
         };
-        let cyl = matches!(st.g.surfs[s as usize], Surf::Cyl { .. });
+        let (pb, pt) = (st.g.line2([0.0, 0.0], [sg, 0.0])?, st.g.line2(top, [sg, 0.0])?);
         // pcurve of the vertical edge at the vertex with curve parameter t
         let vert_pc = |st: &mut Store, t: f64, k: usize| -> R<u32> {
             match frame {
@@ -422,30 +438,21 @@ pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
                     let q = f.to_local(st.v[ed.v[k] as usize].p);
                     st.g.line2([q[0], q[1]], [dot(d, f.x), dot(d, f.y())])
                 }
-                None => st.g.line2([if cyl { sg * t } else { t }, 0.0], [0.0, 1.0]),
+                None => st.g.line2([sg * t, 0.0], [0.0, 1.0]),
             }
         };
         let (p0, p1) = (vert_pc(st, ed.t[0], 0)?, vert_pc(st, ed.t[1], 1)?);
         st.add_pcurve(e, s, [pb, NONE])?;
         st.add_pcurve(tes, s, [pt, NONE])?;
-        let closed = ed.v[0] == ed.v[1];
-        let lp = if sg > 0.0 {
-            if closed {
-                st.add_pcurve(vv(0), s, [p1, p0])?;
-            } else {
-                st.add_pcurve(vv(1), s, [p1, NONE])?;
-                st.add_pcurve(vv(0), s, [p0, NONE])?;
-            }
-            [e, vv(1), tes.flip(), vv(0).flip()]
+        // the vertical edges in the order the loop takes them (one, used twice, on a closed edge)
+        let (first, second) = if sg > 0.0 { ((vv(1), p1), (vv(0), p0)) } else { ((vv(0), p0), (vv(1), p1)) };
+        if first.0 == second.0 {
+            st.add_pcurve(first.0, s, [first.1, second.1])?;
         } else {
-            if closed {
-                st.add_pcurve(vv(0), s, [p0, p1])?;
-            } else {
-                st.add_pcurve(vv(0), s, [p0, NONE])?;
-                st.add_pcurve(vv(1), s, [p1, NONE])?;
-            }
-            [e.flip(), vv(0), tes, vv(1).flip()]
-        };
+            st.add_pcurve(first.0, s, [first.1, NONE])?;
+            st.add_pcurve(second.0, s, [second.1, NONE])?;
+        }
+        let lp = [e.xor(sg < 0.0), first.0, tes.xor(sg > 0.0), second.0.flip()];
         let w = st.wire(&lp)?;
         let sf = st.face(s, &[w], 0.0)?;
         st.op_gen(op, e, sf)?;
@@ -807,11 +814,15 @@ pub fn cylinder(st: &mut Store, f: Frame, r: f64, h: f64) -> R<S> {
     if !(pos(r) && pos(h)) {
         return fail(Code::Degenerate, NONE, r.min(h));
     }
-    let v = st.vertex(f.to_world([r, 0.0, 0.0]), 0.0)?;
-    let e = arc_edge(st, f, r, 0.0, TAU, v, v)?;
-    let w = st.wire(&[e])?;
-    let face = planar_face(st, &[w])?;
+    let face = disk(st, f, r, f.to_world([r, 0.0, 0.0]))?;
     extrude(st, face, scale(f.z, h))
+}
+
+/// Disk of radius r about a frame's origin, its one vertex at `start` (on the x axis).
+pub fn disk(st: &mut Store, f: Frame, r: f64, start: V3) -> R<S> {
+    let v = st.vertex(start, 0.0)?;
+    let circle = arc_edge(st, f, r, 0.0, TAU, v, v)?;
+    flat_face(st, &[circle])
 }
 
 /// Profile in the frame's (x, z) half-plane, revolved a full turn about f.z.
@@ -854,9 +865,7 @@ pub fn torus(st: &mut Store, f: Frame, big: f64, r: f64) -> R<S> {
     if !(pos(big) && pos(r)) || r >= big {
         return fail(Code::Degenerate, NONE, big - r);
     }
-    let v = st.vertex(f.to_world([big + r, 0.0, 0.0]), 0.0)?;
-    let cf = Frame { o: f.to_world([big, 0.0, 0.0]), x: f.x, z: scale(f.y(), -1.0) };
-    let e = arc_edge(st, cf, r, 0.0, TAU, v, v)?;
-    let w = st.wire(&[e])?;
-    revolve_profile(st, f, w)
+    let tube = Frame { o: f.to_world([big, 0.0, 0.0]), x: f.x, z: scale(f.y(), -1.0) };
+    let face = disk(st, tube, r, f.to_world([big + r, 0.0, 0.0]))?;
+    revolve(st, face, f.o, f.z, TAU)
 }

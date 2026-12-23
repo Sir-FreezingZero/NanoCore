@@ -11,22 +11,33 @@ pub(crate) struct EUse {
     pub(crate) rev: bool,
 }
 
-/// The two faces of each edge in `solid` (oriented as in the solid).
-pub(super) fn edge_faces(st: &Store, solid: S, e: S) -> R<[EUse; 2]> {
+/// Every use of edge e by a face of `solid` (oriented as in the solid).
+fn uses_of(st: &Store, solid: S, e: S) -> Vec<EUse> {
     let mut out: Vec<EUse> = Vec::new();
-    for f in mass::face_uses(st, solid) {
-        for w in st.kids(f.fwd()) {
-            for x in st.kids(*w) {
-                if x.idx() == e.idx() {
-                    out.push(EUse { f, rev: x.rev() ^ w.rev() });
-                }
+    for &f in &mass::face_uses(st, solid) {
+        st.each_use(f, &mut |x| {
+            if x.idx() == e.idx() {
+                out.push(EUse { f, rev: x.rev() });
             }
-        }
+        });
     }
-    if out.len() != 2 || out[0].f.idx() == out[1].f.idx() {
-        return fail(Code::NotManifold, e.0, out.len() as f64);
+    out
+}
+
+/// The two faces of an edge in `solid`.
+pub(super) fn edge_faces(st: &Store, solid: S, e: S) -> R<[EUse; 2]> {
+    let uses = uses_of(st, solid, e);
+    match uses[..] {
+        [a, b] if a.f.idx() != b.f.idx() => Ok([a, b]),
+        _ => fail(Code::NotManifold, e.0, uses.len() as f64),
     }
-    Ok([out[0], out[1]])
+}
+
+/// A plane face's plane: its normal away from the material, and its height along that.
+pub(super) fn plane_of(st: &Store, f: S) -> Option<(V3, f64)> {
+    let Surf::Plane { f: p } = st.g.surfs[st.f[f.i()].s as usize] else { return None };
+    let n = if f.rev() { scale(p.z, -1.0) } else { p.z };
+    Some((n, dot(n, p.o)))
 }
 
 /// Outward normal and unit direction into the face (perpendicular to the edge, in the
@@ -34,8 +45,7 @@ pub(super) fn edge_faces(st: &Store, solid: S, e: S) -> R<[EUse; 2]> {
 pub(crate) fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
     let s = st.f[u.f.i()].s;
     let pc = st.pcurve(e, s).ok_or(Error::new(Code::Geometry, e.0, s as f64))?;
-    let c2 = if u.rev && pc[1] != NONE { pc[1] } else { pc[0] };
-    let q = eval::curve2(&st.g, c2, t);
+    let q = eval::curve2(&st.g, used_pcurve(pc, u.rev), t);
     let se = eval::surf(&st.g, s, q[0][0], q[0][1]);
     let mut n = unit(eval::normal(&se), 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 0.0))?;
     if u.f.rev() {
@@ -45,7 +55,7 @@ pub(crate) fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
     let left = [-d[1], d[0]];
     let w = add(scale(se.su, left[0]), scale(se.sv, left[1]));
     let tg = unit(eval::curve(&st.g, st.e[e.i()].c, t).d1, 1e-300).unwrap_or([0.0, 0.0, 1.0]);
-    let into = unit(sub(w, scale(tg, dot(w, tg))), 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 1.0))?;
+    let into = square_part(&w, &tg, 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 1.0))?;
     Ok((n, into))
 }
 
@@ -66,18 +76,9 @@ pub(super) fn leaving(st: &Store, e: S, t: f64) -> V3 {
     if t == ed.t[0] { d } else { scale(d, -1.0) }
 }
 
-/// Unit normal of a face's surface at the point nearest p.
-pub(super) fn normal_near(st: &Store, f: S, p: V3) -> Option<V3> {
-    let s = st.f[f.i()].s;
-    let (u, w, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
-    unit(eval::normal(&eval::surf(&st.g, s, u, w)), 1e-300)
-}
-
 /// The outward normal of face use f at its point nearest p.
 pub(super) fn face_normal(st: &Store, f: S, p: V3) -> Option<V3> {
-    let s = st.f[f.i()].s;
-    let (u, v, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
-    let n = unit(eval::normal(&eval::surf(&st.g, s, u, v)), 1e-300)?;
+    let n = st.g.normal_near(st.f[f.i()].s, p)?;
     Some(if f.rev() { scale(n, -1.0) } else { n })
 }
 
@@ -89,7 +90,7 @@ pub(super) fn continues(st: &Store, f: S, own: &[u32]) -> bool {
     own.iter().any(|&o| {
         let so = &st.g.surfs[st.f[o as usize].s as usize];
         match (sf, so) {
-            (Surf::Plane { f: a }, Surf::Plane { f: b }) => len(cross(a.z, b.z)) <= 1e-9 && abs(dot(sub(b.o, a.o), a.z)) <= tol,
+            (Surf::Plane { f: a }, Surf::Plane { f: b }) => cross_len(&a.z, &b.z) <= 1e-9 && abs(dot(sub(b.o, a.o), a.z)) <= tol,
             _ => crate::heal::same_domain(sf, so, tol),
         }
     })
@@ -100,10 +101,10 @@ pub(super) fn one_surface(st: &Store, solid: S, f: S) -> Vec<S> {
     let mut out: Vec<S> = alloc::vec![f];
     let mut i = 0;
     while i < out.len() {
-        for border in st.explore(out[i], Kind::Edge) {
+        for &border in &st.explore(out[i], Kind::Edge) {
             if not_an_edge(st, solid, border) {
-                for g in mass::face_uses(st, solid) {
-                    if !out.iter().any(|x| x.idx() == g.idx()) && st.explore(g, Kind::Edge).iter().any(|x| x.idx() == border.idx()) {
+                for &g in &mass::face_uses(st, solid) {
+                    if !holds(&out, g) && st.touches(g, border) {
                         out.push(g);
                     }
                 }
@@ -121,24 +122,12 @@ pub(super) fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
     if st.e[e.i()].c == NONE {
         return true;
     }
-    // the faces using it (one walk over the faces' wires, as edge_faces)
-    let mut us: Vec<EUse> = Vec::new();
-    for f in mass::face_uses(st, solid) {
-        for w in st.kids(f.fwd()) {
-            for x in st.kids(*w) {
-                if x.idx() == e.idx() {
-                    us.push(EUse { f, rev: x.rev() ^ w.rev() });
-                }
-            }
-        }
-    }
-    if us.len() == 1 || (us.len() == 2 && us[0].f.idx() == us[1].f.idx()) {
-        return true;
-    }
-    if us.len() != 2 {
-        return false;
-    }
-    let u = [us[0], us[1]];
+    let u = match uses_of(st, solid, e)[..] {
+        [_] => return true,
+        [a, b] if a.f.idx() == b.f.idx() => return true,
+        [a, b] => [a, b],
+        _ => return false,
+    };
     let ed = st.e[e.i()];
     [0.25, 0.5, 0.75].iter().all(|k| {
         let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k;
@@ -147,6 +136,11 @@ pub(super) fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
             _ => false,
         }
     })
+}
+
+/// The edges of a solid that are edges between two faces to round (not `not_an_edge`).
+pub(super) fn real_edges(st: &Store, solid: S) -> Vec<S> {
+    only(&st.explore(solid, Kind::Edge), &|e| !not_an_edge(st, solid, e))
 }
 
 /// The selection grown along tangent chains (as OCCT does): an edge that continues a
@@ -160,19 +154,19 @@ pub(super) fn tangent_chains(st: &Store, solid: S, edges: &[S]) -> R<Vec<S>> {
 /// stage's selection goes on along the first stage's new arcs, not into edges the input
 /// solid had, which were not tangent to the selection there).
 pub(super) fn tangent_chains_from(st: &Store, solid: S, edges: &[S], from: u32) -> R<Vec<S>> {
-    let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| st.e[e.i()].c != NONE).collect();
+    let all = only(&st.explore(solid, Kind::Edge), &|e| st.e[e.i()].c != NONE);
     let mut sel: Vec<S> = edges.iter().map(|e| e.fwd()).collect();
     let mut k = 0;
     while k < sel.len() {
         let e = sel[k];
         k += 1;
         let ed = st.e[e.i()];
-        let fe: Vec<u32> = edge_faces(st, solid, e)?.iter().map(|u| u.f.idx()).collect();
+        let fe = edge_faces(st, solid, e)?.map(|u| u.f.idx());
         for (end, t) in [(ed.v[0], ed.t[0]), (ed.v[1], ed.t[1])] {
             let d = leaving(st, e, t);
             for &o in &all {
                 let od = st.e[o.i()];
-                if sel.iter().any(|x| x.idx() == o.idx()) || !od.v.contains(&end) || od.c < from || not_an_edge(st, solid, o) {
+                if holds(&sel, o) || !od.v.contains(&end) || od.c < from || not_an_edge(st, solid, o) {
                     continue;
                 }
                 // (going on, not back: at a cusp two edges leave the vertex the same way)
@@ -203,12 +197,12 @@ pub(super) fn curves_of(st: &Store, es: &[S]) -> Vec<(u32, [f64; 2])> {
 pub(super) fn refind(st: &Store, solid: S, geo: &[(u32, [f64; 2])], rad: f64) -> Vec<S> {
     let tol = 1e-7 * (1.0 + rad);
     let mut next: Vec<S> = Vec::new();
-    for e in st.explore(solid, Kind::Edge) {
+    for &e in &st.explore(solid, Kind::Edge) {
         let ed = st.e[e.i()];
         if ed.c == NONE {
             continue;
         }
-        let ps = [0.2, 0.5, 0.8].map(|k| eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * k));
+        let ps = [0.2, 0.5, 0.8].map(|k| st.point_along(&ed, k));
         let on = geo.iter().any(|(c, t)| ps.iter().all(|p| {
             let (u, d) = eval::project_curve(&st.g, *c, t[0], t[1], *p);
             d <= tol && u >= min(t[0], t[1]) - 1e-9 && u <= max(t[0], t[1]) + 1e-9

@@ -14,7 +14,7 @@
 //!   (profile edge, spine edge). A straight spine (fixed or Frenet) is an exact
 //!   extrusion and a circular one (Frenet) an exact revolution.
 
-use crate::build::{self, oriented_shell, planar_face};
+use crate::build::{self, bytes, oriented_shell, planar_face};
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
 use crate::fit::{self, Hc};
@@ -22,22 +22,18 @@ use crate::geom::{Curve, Surf};
 use crate::isect;
 use crate::lineage::H;
 use crate::math::*;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{backwards, Kind, Store, S};
 use alloc::vec::Vec;
 
-fn bytes(v: &[f64]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+/// A wire's edges in the order and sense it runs through them.
+fn walked(st: &Store, w: S) -> Vec<S> {
+    if w.rev() { backwards(st.kids(w)) } else { st.kids(w).to_vec() }
 }
 
 /// Curves of a wire's edges in traversal order, with the edges' tags.
 fn wire_hcs(st: &Store, w: S) -> R<(Vec<Hc>, Vec<u32>)> {
-    let mut es: Vec<S> = st.kids(w).to_vec();
-    if w.rev() {
-        es.reverse();
-        es.iter_mut().for_each(|e| *e = e.flip());
-    }
     let (mut o, mut tags) = (Vec::new(), Vec::new());
-    for e in es {
+    for e in walked(st, w) {
         let ed = st.e[e.i()];
         if ed.c == NONE {
             continue;
@@ -104,7 +100,7 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
     let mut faces = Vec::new();
     for g in 0..breaks.len() - 1 {
         let (b0, b1) = (breaks[g], breaks[g + 1]);
-        let t = &v[b0..=b1];
+        let (v0, v1) = (v[b0], v[b1]);
         // pieces between C0 joints are interpolated separately and joined (knot
         // multiplicity q at a joint)
         let mut cuts = alloc::vec![b0];
@@ -119,7 +115,10 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
             let n = secs[b0][j].n();
             let (mut kv, mut rows) = (Vec::new(), Vec::new());
             for (pi, w) in cuts.windows(2).enumerate() {
-                let pts: Vec<f64> = (w[0]..=w[1]).flat_map(|k| secs[k][j].cw.clone()).collect();
+                let mut pts: Vec<f64> = Vec::new();
+                for sec in &secs[w[0]..=w[1]] {
+                    pts.extend_from_slice(&sec[j].cw);
+                }
                 let (k, r) = fit::interpolate(&v[w[0]..=w[1]], &pts, 4 * n, q)?;
                 if pi == 0 {
                     (kv, rows) = (k, r);
@@ -165,23 +164,19 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
                 let ws: Vec<f64> = (0..m).map(|r| w[i * m + r]).collect();
                 st.g.nurbs_curve((kv.len() - m - 1) as u32, &ps, if rat { Some(&ws) } else { None }, &kv)
             };
-            // (a line runs by length from the bottom; a spline column by v)
-            let range = |st: &Store, c: u32, i: usize| -> [f64; 2] {
-                if matches!(st.g.curves[c as usize], Curve::Line { .. }) { [0.0, dist(cps[i * m], cps[i * m + 1])] } else { [t[0], t[t.len() - 1]] }
+            // the side edge in control column i, at end `end` of the section edges
+            let side_edge = |st: &mut Store, i: usize, end: usize| -> R<S> {
+                let c = col(st, i)?;
+                // (a line runs by length from the bottom; a spline column by v)
+                let r = if matches!(st.g.curves[c as usize], Curve::Line { .. }) { [0.0, dist(cps[i * m], cps[i * m + 1])] } else { [v0, v1] };
+                st.edge(c, r[0], r[1], ev[g][j].pick(st, end), ev[g + 1][j].pick(st, end), 0.0)
             };
-            let c0 = col(st, 0)?;
-            let r0 = range(st, c0, 0);
-            let e = st.edge(c0, r0[0], r0[1], ev[g][j].pick(st, 0), ev[g + 1][j].pick(st, 0), 0.0)?;
-            side.push(e);
+            side.push(side_edge(st, 0, 0)?);
             if j == ne - 1 && !cl {
-                let c1 = col(st, n - 1)?;
-                let r1 = range(st, c1, n - 1);
-                let e = st.edge(c1, r1[0], r1[1], ev[g][j].pick(st, 1), ev[g + 1][j].pick(st, 1), 0.0)?;
-                side.push(e);
+                side.push(side_edge(st, n - 1, 1)?);
             }
             surf.push(s);
         }
-        let _ = tol;
         for j in 0..ne {
             let s = surf[j];
             let (l0, l1) = (side[j], side[(j + 1) % nv]);
@@ -205,7 +200,6 @@ fn skin(st: &mut Store, secs: &mut [Vec<Hc>], v: &[f64], breaks: &[usize], joint
                 faces.push(st.face(s, &[w], 0.0)?);
                 continue;
             }
-            let (v0, v1) = (t[0], t[t.len() - 1]);
             let pb = pc(st, e0, [0.0, v0], [1.0, v0])?;
             let pt = pc(st, e1, [0.0, v1], [1.0, v1])?;
             let pl = pc(st, l0, [0.0, v0], [0.0, v1])?;
@@ -272,6 +266,15 @@ fn rollback<T>(st: &mut Store, mark: crate::topo::Mark, r: R<T>) -> R<T> {
 
 // ------------------------------------------------------------------ loft
 
+/// Where the curves start.
+fn starts(hs: &[Hc]) -> Vec<V3> {
+    let mut out = Vec::new();
+    for h in hs {
+        out.push(h.point(0.0));
+    }
+    out
+}
+
 fn centroid(hs: &[Hc]) -> V3 {
     let mut c = [0.0; 3];
     for h in hs {
@@ -312,7 +315,7 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     }
     // split single closed conics to the edge count of a reference section
     let ri = secs.iter().position(|s| s.len() == k).unwrap();
-    let rv: Vec<V3> = secs[ri].iter().map(|h| h.point(0.0)).collect();
+    let rv = starts(&secs[ri]);
     let rc = centroid(&secs[ri]);
     for (i, &w) in wires.iter().enumerate() {
         if secs[i].len() == k {
@@ -352,17 +355,23 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     if cl {
         for i in 1..secs.len() {
             let (c0, c1) = (centroid(&secs[i - 1]), centroid(&secs[i]));
-            let p0: Vec<V3> = secs[i - 1].iter().map(|h| sub(h.point(0.0), c0)).collect();
+            let p0 = starts(&secs[i - 1]);
             let mut best = (f64::MAX, 0usize, false);
             // the section run the other way: curves in reverse order, each reversed
-            let back = |v: &[Hc]| -> Vec<Hc> { v.iter().rev().map(|h| h.rev()).collect() };
+            let back = |v: &[Hc]| {
+                let mut out: Vec<Hc> = Vec::new();
+                for h in v.iter().rev() {
+                    out.push(h.rev());
+                }
+                out
+            };
             for rev in [false, true] {
                 let cand = if rev { back(&secs[i]) } else { secs[i].clone() };
-                let starts: Vec<V3> = cand.iter().map(|h| h.point(0.0)).collect();
+                let p1 = starts(&cand);
                 for r in 0..k {
                     let mut d = 0.0;
                     for j in 0..k {
-                        d += dist(p0[j], sub(starts[(j + r) % k], c1));
+                        d += dist(sub(p0[j], c0), sub(p1[(j + r) % k], c1));
                     }
                     if d < best.0 - 1e-12 {
                         best = (d, r, rev);
@@ -389,7 +398,9 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     let m = secs.len();
     let breaks: Vec<usize> = if ruled { (0..m).collect() } else { alloc::vec![0, m - 1] };
     let mut prm = alloc::vec![ruled as u8 as f64, solid as u8 as f64];
-    prm.extend(wires.iter().map(|w| w.0 as f64));
+    for w in wires {
+        prm.push(w.0 as f64);
+    }
     let op = st.op_begin(3, &bytes(&prm), wires);
     let sk = skin(st, &mut secs, &v, &breaks, &[], if ruled { 1 } else { 3 }, cl)?;
     // lineage: each face from its first section's edge; section edges from their edges
@@ -476,7 +487,7 @@ impl Framer {
                 for e in 0..n {
                     let (_, p1, p2) = sp.eval(st, e, 0.0);
                     let t = unit(p1, 1e-300).ok_or(Error::new(Code::Degenerate, NONE, 22.0))?;
-                    let cn = unit(sub(carried, scale(t, dot(carried, t))), 1e-9).ok_or(Error::new(Code::Degenerate, NONE, 23.0))?;
+                    let cn = square_part(&carried, &t, 1e-9).ok_or(Error::new(Code::Degenerate, NONE, 23.0))?;
                     if sp.line(st, e) {
                         fr.corr.push((1.0, 0.0, cn));
                     } else {
@@ -488,7 +499,7 @@ impl Framer {
                 }
             }
             Mode::Guide(g) => {
-                for e in st.explore(g, Kind::Edge) {
+                for &e in &st.explore(g, Kind::Edge) {
                     let ed = st.e[e.i()];
                     fr.guide.push((ed.c, ed.t[0], ed.t[1]));
                 }
@@ -568,21 +579,14 @@ pub fn sweep(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
 }
 
 fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
-    let mut uses: Vec<S> = if spine.kind() == Kind::Edge { alloc::vec![spine] } else { st.kids(spine).to_vec() };
-    if spine.rev() && spine.kind() == Kind::Wire {
-        uses.reverse();
-        uses.iter_mut().for_each(|e| *e = e.flip());
+    let uses = if spine.kind() == Kind::Edge { alloc::vec![spine] } else { walked(st, spine) };
+    let mut sp = Spine { es: Vec::new() };
+    for e in uses {
+        let ed = st.e[e.i()];
+        if ed.c != NONE {
+            sp.es.push((ed.c, ed.t[e.rev() as usize], ed.t[!e.rev() as usize]));
+        }
     }
-    let sp = Spine {
-        es: uses
-            .iter()
-            .filter(|e| st.e[e.i()].c != NONE)
-            .map(|e| {
-                let ed = st.e[e.i()];
-                if e.rev() { (ed.c, ed.t[1], ed.t[0]) } else { (ed.c, ed.t[0], ed.t[1]) }
-            })
-            .collect(),
-    };
     if sp.es.is_empty() {
         return fail(Code::Degenerate, spine.0, 0.0);
     }
@@ -619,7 +623,10 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
     fr.gprev = (0, f64::NAN);
     let _ = fr.frame(st, &sp, 0, 0.0)?;
     // stations per spine edge, doubled until mid-stations agree with the exact sweep
-    let ncp: usize = loops.iter().flatten().map(|h| h.n()).sum();
+    let mut ncp = 0;
+    for l in &loops {
+        l.iter().for_each(|h| ncp += h.n());
+    }
     let mut xs_all: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
     for e in 0..sp.es.len() {
         // base partition at the spine curve's knots (its frame is only piecewise smooth)
@@ -655,15 +662,20 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
                     let p = sp.eval(st, e, x).0;
                     let map = section_map(&f0, p0, &f, p);
                     let mut q = Vec::with_capacity(3 * ncp);
-                    for h in loops.iter().flatten() {
-                        for i in 0..h.n() {
-                            q.extend(map(h.cp(i).0));
+                    for l in &loops {
+                        for h in l {
+                            for i in 0..h.n() {
+                                q.extend_from_slice(&map(h.cp(i).0));
+                            }
                         }
                     }
                     pts.push(q);
                 }
-                let st_t: Vec<f64> = xs.iter().step_by(2).copied().collect();
-                let st_p: Vec<f64> = pts.iter().step_by(2).flatten().copied().collect();
+                let (mut st_t, mut st_p): (Vec<f64>, Vec<f64>) = Default::default();
+                for i in (0..xs.len()).step_by(2) {
+                    st_t.push(xs[i]);
+                    st_p.extend_from_slice(&pts[i]);
+                }
                 let (kn, c) = fit::interpolate(&st_t, &st_p, 3 * ncp, 3)?;
                 let pd = kn.len() - c.len() / (3 * ncp) - 1;
                 let mut err: f64 = 0.0;
@@ -728,14 +740,12 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
     let ctol = st.tol.lin * 10.0;
     for (li, mut secs) in secs_per_loop.into_iter().enumerate() {
         let cl = closed(&loops[li], ctol);
-        let nf0 = faces.len();
         let sk = skin(st, &mut secs, &v, &breaks, &joints, 3, cl)?;
         let k = loops[li].len();
         for (i, f) in sk.faces.iter().enumerate() {
             let (a, b) = (all_tags[li][i % k], st.f[f.i()].tag);
             st.op_rec(op, H::Generated, a, b)?;
         }
-        let _ = nf0;
         faces.extend(sk.faces);
         caps[0].push(sk.first);
         caps[1].push(sk.last);

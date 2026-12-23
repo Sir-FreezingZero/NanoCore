@@ -19,7 +19,7 @@
 //! History: each fillet / chamfer face is Generated from its edge; the edge is Deleted;
 //! trimmed faces are Modified.
 
-use crate::boolean::{boolean, classify, classify_all, finfo, in_face, interior_uvs, Op};
+use crate::boolean::{boolean, boolean_on, classify, classify_all, finfo, in_face, inner_point, Op};
 use crate::build;
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
@@ -27,7 +27,7 @@ use crate::geom::{Curve, Surf};
 use crate::lineage::H;
 use crate::mass;
 use crate::math::*;
-use crate::topo::{Edge, Kind, Store, S};
+use crate::topo::{backwards, holds, ids, only, used_pcurve, Edge, Kind, Store, S};
 use crate::xform::Tr;
 use alloc::vec::Vec;
 
@@ -83,10 +83,7 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     for &e in edges.iter().chain(refs) {
         st.chk(e, Some(if refs.contains(&e) && !edges.contains(&e) { Kind::Face } else { Kind::Edge }))?;
     }
-    let size = {
-        let bb = mass::bbox(st, solid)?;
-        dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]])
-    };
+    let size = diagonal(&mass::bbox(st, solid)?);
     let rad = match b {
         Blend::Fillet(r) => r,
         Blend::Chamfer(a, c) => max(a, c),
@@ -155,12 +152,12 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
 /// The solid a blend made, if the edges are gone and the edges of no new face cross (the
 /// blend ran into others it does not know of).
 fn sound(st: &Store, solid: S, edges: &[S], r: S) -> R<S> {
-    let there = st.explore(r, Kind::Edge);
-    if let Some(e) = edges.iter().find(|e| there.iter().any(|x| st.e[x.i()].tag == st.e[e.i()].tag)) {
+    let there = st.tags(&st.explore(r, Kind::Edge));
+    if let Some(e) = edges.iter().find(|e| there.contains(&st.tag(**e))) {
         return fail(Code::Unsupported, e.0, 8.0);
     }
-    let old: Vec<u32> = st.explore(solid, Kind::Face).iter().map(|f| f.idx()).collect();
-    for f in st.explore(r, Kind::Face) {
+    let old = ids(&st.explore(solid, Kind::Face));
+    for &f in &st.explore(r, Kind::Face) {
         if !old.contains(&f.idx()) {
             let us = mass::uses(st, f)?;
             if let Some(d) = crate::valid::crossed(st, f, &us).next() {
@@ -190,12 +187,11 @@ fn sectioned(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f
 /// apart and independent, so the free-form ones go first and the others follow on the
 /// result. Returns (free-form edges, the others), or None when not of that kind.
 fn apart(st: &Store, solid: S, edges: &[S]) -> Option<(Vec<S>, Vec<S>)> {
-    let free = |e: S| edge_faces(st, solid, e).and_then(|u| section(st, e.fwd(), &u)).is_err();
-    let (f, s): (Vec<S>, Vec<S>) = edges.iter().partition(|e| free(**e));
+    let (f, s): (Vec<S>, Vec<S>) = edges.iter().partition(|e| is_free(st, solid, **e));
     if f.is_empty() || s.is_empty() {
         return None;
     }
-    let vs = |es: &[S]| -> Option<Vec<u32>> { Some(tangent_chains(st, solid, es).ok()?.iter().flat_map(|e| st.e[e.i()].v).collect()) };
+    let vs = |es: &[S]| -> Option<Vec<u32>> { Some(st.ends_of(&tangent_chains(st, solid, es).ok()?)) };
     let (vf, vsec) = (vs(&f)?, vs(&s)?);
     if vf.iter().any(|v| vsec.contains(v)) {
         return None;
@@ -203,13 +199,18 @@ fn apart(st: &Store, solid: S, edges: &[S]) -> Option<(Vec<S>, Vec<S>)> {
     Some((f, s))
 }
 
+/// Whether an edge has no constant section (neither straight nor a circle about an axis of its
+/// faces).
+fn is_free(st: &Store, solid: S, e: S) -> bool {
+    edge_faces(st, solid, e).and_then(|u| section(st, e.fwd(), &u)).is_err()
+}
+
 /// Fillets along free-form edges (neither straight nor circles with a constant section):
 /// when every treated edge is one, each closed chain of them between two faces is rounded
 /// by the rolling ball (crate::rollball). None when the selection is not of that kind.
 fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: f64) -> Option<R<S>> {
     let grown = tangent_chains(st, solid, edges).ok()?;
-    let free = |st: &Store, sol: S, e: S| edge_faces(st, sol, e).and_then(|u| section(st, e.fwd(), &u)).map_or(true, |_| false);
-    if !crate::rollball::FORCE.load(core::sync::atomic::Ordering::Relaxed) && !grown.iter().all(|e| free(st, solid, *e)) {
+    if !crate::rollball::FORCE.load(core::sync::atomic::Ordering::Relaxed) && !grown.iter().all(|e| is_free(st, solid, *e)) {
         return None;
     }
     // chains: connected components, apart at pinches (where an edge's two faces are
@@ -232,10 +233,11 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: 
         let mut k = 0;
         while k < comp.len() {
             let ce = comp[k];
-            let v: Vec<u32> = st.e[ce.i()].v.into_iter().filter(|&x| !pinched(st, ce, x)).collect();
+            let v = st.e[ce.i()].v;
+            let on = v.map(|x| !pinched(st, ce, x));
             let mut j = 0;
             while j < left.len() {
-                if st.e[left[j].i()].v.iter().any(|x| v.contains(x)) {
+                if (0..2).any(|k| on[k] && st.e[left[j].i()].v.contains(&v[k])) {
                     comp.push(left.remove(j));
                 } else {
                     j += 1;
@@ -247,7 +249,7 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: 
     }
     // (a chamfer's loops only: an open chain is cut with tools)
     let round = |st: &Store, c: &Vec<S>| {
-        let vs: Vec<u32> = c.iter().flat_map(|e| st.e[e.i()].v).collect();
+        let vs = st.ends_of(c);
         vs.iter().all(|v| vs.iter().filter(|x| *x == v).count() == 2)
     };
     if !matches!(b, Blend::Fillet(_)) && !comps.iter().all(|c| round(st, c)) {
@@ -258,7 +260,7 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: 
         let r_ = (|| {
             let mut uses = edge_faces(st, cur, comp[0])?;
             // (the face the first distance is on first)
-            if edges.iter().zip(refs).any(|(e, f)| f.idx() == uses[1].f.idx() && comp.iter().any(|c| c.idx() == e.idx())) {
+            if edges.iter().zip(refs).any(|(e, f)| f.idx() == uses[1].f.idx() && holds(&comp, *e)) {
                 uses.swap(0, 1);
             }
             for e in &comp {
@@ -294,18 +296,18 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
         let uses = edge_faces(st, solid, e).ok()?;
         conv.push((e, section(st, e.fwd(), &uses).ok()?.convex));
     }
-    let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| !not_an_edge(st, solid, *e)).collect();
+    let all = real_edges(st, solid);
     let mut odd_kind: Option<bool> = None;
-    let mut vs: Vec<u32> = conv.iter().flat_map(|(e, _)| st.e[e.i()].v).collect();
-    crate::math::sort_by(&mut vs, |a, b| a < b);
-    vs.dedup();
+    let mut vs = st.ends_of(edges);
+    sort_dedup(&mut vs);
     for v in vs {
-        let at: Vec<&(S, bool)> = conv.iter().filter(|(e, _)| st.e[e.i()].v.contains(&v)).collect();
+        let mut at = conv.clone();
+        at.retain(|(e, _)| st.e[e.i()].v.contains(&v));
         let cx = at.iter().filter(|x| x.1).count();
         if cx == 0 || cx == at.len() {
             continue;
         }
-        let degree = all.iter().filter(|e| st.e[e.i()].v.contains(&v)).count();
+        let degree = st.edges_at(&all, v).len();
         // (two treated edges only for fillets: the base then runs on along the corner's
         // arc into a face tangent to it; a chamfer's base would end on the other chamfer's
         // narrow face, its fill reaching past that face)
@@ -326,8 +328,8 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
                 let u = edge_faces(st, solid, x).ok()?;
                 let ed = st.e[x.i()];
                 let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { return Some(false) };
-                let third = mass::face_uses(st, solid).into_iter().find(|f| f.idx() != u[0].f.idx() && f.idx() != u[1].f.idx() && st.explore(*f, Kind::Vertex).iter().any(|y| y.idx() == v) && !continues(st, *f, &[u[0].f.idx(), u[1].f.idx()]))?;
-                Some(matches!(st.g.surfs[st.f[third.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9))
+                let third = mass::face_uses(st, solid).into_iter().find(|f| f.idx() != u[0].f.idx() && f.idx() != u[1].f.idx() && st.touches(*f, S::new(Kind::Vertex, v)) && !continues(st, *f, &[u[0].f.idx(), u[1].f.idx()]))?;
+                Some(matches!(st.g.surfs[st.f[third.i()].s as usize], Surf::Plane { f: pf } if cross_len(&pf.z, &d) <= 1e-9))
             };
             match (square(at[0].0)?, square(at[1].0)?) {
                 (true, false) => kind = at[0].1,
@@ -344,7 +346,8 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
     // the whole kind first (all a pocket's concave edges, all a boss's convex ones), so the
     // stages agree at every corner
     let k = odd_kind?;
-    let first: Vec<S> = conv.iter().filter(|x| x.1 == k).map(|x| x.0).collect();
+    conv.retain(|x| x.1 == k);
+    let first: Vec<S> = conv.iter().map(|x| x.0).collect();
     if first.is_empty() || first.len() == edges.len() {
         None
     } else {
@@ -355,10 +358,10 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
 /// Round `first`, then the rest: each remaining edge is found again in the result as the
 /// edges lying along it (trimmed by the first blends); tangent chains add the new arcs.
 fn staged(st: &mut Store, solid: S, edges: &[S], first: &[S], b: Blend, rad: f64) -> R<S> {
-    let rest: Vec<S> = edges.iter().filter(|e| !first.iter().any(|x| x.idx() == e.idx())).copied().collect();
+    let rest = only(edges, &|e| !holds(first, e));
     // the rest's tangent chains in the solid as given (the second stage then grows only
     // along the first stage's new arcs)
-    let rest: Vec<S> = tangent_chains(st, solid, &rest)?.into_iter().filter(|e| !first.iter().any(|x| x.idx() == e.idx())).collect();
+    let rest = only(&tangent_chains(st, solid, &rest)?, &|e| !holds(first, e));
     let geo = curves_of(st, &rest);
     let from = st.g.curves.len() as u32;
     let r1 = match direct(st, solid, first, b, &[], 0) {

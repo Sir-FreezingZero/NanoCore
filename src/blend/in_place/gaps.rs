@@ -80,7 +80,7 @@ pub(super) fn curve_gap(st: &Store, z: S, e: S, tol: f64) -> Option<f64> {
     // line, or through both centres)
     let foot = |c: u32, r: [f64; 2], p: V3| eval::project_curve(g, c, r[0], r[1], p).1;
     let mut m = f64::INFINITY;
-    for (a, b) in [(zd, ed), (ed, zd)] {
+    for (a, b) in [(&zd, &ed), (&ed, &zd)] {
         for t in a.t {
             m = min(m, foot(b.c, b.t, eval::curve_pt(g, a.c, t)));
         }
@@ -92,14 +92,14 @@ pub(super) fn curve_gap(st: &Store, z: S, e: S, tol: f64) -> Option<f64> {
         (Some((f, r)), None) | (None, Some((f, r))) => {
             let (l, c) = if circ(zd.c).is_none() { (zc, ec) } else { (ec, zc) };
             let Curve::Line { o, d } = g.curves[l.0 as usize] else { return None };
-            if let Some(u) = unit(sub(madd(o, d, dot(sub(f.o, o), d)), f.o), 1e-300) {
+            if let Some(u) = toward(&f.o, &madd(o, d, dot(sub(f.o, o), d))) {
                 for sg in [1.0, -1.0] {
                     pairs.push((madd(f.o, u, sg * r), c, l));
                 }
             }
         }
         (Some((f1, r1)), Some((f2, r2))) => {
-            if let Some(u) = unit(sub(f2.o, f1.o), 1e-300) {
+            if let Some(u) = toward(&f1.o, &f2.o) {
                 for sg in [1.0, -1.0] {
                     pairs.push((madd(f1.o, u, sg * r1), zc, ec));
                     pairs.push((madd(f2.o, u, sg * r2), ec, zc));
@@ -173,7 +173,7 @@ pub(super) fn in_strip(st: &Store, z: S, o: V3, d: V3, l: [f64; 2], w: V3, reach
 
 /// The range of an edge's box along direction z, from o.
 pub(super) fn span_along(st: &Store, x: S, o: V3, z: V3) -> [f64; 2] {
-    let mut b = [f64::INFINITY, f64::INFINITY, f64::INFINITY, -f64::INFINITY, -f64::INFINITY, -f64::INFINITY];
+    let mut b = NO_BOX;
     mass::edge_box(st, x, &mut b);
     let mut span = [f64::INFINITY, -f64::INFINITY];
     for c in 0..8 {

@@ -42,7 +42,7 @@ impl Sewing<'_> {
 
     fn merge_vertices(&mut self) {
         for f in self.faces {
-            for v in self.st.explore(*f, Kind::Vertex) {
+            for &v in &self.st.explore(*f, Kind::Vertex) {
                 if self.canon.get(v.idx()).is_some() {
                     continue;
                 }
@@ -64,7 +64,7 @@ impl Sewing<'_> {
     fn find_junctions(&mut self) -> R<()> {
         let mut seen = IdMap::new(64);
         for f in self.faces {
-            for e in self.st.explore(*f, Kind::Edge) {
+            for &e in &self.st.explore(*f, Kind::Edge) {
                 let ed = self.st.e[e.i()];
                 if !seen.insert(e.idx(), 1) || ed.c == NONE {
                     continue;
@@ -87,7 +87,7 @@ impl Sewing<'_> {
                     }
                 }
                 if !on.is_empty() {
-                    crate::math::sort_by(&mut on, |x, y| x.0 < y.0);
+                    sort_places(&mut on);
                     self.junctions.push((e.idx(), on));
                 }
             }
@@ -97,7 +97,7 @@ impl Sewing<'_> {
 
     fn merge_edges(&mut self) -> R<()> {
         for f in self.faces {
-            for e in self.st.explore(*f, Kind::Edge) {
+            for &e in &self.st.explore(*f, Kind::Edge) {
                 if self.merged.get(e.idx()).is_some() || self.pieces.iter().any(|x| x.0 == e.idx()) {
                     continue;
                 }
@@ -136,13 +136,12 @@ impl Sewing<'_> {
         let ed = self.st.e[e.i()];
         let [a, b] = ed.v.map(|v| self.vertex(v));
         let key = (a.min(b) as u64) << 32 | a.max(b) as u64;
-        let middle = |st: &Store, ed: &Edge| eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
-        let m = middle(self.st, &ed);
+        let m = self.st.middle_of(&ed);
         let known = self.edges.iter().find(|r| r.0 == key && dist(r.2, m) <= self.tol + ed.tol + self.st.e[r.1.i()].tol).map(|r| r.1);
         let new = match known {
             Some(c) => {
                 let cd = self.st.e[c.i()];
-                let d = dist(middle(self.st, &cd), m);
+                let d = dist(self.st.middle_of(&cd), m);
                 if d > cd.tol {
                     self.st.set_tol(c, d * 1.01);
                 }
@@ -177,7 +176,7 @@ impl Sewing<'_> {
                     continue;
                 };
                 changed = true;
-                if e.rev() { uses.extend(pieces.iter().rev().map(|p| p.flip())) } else { uses.extend(pieces) }
+                uses.extend_from_slice(&if e.rev() { backwards(pieces) } else { pieces.clone() });
             }
             let mut edges = Vec::new();
             for e in uses {
@@ -206,7 +205,7 @@ impl Sewing<'_> {
     fn shrunk(&self, e: S) -> bool {
         let ed = self.st.e[e.i()];
         let [a, b] = ed.v.map(|v| self.vertex(v));
-        ed.c != NONE && ed.v[0] != ed.v[1] && a == b && dist(eval::curve_pt(&self.st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])), self.st.v[a as usize].p) <= self.tol
+        ed.c != NONE && ed.v[0] != ed.v[1] && a == b && dist(self.st.middle_of(&ed), self.st.v[a as usize].p) <= self.tol
     }
 
     /// Gives the edge `new` that takes the place of `old` its pcurves on that one's surface s.
@@ -225,7 +224,10 @@ impl Sewing<'_> {
             // the old one's
             let mut pair = [NONE; 2];
             let mut projected = NONE;
-            for k in (0..2).filter(|&k| lifts[k] != NONE) {
+            for k in 0..2 {
+                if lifts[k] == NONE {
+                    continue;
+                }
                 pair[k] = match carry(self.st, new.fwd(), s, lifts[k], old, same, self.tol)? {
                     Some(c) => c,
                     None => {
@@ -234,8 +236,7 @@ impl Sewing<'_> {
                         }
                         let want = eval::curve2_pt(&self.st.g, lifts[k], od.t[!same as usize]);
                         let is = eval::curve2_pt(&self.st.g, projected, nd.t[0]);
-                        let by = [0, 1].map(|j| if period[j] > 0.0 { period[j] * round((want[j] - is[j]) / period[j]) } else { 0.0 });
-                        crate::pcurve::shifted(&mut self.st.g, projected, by)?
+                        crate::pcurve::shifted(&mut self.st.g, projected, whole_periods(period, is, want))?
                     }
                 };
             }
@@ -246,7 +247,7 @@ impl Sewing<'_> {
         // sides of a closed surface's seam, given as two edges), it is a seam, each direction
         // of use with its own pcurve
         let (Some(given), NONE) = (given, have[1]) else { return Ok(()) };
-        let lift = if old.rev() && given[1] != NONE { given[1] } else { given[0] };
+        let lift = used_pcurve(given, old.rev());
         if let Some(c) = carry(self.st, new.fwd(), s, lift, old, same, self.tol)? {
             let (a, b) = (eval::curve2_pt(&self.st.g, c, nd.t[0]), eval::curve2_pt(&self.st.g, have[0], nd.t[0]));
             if (0..2).any(|k| abs(a[k] - b[k]) > if period[k] > 0.0 { 0.5 * period[k] } else { 1e-6 * (1.0 + abs(a[k]) + abs(b[k])) }) {
@@ -260,10 +261,13 @@ impl Sewing<'_> {
 /// Raises a face's tolerances: an edge covers its pcurves, a vertex covers its edges.
 fn cover(st: &mut Store, f: S) {
     let s = st.f[f.i()].s;
-    for e in st.explore(f, Kind::Edge) {
+    for &e in &st.explore(f, Kind::Edge) {
         let ed = st.e[e.i()];
         let mut off: f64 = 0.0;
-        for c in st.pcurve(e, s).into_iter().flatten().filter(|c| *c != NONE) {
+        for c in st.pcurve(e, s).unwrap_or([NONE; 2]) {
+            if c == NONE {
+                continue;
+            }
             for k in 0..17 {
                 let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 16.0;
                 let q = eval::curve2_pt(&st.g, c, t);
@@ -287,9 +291,11 @@ fn shells(st: &mut Store, faces: &[S]) -> R<S> {
     // (edge << 32 | face: sorted as numbers)
     let mut uses: Vec<u64> = Vec::new();
     for (i, f) in faces.iter().enumerate() {
-        for w in st.kids(f.fwd()) {
-            uses.extend(st.kids(*w).iter().filter(|e| st.e[e.i()].c != NONE).map(|e| (e.idx() as u64) << 32 | i as u64));
-        }
+        st.each_use(*f, &mut |e| {
+            if st.e[e.i()].c != NONE {
+                uses.push((e.idx() as u64) << 32 | i as u64);
+            }
+        });
     }
     sort_u64(&mut uses);
     let mut up: Vec<usize> = (0..faces.len()).collect();

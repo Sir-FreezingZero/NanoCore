@@ -11,12 +11,10 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
     for i in 0..n {
         for j in i + 1..n {
             for k in j + 1..n {
-                let (a, b, c) = (planes[i].0, planes[j].0, planes[k].0);
-                let det = dot(a, cross(b, c));
+                let (p, det) = common_point([planes[i], planes[j], planes[k]]);
                 if abs(det) < 1e-12 {
                     continue;
                 }
-                let p = scale(add(add(scale(cross(b, c), planes[i].1), scale(cross(c, a), planes[j].1)), scale(cross(a, b), planes[k].1)), 1.0 / det);
                 if planes.iter().all(|q| dot(q.0, p) <= q.1 + eps) && !pts.iter().any(|x| dist(*x, p) <= eps) {
                     pts.push(p);
                 }
@@ -30,7 +28,7 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
     let mut edges: Vec<((usize, usize), S)> = Vec::new();
     let mut faces = Vec::new();
     for (nrm, h) in planes {
-        let on: Vec<usize> = (0..pts.len()).filter(|&k| abs(dot(*nrm, pts[k]) - h) <= eps).collect();
+        let on = which(pts.len(), &mut |k| abs(dot(*nrm, pts[k]) - h) <= eps);
         if on.len() < 3 {
             continue;
         }
@@ -59,40 +57,41 @@ pub fn polyhedron(st: &mut Store, planes: &[(V3, f64)]) -> R<S> {
         let s = st.g.plane(f)?;
         faces.push(build::face_auto(st, s, &[w], 0.0)?);
     }
-    let sh = st.shell(&faces)?;
-    let sh = if mass::volume(st, sh)? < 0.0 {
-        let fl: Vec<S> = faces.iter().map(|f| f.flip()).collect();
-        st.shell(&fl)?
-    } else {
-        sh
-    };
-    st.solid(&[sh])
+    let shell = build::outward_shell(st, &faces)?;
+    st.solid(&[shell])
+}
+
+/// The planes (outward normal, height along it) of the three faces at a corner of treated
+/// edges.
+fn corner_planes(st: &Store, v: u32, at: &[&Treated]) -> R<[(V3, f64); 3]> {
+    let mut planes: Vec<(V3, f64)> = Vec::new();
+    for t in at {
+        for u in &t.faces {
+            let Some((n, h)) = plane_of(st, u.f) else { return fail(Code::Unsupported, t.edge.0, 3.0) };
+            if !planes.iter().any(|p| dot(p.0, n) > 1.0 - 1e-12 && abs(p.1 - h) < 1e-9 * (1.0 + abs(p.1))) {
+                planes.push((n, h));
+            }
+        }
+    }
+    match planes[..] {
+        [a, b, c] => Ok([a, b, c]),
+        _ => fail(Code::Unsupported, v, planes.len() as f64),
+    }
 }
 
 /// Planes of the three faces at a pocket corner (normals into the pocket) and the centre
 /// of the ball touching all three.
-pub(super) fn concave_planes(st: &Store, v: u32, at: &[&Treated], r: f64) -> R<(Vec<(V3, f64)>, V3)> {
-    let mut planes: Vec<(V3, f64)> = Vec::new();
-    for Treated { edge: e, faces: uses, .. } in at {
-        for u in uses.iter() {
-            let Surf::Plane { f } = st.g.surfs[st.f[u.f.i()].s as usize] else { return fail(Code::Unsupported, e.0, 3.0) };
-            let n = if u.f.rev() { scale(f.z, -1.0) } else { f.z };
-            if !planes.iter().any(|p| dot(p.0, n) > 1.0 - 1e-12 && abs(p.1 - dot(n, f.o)) < 1e-9 * (1.0 + abs(p.1))) {
-                planes.push((n, dot(n, f.o)));
-            }
-        }
-    }
-    if planes.len() != 3 {
-        return fail(Code::Unsupported, v, planes.len() as f64);
-    }
-    let (a, b_, c3) = (planes[0].0, planes[1].0, planes[2].0);
-    let det = dot(a, cross(b_, c3));
-    if det == 0.0 {
-        return fail(Code::Degenerate, v, 0.0);
-    }
-    let dc: Vec<f64> = planes.iter().map(|p| p.1 + r).collect();
-    let c = scale(add(add(scale(cross(b_, c3), dc[0]), scale(cross(c3, a), dc[1])), scale(cross(a, b_), dc[2])), 1.0 / det);
-    Ok((planes, c))
+pub(super) fn concave_planes(st: &Store, v: u32, at: &[&Treated], r: f64) -> R<([(V3, f64); 3], V3)> {
+    let planes = corner_planes(st, v, at)?;
+    let (centre, det) = common_point(planes.map(|p| (p.0, p.1 + r)));
+    if det == 0.0 { fail(Code::Degenerate, v, 0.0) } else { Ok((planes, centre)) }
+}
+
+/// The polyhedron within the planes, less the ball at a corner.
+fn less_ball(st: &mut Store, planes: &[(V3, f64)], centre: V3, r: f64) -> R<S> {
+    let poly = polyhedron(st, planes)?;
+    let ball = build::sphere(st, Frame { o: centre, ..Frame::WORLD }, r)?;
+    boolean(st, Op::Cut, &[poly, ball], 0.0)
 }
 
 /// Pocket corner of three concave fillets. Ball centres lie in C = {n_i.p >= d_i + r}
@@ -113,55 +112,32 @@ pub(super) fn concave_corner(st: &mut Store, v: u32, at: &[&Treated], r: f64) ->
         }
         hs.push((m, dot(m, c)));
     }
-    let poly = polyhedron(st, &hs)?;
-    let ball = build::sphere(st, Frame::new(c, [0.0, 0.0, 1.0], None).unwrap(), r)?;
-    boolean(st, Op::Cut, &[poly, ball], 0.0)
+    less_ball(st, &hs, c, r)
 }
 
 /// Corner tool at vertex v where three treated convex edges between planar faces meet.
 pub(super) fn corner(st: &mut Store, v: u32, at: &[&Treated], b: Blend) -> R<S> {
     let vp = st.v[v as usize].p;
-    // the three faces (planes) around the corner, outward
-    let mut planes: Vec<(V3, f64)> = Vec::new();
-    for Treated { edge: e, faces: uses, .. } in at {
-        for u in uses.iter() {
-            let s = st.f[u.f.i()].s;
-            let Surf::Plane { f } = st.g.surfs[s as usize] else { return fail(Code::Unsupported, e.0, 3.0) };
-            let n = if u.f.rev() { scale(f.z, -1.0) } else { f.z };
-            if !planes.iter().any(|p| dot(p.0, n) > 1.0 - 1e-12 && abs(p.1 - dot(n, f.o)) < 1e-9 * (1.0 + abs(p.1))) {
-                planes.push((n, dot(n, f.o)));
-            }
-        }
-    }
-    if planes.len() != 3 {
-        return fail(Code::Unsupported, v, planes.len() as f64);
-    }
-    let solve3 = |p: &[(V3, f64)]| -> Option<V3> {
-        let (a, b_, c) = (p[0].0, p[1].0, p[2].0);
-        let det = dot(a, cross(b_, c));
-        if abs(det) < 1e-12 {
-            return None;
-        }
-        Some(scale(add(add(scale(cross(b_, c), p[0].1), scale(cross(c, a), p[1].1)), scale(cross(a, b_), p[2].1)), 1.0 / det))
+    let planes = corner_planes(st, v, at)?;
+    let meet = |p: [(V3, f64); 3]| match common_point(p) {
+        (_, det) if abs(det) < 1e-12 => fail(Code::Degenerate, v, 0.0),
+        (x, _) => Ok(x),
     };
     let deg = Error::new(Code::Degenerate, v, 0.0);
     match b {
         Blend::Fillet(r) => {
             // ball centre: on all three planes offset inward by r
-            let off: Vec<(V3, f64)> = planes.iter().map(|p| (p.0, p.1 - r)).collect();
-            let c = solve3(&off).ok_or(deg)?;
+            let c = meet(planes.map(|p| (p.0, p.1 - r)))?;
             // corner region: inside the faces, beyond the end planes (normal to each edge
             // through the centre, toward the vertex)
-            let mut hs = planes.clone();
+            let mut hs = planes.to_vec();
             for Treated { edge: e, .. } in at {
                 let ed = st.e[e.i()];
                 let other = if ed.v[0] == v { ed.v[1] } else { ed.v[0] };
-                let w = unit(sub(st.v[other as usize].p, vp), 1e-300).ok_or(deg)?;
+                let w = toward(&vp, &st.v[other as usize].p).ok_or(deg)?;
                 hs.push((w, dot(w, c)));
             }
-            let poly = polyhedron(st, &hs)?;
-            let ball = build::sphere(st, Frame::new(c, [0.0, 0.0, 1.0], None).unwrap(), r)?;
-            boolean(st, Op::Cut, &[poly, ball], 0.0)
+            less_ball(st, &hs, c, r)
         }
         _ => {
             // the chamfer corners on each face: face plane and the two chamfer planes of
@@ -169,8 +145,7 @@ pub(super) fn corner(st: &mut Store, v: u32, at: &[&Treated], b: Blend) -> R<S> 
             let mut cham: Vec<(V3, f64)> = Vec::new();
             for Treated { edge: e, sec, .. } in at {
                 let prof = profile(sec, b, *e)?;
-                let map = |p: V2| add(add(sec.origin, scale(sec.a, p[0])), scale(sec.b, p[1]));
-                let (p1, p2) = (map(prof[1].0), map(prof[2].0));
+                let (p1, p2) = (sec.place(prof[1].0), sec.place(prof[2].0));
                 let Curve::Line { d, .. } = st.g.curves[st.e[e.i()].c as usize] else { return fail(Code::Unsupported, e.0, 4.0) };
                 let mut n = unit(cross(sub(p2, p1), d), 1e-300).ok_or(deg)?;
                 // oriented away from the solid's material (toward the edge)
@@ -183,26 +158,20 @@ pub(super) fn corner(st: &mut Store, v: u32, at: &[&Treated], b: Blend) -> R<S> 
             for pl in &planes {
                 // the two chamfer planes whose edges lie on this face
                 let mut sel = alloc::vec![*pl];
-                for (j, Treated { faces: uses, .. }) in at.iter().enumerate() {
-                    if uses.iter().any(|u| {
-                        let Surf::Plane { f } = st.g.surfs[st.f[u.f.i()].s as usize] else { return false };
-                        let n = if u.f.rev() { scale(f.z, -1.0) } else { f.z };
-                        dot(n, pl.0) > 1.0 - 1e-12
-                    }) {
-                        sel.push(cham[j]);
+                for (t, plane) in at.iter().zip(&cham) {
+                    if t.faces.iter().any(|u| plane_of(st, u.f).is_some_and(|(n, _)| dot(n, pl.0) > 1.0 - 1e-12)) {
+                        sel.push(*plane);
                     }
                 }
-                if sel.len() != 3 {
-                    return fail(Code::Unsupported, v, 5.0);
-                }
-                q.push(solve3(&sel).ok_or(deg)?);
+                let [a, b, c] = sel[..] else { return fail(Code::Unsupported, v, 5.0) };
+                q.push(meet([a, b, c])?);
             }
             let mut n = unit(cross(sub(q[1], q[0]), sub(q[2], q[0])), 1e-300).ok_or(deg)?;
             if dot(n, sub(vp, q[0])) < 0.0 {
                 n = scale(n, -1.0);
             }
             // tetrahedron: inside the three faces, beyond the corner plane
-            let mut hs = planes.clone();
+            let mut hs = planes.to_vec();
             hs.push((scale(n, -1.0), -dot(n, q[0])));
             polyhedron(st, &hs)
         }

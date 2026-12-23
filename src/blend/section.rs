@@ -23,7 +23,7 @@ pub(super) fn n2(a: V2) -> f64 {
 }
 
 pub(super) fn u2(a: V2) -> V2 {
-    let l = n2(a).max(1e-300);
+    let l = max(n2(a), 1e-300);
     [a[0] / l, a[1] / l]
 }
 
@@ -63,6 +63,16 @@ impl Sec {
         [matches!(self.tr[0], T2::L(..)), !matches!(b, Blend::Fillet(_)), matches!(self.tr[1], T2::L(..))]
     }
 
+    /// Point `[x, y]` of the section's plane in space.
+    pub(super) fn place(&self, p: V2) -> V3 {
+        self.place_from(self.origin, p)
+    }
+
+    /// The same in the parallel plane whose origin is o.
+    pub(super) fn place_from(&self, o: V3, p: V2) -> V3 {
+        add(add(o, scale(self.a, p[0])), scale(self.b, p[1]))
+    }
+
     /// Unit direction half way between the faces' outward normals (side 1) or against it (-1).
     pub(super) fn between(&self, side: f64) -> V3 {
         let w = [side * (self.nout[0][0] + self.nout[1][0]), side * (self.nout[0][1] + self.nout[1][1])];
@@ -87,55 +97,47 @@ pub(super) fn free_section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
     Ok(Sec { origin: q.p, a: i1, b, revolved: true, e: [0.0; 2], tr: into.map(|d| T2::L([0.0; 2], d)), nout: [to(n1), to(n2)], into, convex: dot(n1, i2) < 0.0, free: true })
 }
 
+/// The section across an edge that has the same one all along: a straight edge between planes
+/// and cylinders along it, or a circle between surfaces of revolution about its axis.
 pub(super) fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
     let ed = st.e[e.i()];
-    let c = ed.c;
-    let t0 = ed.t[0];
-    let p0 = eval::curve_pt(&st.g, c, t0);
-    let (n1, i1) = frame_at(st, &uses[0], e, t0)?;
-    let (n2_, i2) = frame_at(st, &uses[1], e, t0)?;
-    let convex = dot(i1, n2_) < 0.0;
-    let unsup = || Error::new(Code::Unsupported, e.0, 0.0);
-    match st.g.curves[c as usize] {
-        Curve::Line { d, .. } => {
-            let a = i1;
-            let b = cross(d, a);
-            let to2 = |x: V3| [dot(sub(x, p0), a), dot(sub(x, p0), b)];
-            let dir2 = |x: V3| [dot(x, a), dot(x, b)];
-            let mut tr = [T2::L([0.0; 2], [1.0, 0.0]); 2];
-            for (k, (u, into)) in [(uses[0], i1), (uses[1], i2)].iter().enumerate() {
-                tr[k] = match st.g.surfs[st.f[u.f.i()].s as usize] {
-                    Surf::Plane { .. } => T2::L([0.0, 0.0], u2(dir2(*into))),
-                    Surf::Cyl { f, r } if abs(abs(dot(f.z, d)) - 1.0) < 1e-9 => T2::C(to2(f.o), r),
-                    _ => return Err(unsup()),
-                };
+    let p0 = eval::curve_pt(&st.g, ed.c, ed.t[0]);
+    let (n1, i1) = frame_at(st, &uses[0], e, ed.t[0])?;
+    let (n2_, i2) = frame_at(st, &uses[1], e, ed.t[0])?;
+    let unsup = Error::new(Code::Unsupported, e.0, 0.0);
+    // the section's origin and axes, the edge's own direction or axis, and its radius
+    let (origin, a, b, along, radius) = match st.g.curves[ed.c as usize] {
+        Curve::Line { d, .. } => (p0, i1, cross(d, i1), d, None),
+        Curve::Conic { f, a: ra, b: rb } if abs(ra - rb) < 1e-12 * ra => (f.o, toward(&f.o, &p0).ok_or(unsup)?, f.z, f.z, Some(ra)),
+        _ => return Err(unsup),
+    };
+    let dir2 = |x: V3| [dot(x, a), dot(x, b)];
+    let to2 = |x: V3| dir2(sub(x, origin));
+    let at = if radius.is_some() { to2(p0) } else { [0.0; 2] };
+    let into = [i1, i2].map(|x| u2(dir2(x)));
+    let parallel = |z: V3| abs(abs(dot(z, along)) - 1.0) < 1e-9;
+    let mut tr = [T2::L(at, [1.0, 0.0]); 2];
+    for k in 0..2 {
+        let line = T2::L(at, into[k]);
+        let surface = st.g.surfs[st.f[uses[k].f.i()].s as usize];
+        tr[k] = if let Some(ra) = radius {
+            let coaxial = |f: &Frame| cross_len(&sub(f.o, origin), &along) < 1e-9 * (1.0 + ra);
+            match surface {
+                Surf::Plane { f } if parallel(f.z) => line,
+                Surf::Cyl { f, .. } | Surf::Cone { f, .. } if parallel(f.z) && coaxial(&f) => line,
+                Surf::Sphere { f, r } if coaxial(&f) => T2::C(to2(f.o), r),
+                Surf::Torus { f, big, r } if parallel(f.z) && coaxial(&f) => T2::C([big, to2(f.o)[1]], r),
+                _ => return Err(unsup),
             }
-            Ok(Sec { origin: p0, a, b, revolved: false, e: [0.0, 0.0], tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex, free: false })
-        }
-        Curve::Conic { f, a: ra, b: rb } if abs(ra - rb) < 1e-12 * ra => {
-            let z = f.z;
-            let rad = unit(sub(p0, f.o), 1e-300).ok_or(unsup())?;
-            let to2 = |x: V3| [dot(sub(x, f.o), rad), dot(sub(x, f.o), z)];
-            let dir2 = |x: V3| [dot(x, rad), dot(x, z)];
-            let on_axis = |o: V3| len(cross(sub(o, f.o), z)) < 1e-9 * (1.0 + ra);
-            let mut tr = [T2::L([0.0; 2], [1.0, 0.0]); 2];
-            for (k, (u, into)) in [(uses[0], i1), (uses[1], i2)].iter().enumerate() {
-                let e2 = to2(p0);
-                tr[k] = match st.g.surfs[st.f[u.f.i()].s as usize] {
-                    Surf::Plane { f: pf } if abs(abs(dot(pf.z, z)) - 1.0) < 1e-9 => T2::L(e2, u2(dir2(*into))),
-                    Surf::Cyl { f: cf, .. } | Surf::Cone { f: cf, .. } if abs(abs(dot(cf.z, z)) - 1.0) < 1e-9 && on_axis(cf.o) => T2::L(e2, u2(dir2(*into))),
-                    Surf::Sphere { f: sf, r } if on_axis(sf.o) => T2::C(to2(sf.o), r),
-                    Surf::Torus { f: tf, big, r } if abs(abs(dot(tf.z, z)) - 1.0) < 1e-9 && on_axis(tf.o) => {
-                        let h = dot(sub(tf.o, f.o), z);
-                        T2::C([big, h], r)
-                    }
-                    _ => return Err(unsup()),
-                };
+        } else {
+            match surface {
+                Surf::Plane { .. } => line,
+                Surf::Cyl { f, r } if parallel(f.z) => T2::C(to2(f.o), r),
+                _ => return Err(unsup),
             }
-            Ok(Sec { origin: f.o, a: rad, b: z, revolved: true, e: to2(p0), tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex, free: false })
-        }
-        _ => Err(unsup()),
+        };
     }
+    Ok(Sec { origin, a, b, revolved: radius.is_some(), e: at, tr, nout: [n1, n2_].map(|x| u2(dir2(x))), into, convex: dot(i1, n2_) < 0.0, free: false })
 }
 
 /// Offset a trace by `d` along the outward normal `n` at the edge point e.
@@ -236,6 +238,7 @@ pub(super) fn circle(a: V2, b: V2, c: V2) -> V2 {
 pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
     let bad = |x: f64| Error::new(Code::Geometry, e.0, x);
     let sg = if sec.convex { -1.0 } else { 1.0 };
+    let at_distance = |side: usize, d: f64| along(sec.tr[side], sec.e, sec.into[side], d);
     let (p1, p2, mid) = match b {
         Blend::Fillet(r) => {
             if !(r > 0.0) {
@@ -245,7 +248,8 @@ pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
             let o2 = offset(sec.tr[1], sec.e, sec.nout[1], sg * r);
             // the centre nearest the bisector guess
             let guess = v2(v2(sec.e, sec.nout[0], sg * r), sec.nout[1], sg * r);
-            let c = meet(o1, o2).into_iter().min_by(|a, b| n2(d2v(*a, guess)).partial_cmp(&n2(d2v(*b, guess))).unwrap_or(core::cmp::Ordering::Equal)).ok_or(bad(0.0))?;
+            let off = |c: V2| n2(d2v(c, guess));
+            let c = meet(o1, o2).into_iter().reduce(|a, b| if off(b) < off(a) { b } else { a }).ok_or(bad(0.0))?;
             let (p1, p2) = (foot(sec.tr[0], c), foot(sec.tr[1], c));
             let mut m = u2([p1[0] + p2[0] - 2.0 * c[0], p1[1] + p2[1] - 2.0 * c[1]]);
             if dt2(m, d2v(sec.e, c)) < 0.0 {
@@ -257,13 +261,13 @@ pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
             if !(d1 > 0.0 && d2 > 0.0) {
                 return fail(Code::InvalidArg, e.0, d1.min(d2));
             }
-            (along(sec.tr[0], sec.e, sec.into[0], d1), along(sec.tr[1], sec.e, sec.into[1], d2), None)
+            (at_distance(0, d1), at_distance(1, d2), None)
         }
         Blend::ChamferAngle(d, ang) => {
             if !(d > 0.0 && ang > 0.0 && ang < HALF_PI) {
                 return fail(Code::InvalidArg, e.0, ang);
             }
-            let p1 = along(sec.tr[0], sec.e, sec.into[0], d);
+            let p1 = at_distance(0, d);
             // the chamfer line leaves p1 at `ang` from the face (toward the edge side)
             let back = u2(d2v(sec.e, p1));
             let (sn, cs) = sincos(ang);
@@ -285,13 +289,7 @@ pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
             return Err(bad(k as f64 + 1.0));
         }
     }
-    Ok(alloc::vec![(sec.e, mid_on(sec.tr[0], sec.e, p1).into()), (p1, mid), (p2, Some(mid_on(sec.tr[1], p2, sec.e)))]
-        .into_iter()
-        .map(|(p, m): (V2, Option<V2>)| {
-            // straight trace segments carry no midpoint
-            (p, m)
-        })
-        .collect())
+    Ok(alloc::vec![(sec.e, Some(mid_on(sec.tr[0], sec.e, p1))), (p1, mid), (p2, Some(mid_on(sec.tr[1], p2, sec.e)))])
 }
 
 /// A revolved section (edge point, contacts; first coordinate the distance from the axis)
@@ -341,8 +339,7 @@ pub(super) fn profile_face(st: &mut Store, prof: &[ProfilePoint], lines: &[bool]
         };
         es.push(e);
     }
-    let w = st.wire(&es)?;
-    build::planar_face(st, &[w])
+    build::flat_face(st, &es)
 }
 
 /// The farthest a blend section's points lie from its edge point.

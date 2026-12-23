@@ -21,8 +21,13 @@ impl Chain {
         // an open chain starts at one of its ends (a vertex of one chain edge), if it can
         // where its edge runs forward: the sides, and with them the blend's orientation,
         // follow the edges' own direction, as on a closed chain
-        let uses = |v: u32| given.iter().flat_map(|c| ends_of(*c)).filter(|x| *x == v).count();
-        let ends: Vec<(usize, bool)> = (0..n).flat_map(|k| [(k, true), (k, false)]).filter(|&(k, forward)| uses(ends_of(given[k])[!forward as usize]) == 1).collect();
+        let vertices = st.ends_of(given);
+        let mut ends: Vec<(usize, bool)> = Vec::new();
+        for (i, v) in vertices.iter().enumerate() {
+            if which(2 * n, &mut |j| vertices[j] == *v).len() == 1 {
+                ends.push((i / 2, i % 2 == 0));
+            }
+        }
         let open = !ends.is_empty();
         if open && ends.len() != 2 {
             return fail(Code::Unsupported, given[0].0, 10.0);
@@ -144,9 +149,15 @@ pub(crate) fn blend_chain(st: &mut Store, solid: S, edges: &[S], b: Blend, faces
     let on = ChainBlend { roll, faces, chain, tol: 1e-7 * roll.size };
 
     let corners = on.corners(st, solid)?;
-    let strips = (0..edges.len()).map(|i| on.strip(st, i, &corners)).collect::<R<Vec<Strip>>>()?;
+    let mut strips = Vec::new();
+    for i in 0..edges.len() {
+        strips.push(on.strip(st, i, &corners)?);
+    }
     let band = on.band(st, &corners, &strips)?;
-    let trimmed = [on.trimmed(st, 0, &corners, &band)?, on.trimmed(st, 1, &corners, &band)?];
+    let mut trimmed = [S::NONE; 2];
+    for k in 0..2 {
+        trimmed[k] = on.trimmed(st, k, &corners, &band)?;
+    }
 
     let mut shell: Vec<S> = mass::face_uses(st, solid);
     for f in shell.iter_mut() {
@@ -198,16 +209,17 @@ impl ChainBlend {
                     // the strip's width is nil: both contacts at the vertex, the centre r inside
                     let p = st.v[vertex as usize].p;
                     let (_, n) = self.roll.sides[0].point_normal(st, x[0]).ok_or(unsupported(e.0, 13.0))?;
-                    let sec = Section { x, c: madd(p, n, -self.roll.s * r), q: [p, p] };
+                    let sec = Section { x, c: madd(p, n, self.roll.along_normals(r)), q: [p, p] };
                     (sec, self.place_of(st, &sec, i, vertex)?)
                 }
                 (_, Blend::Fillet(r)) => {
-                    let guess = self.spot(st, (e, t)).and_then(|a| self.roll.guess(st, r, &a)).ok_or(unsupported(e.0, 14.0))?;
+                    let by = self.roll.along_normals(r);
+                    let guess = self.spot(st, (e, t)).and_then(|a| self.roll.guess(st, by, &a)).ok_or(unsupported(e.0, 14.0))?;
                     let cond = match self.seam_line(st, kind, x)? {
                         Some((k, o, m)) => Cond::Seam(k, o, m),
                         None => { let (p, d) = self.normal_plane(st, (e, t)); Cond::Plane(p, d) }
                     };
-                    let sec = self.roll.ball(st, r, cond, guess).ok_or(unsupported(e.0, 15.0))?;
+                    let sec = self.roll.ball(st, by, cond, guess).ok_or(unsupported(e.0, 15.0))?;
                     (sec, self.place_of(st, &sec, i, vertex)?)
                 }
                 _ => self.crossing(st, i, self.seam_line(st, kind, x)?).ok_or(unsupported(e.0, 15.0))?,
@@ -226,10 +238,13 @@ impl ChainBlend {
         }
         // nothing else ends there but one face's seam
         let mut kind = Vertex::Plain;
-        for x in all.iter().filter(|x| st.e[x.i()].v.contains(&v) && !self.chain.holds(**x)) {
-            let side = (0..2).find(|&k| st.pcurve(*x, self.roll.sides[k].s).is_some_and(|p| p[1] != NONE));
+        for &x in &st.edges_at(all, v) {
+            if self.chain.holds(x) {
+                continue;
+            }
+            let side = (0..2).find(|&k| st.pcurve(x, self.roll.sides[k].s).is_some_and(|p| p[1] != NONE));
             kind = match (side, kind) {
-                (Some(k), Vertex::Plain) if st.e[x.i()].c != NONE => Vertex::Seam(k, *x),
+                (Some(k), Vertex::Plain) if st.e[x.i()].c != NONE => Vertex::Seam(k, x),
                 _ => return Err(unsupported(v, 11.0)),
             };
         }
@@ -312,8 +327,9 @@ impl ChainBlend {
         let x = self.params(st, place)?;
         let sec = if let Blend::Fillet(r) = self.roll.b {
             let (p, d) = self.normal_plane(st, place);
-            let from = |x: Params| self.roll.ball(st, r, Cond::Plane(p, d), x);
-            from(self.roll.near(before.x, x)).or_else(|| from(self.roll.guess(st, r, &self.spot(st, place)?)?))
+            let by = self.roll.along_normals(r);
+            let from = |x: Params| self.roll.ball(st, by, Cond::Plane(p, d), x);
+            from(self.roll.near(before.x, x)).or_else(|| from(self.roll.guess(st, by, &self.spot(st, place)?)?))
         } else {
             self.chamfer(st, s)
         };
@@ -327,7 +343,7 @@ impl ChainBlend {
         let x = [0, 1].map(|k| [0, 1].map(|j| 0.5 * (a.x[k][j] + y[k][j])));
         if let Blend::Fillet(r) = self.roll.b {
             let (p, d) = self.normal_plane(st, self.chain.at(st, s));
-            return self.roll.ball(st, r, Cond::Plane(p, d), x);
+            return self.roll.ball(st, self.roll.along_normals(r), Cond::Plane(p, d), x);
         }
         self.chamfer(st, s).map(|c| Section { x: self.roll.near(c.x, x), ..c })
     }
@@ -421,17 +437,14 @@ impl ChainBlend {
         let surface = skin(&mut st.g, self.roll.is_fillet(), &tau, &strip.secs)?;
         let mut contact = [S::NONE; 2];
         for k in 0..2 {
-            let points: Vec<f64> = strip.secs.iter().flat_map(|x| x.q[k]).collect();
-            let params: Vec<f64> = strip.secs.iter().flat_map(|x| x.x[k]).collect();
-            let c3 = curve(&mut st.g, &tau, &points, 3)?;
+            let mut params: Vec<f64> = Vec::new();
+            for sec in &strip.secs {
+                params.extend_from_slice(&sec.x[k]);
+            }
+            let c3 = curve(&mut st.g, &tau, &contacts(&strip.secs, k), 3)?;
             let c2 = curve(&mut st.g, &tau, &params, 2)?;
             // tolerance: the curve against the face's surface along its pcurve
-            let mut off: f64 = 0.0;
-            for j in 0..4 * n {
-                let u = (j as f64 + 0.5) / (4 * n) as f64;
-                let q = eval::curve2_pt(&st.g, c2, u);
-                off = off.max(dist(eval::point(&st.g, self.roll.sides[k].s, q[0], q[1]), eval::curve_pt(&st.g, c3, u)));
-            }
+            let off = strays(&st.g, self.roll.sides[k].s, c2, c3, n);
             let v = between.map(|i| band.ends[i][k]);
             contact[k] = st.edge(c3, 0.0, 1.0, v[0], v[1], (1.5 * off).max(self.tol))?;
             for v in v {
@@ -482,7 +495,7 @@ impl ChainBlend {
             seams.push((seam.idx(), shorter));
         }
         let mut wires: Vec<S> = Vec::new();
-        for w in st.kids(side.f.fwd()).to_vec() {
+        for &w in &st.kids(side.f.fwd()).to_vec() {
             let replaced = |x: &S| {
                 if let Some(i) = self.chain.edges.iter().position(|e| e.0.idx() == x.idx()) {
                     band.contacts[i][k].xor(x.rev() ^ !self.chain.edges[i].1)

@@ -72,13 +72,36 @@ pub(super) fn curve(g: &mut Geo, tau: &[f64], pts: &[f64], dim: usize) -> R<u32>
     g.nurbs(if dim == 3 { 0 } else { 1 }, [(kn.len() - n - 1) as u32, 0], [n as u32, 1], &c, None, &kn, &[])
 }
 
+/// How far the curve c3 strays from its pcurve c2 on surface s (both over 0 to 1, n spans).
+pub(super) fn strays(g: &Geo, s: u32, c2: u32, c3: u32, n: usize) -> f64 {
+    let mut off: f64 = 0.0;
+    for j in 0..4 * n {
+        let u = (j as f64 + 0.5) / (4 * n) as f64;
+        let q = eval::curve2_pt(g, c2, u);
+        off = off.max(dist(eval::point(g, s, q[0], q[1]), eval::curve_pt(g, c3, u)));
+    }
+    off
+}
+
+/// The sections' contacts on side k, coordinate by coordinate.
+pub(super) fn contacts(secs: &[Section], k: usize) -> Vec<f64> {
+    let mut out = Vec::with_capacity(3 * secs.len());
+    for sec in secs {
+        out.extend_from_slice(&sec.q[k]);
+    }
+    out
+}
+
 /// The surface between the contacts of a chamfer's sections: straight across.
 pub(super) fn ruled(g: &mut Geo, tau: &[f64], secs: &[Section]) -> R<u32> {
-    let row = |k: usize| -> Vec<f64> { secs.iter().flat_map(|x| x.q[k]).collect() };
-    let (kn, a) = interp(tau, &row(0), 3)?;
-    let (_, b) = interp(tau, &row(1), 3)?;
+    let (kn, a) = interp(tau, &contacts(secs, 0), 3)?;
+    let (_, b) = interp(tau, &contacts(secs, 1), 3)?;
     let n = a.len() / 3;
-    let cps: Vec<f64> = a.chunks(3).zip(b.chunks(3)).flat_map(|(a, b)| [a[0], a[1], a[2], b[0], b[1], b[2]]).collect();
+    let mut cps: Vec<f64> = Vec::with_capacity(6 * n);
+    for i in 0..n {
+        cps.extend_from_slice(&a[3 * i..3 * i + 3]);
+        cps.extend_from_slice(&b[3 * i..3 * i + 3]);
+    }
     g.nurbs(2, [(kn.len() - n - 1) as u32, 1], [n as u32, 2], &cps, None, &kn, &[0.0, 0.0, 1.0, 1.0])
 }
 
@@ -108,7 +131,7 @@ impl Rolling {
             off = off.max(dist(e.p, sec.q[k]));
             if self.is_fillet() {
                 if let (Some((_, n)), Some(m)) = (self.sides[k].point_normal(st, sec.x[k]), unit(eval::normal(&e), 1e-300)) {
-                    angle = angle.max(len(cross(n, m)));
+                    angle = angle.max(cross_len(&n, &m));
                 }
             }
         }

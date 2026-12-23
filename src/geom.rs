@@ -380,6 +380,19 @@ impl Geo {
         self.surf(Surf::Offset { s, d })
     }
 
+    /// The parameters of the point of surface s nearest p, and how far it is; `hint`: parameters
+    /// near them.
+    pub fn nearest(&self, s: u32, p: V3, hint: Option<V2>) -> (V2, f64) {
+        let (u, v, off) = crate::eval::invert(self, s, p, hint, [-1e9, 1e9, -1e9, 1e9]);
+        ([u, v], off)
+    }
+
+    /// Unit normal of surface s at its point nearest p.
+    pub fn normal_near(&self, s: u32, p: V3) -> Option<V3> {
+        let ([u, v], _) = self.nearest(s, p, None);
+        crate::math::unit(crate::eval::normal(&crate::eval::surf(self, s, u, v)), 1e-300)
+    }
+
     pub fn chk_curve(&self, c: u32) -> R<()> {
         if (c as usize) < self.curves.len() { Ok(()) } else { fail(Code::InvalidHandle, c, 0.0) }
     }
