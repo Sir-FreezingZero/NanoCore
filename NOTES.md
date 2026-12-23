@@ -2046,4 +2046,5 @@ them used to skip the edges it could not do. OCCT cannot build it either.
 
 Results: suite as before (only the two large assemblies' volumes off); regression: no part
 lost but w12, 17 differ, nearly all parts that did not build before; damaged files 2,107 and defeaturing 635
-unchanged; 897,849 bytes (+48 KB, 41 of them in the blends).
+unchanged; 897,849 bytes (+48 KB, 17 of them in the blend
+module by the size report).

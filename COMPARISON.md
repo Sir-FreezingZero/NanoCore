@@ -250,7 +250,8 @@ measured before and after, and none of its cases was looked at.
 | 1 (radius 1), now | 1,583 | 1,831 | 1,549 | 34 | 282 |
 
 "Builds" means a valid solid; where only one kernel builds, there is no second opinion on
-the shape. Where both build, about 95% agree in volume (within 0.1% of the change). The rest are mostly
+the shape. Where both build, 96% (set 1), 92% (set 3) and 89% (set 2, radius 2) agree in volume
+(within 0.1% of the change). The rest are mostly
 conventions: where a fillet runs over a hole's edge OCCT rolls the ball on over that edge
 and adds small patches, while Nano keeps one clean fillet, cut by the hole; where an edge
 is interrupted OCCT sometimes goes on past the gap. At corners tighter than the fillet
@@ -261,7 +262,11 @@ Shells opened at a face, same parts: Nano builds 26 of 84 on set 3, OCCT none.
 On 300 random parts with all their finishing steps: both right 100, only Nano 44, only
 OCCT 13, different 3, neither 140 (mostly selections in which one edge is impossible).
 
-Imports: 11 of the 111 STEP files of set 1 were refused or read wrong before (no
+Two warnings. The median blend on set 3 takes 76 ms, against 33 ms before, and the slowest
+13 s: the hard cases are built with several Booleans. And on set 2 OCCT alone builds 71 of
+1,540, Nano alone 591 (this set was partly developed on).
+
+Imports: 13 of the 111 STEP files of set 1 were refused or read wrong before (no
 hyperbolas or parabolas, two vertices at one point, a torus outline written mirrored);
 all are read now.
 

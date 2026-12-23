@@ -6,7 +6,8 @@ The list to pick from when looking for the next task. Core = 3D modelling only.
 1. **Blends still behind OCCT** (55 of 784 on unseen parts): Booleans that lay a free-form
    blend next to a face it touches, edges ending at walls that are splines or slant two
    ways, a smooth patch at corners tighter than the fillet (now a crease).
-2. **Blend speed on hard cases:** ends at walls take up to 7 s on a few parts.
+2. **Blend speed on hard cases:** the median on CAD-like parts rose from 33 to
+   76 ms (sweep on set 3), and a few take 5 to 13 s.
 3. **Round splines:** a cylinder or cone given as a B-spline (lofts, imports) read as what
    it is, as planes now are.
 4. **Smooth bands:** rebuilding a missing free-form fillet between two curved loops (7 of
