@@ -1,6 +1,5 @@
 //! Milestone 7: minimum distance, closest point and ray casting against analytic values.
 mod common;
-use common::*;
 use nano_kernel::boolean::{boolean, Op};
 use nano_kernel::build::*;
 use nano_kernel::math::*;

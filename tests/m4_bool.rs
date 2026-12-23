@@ -125,42 +125,6 @@ fn point_in_solid() {
     let _ = Kind::Face;
 }
 
-#[test]
-#[ignore]
-fn debug_case() {
-    let name = std::env::var("CASE").unwrap_or("coincident_boxes".into());
-    let c = cases().into_iter().find(|c| c.name == name).unwrap();
-    let mut st = Store::new();
-    let s = match (c.build)(&mut st) {
-        Ok(s) => s,
-        Err(e) => {
-            println!("error {:?}", e);
-            let f = S(e.entity());
-            if f.kind() == Kind::Face {
-                for u in nano_kernel::mass::uses(&st, f).unwrap() {
-                    let ed = st.e[u.e.i()];
-                    println!("  use e{} rev {} c {} t {:?} uv {:?} -> {:?} v {:?}", u.e.idx(), u.e.rev(), ed.c, ed.t, nano_kernel::eval::curve2(&st.g, u.c2, u.t0)[0], nano_kernel::eval::curve2(&st.g, u.c2, u.t1)[0], ed.v);
-                }
-            }
-            return;
-        }
-    };
-    for (i, f) in st.explore(s, Kind::Face).iter().enumerate() {
-        let fd = st.f[f.i()];
-        let mut es = Vec::new();
-        st.walk(*f, &mut |x, path| {
-            if x.kind() == Kind::Edge && path.last().map(|p| p.kind()) == Some(Kind::Wire) {
-                let ed = st.e[x.i()];
-                let (a, b) = (st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p);
-                let (a, b) = if x.rev() { (b, a) } else { (a, b) };
-                es.push(format!("e{}{} {:?}->{:?}", x.idx(), if x.rev() { "-" } else { "+" }, a.map(|v| (v * 100.0).round() / 100.0), b.map(|v| (v * 100.0).round() / 100.0)));
-            }
-        });
-        println!("face {i} idx {} rev {} surf {} {:?}\n   {}", f.idx(), f.rev(), fd.s, st.g.surfs[fd.s as usize], es.join("\n   "));
-    }
-    println!("{:?}", nano_kernel::valid::check(&st, s));
-}
-
 fn vol(st: &Store, s: S) -> f64 {
     mass::props(st, s).unwrap().volume
 }
@@ -312,36 +276,6 @@ fn fuzzy_section_split_general_history_determinism() {
     let (h1, h2) = (h(0), h(0));
     println!("determinism: state hash {h1:016x} == {h2:016x}");
     assert_eq!(h1, h2);
-}
-
-#[test]
-#[ignore]
-fn debug_more() {
-    let mut st = Store::new();
-    let a = bx(&mut st, [0.0; 3], 10.0, 10.0, 10.0);
-    let b = bx(&mut st, [10.00001, 0.0, 0.0], 10.0, 10.0, 10.0);
-    println!("gap fuse: {:?}", boolean(&mut st, Op::Fuse, &[a, b], 0.0).map(|s| (solids(&st, s), valid(&st, s))));
-    println!("gap fuse fuzzy: {:?}", boolean(&mut st, Op::Fuse, &[a, b], 1e-4).map(|s| (solids(&st, s), valid(&st, s), nano_kernel::valid::check(&st, s))));
-    let cy = cylinder(&mut st, at([0.0, 0.0, 0.0]), 3.0, 10.0).unwrap();
-    let co = cone(&mut st, at([0.0, 0.0, -2.0]), 6.0, 0.0, 12.0).unwrap();
-    let r = boolean(&mut st, Op::Common, &[cy, co], 0.0).unwrap();
-    for (i, f) in mass::face_uses(&st, r).iter().enumerate() {
-        println!("face {i} rev {} {:?} area {:.6}", f.rev(), st.g.surfs[st.f[f.i()].s as usize], mass::props(&st, *f).unwrap().area);
-    }
-    println!("{:?}", nano_kernel::valid::check(&st, r));
-}
-
-#[test]
-#[ignore]
-fn debug_cone_classify() {
-    let mut st = Store::new();
-    let co = cone(&mut st, at([0.0, 0.0, -2.0]), 6.0, 0.0, 12.0).unwrap();
-    for p in [[3.0, 0.0, 7.0], [0.0, 3.0, 7.0], [-2.1, 2.1, 7.0], [0.0, 0.0, 7.0], [0.0, 0.0, 11.0], [1.0, 0.0, 0.0], [5.5, 0.0, -1.0]] {
-        println!("{:?} -> {}", p, classify(&st, co, p, 1e-7).unwrap());
-    }
-    for f in mass::face_uses(&st, co) {
-        println!("face rev {} {:?} loops {:?}", f.rev(), st.g.surfs[st.f[f.i()].s as usize], mass::uv_loops(&st, f, 1).unwrap().iter().map(|l| l.iter().map(|p| [(p[0] * 100.0).round() / 100.0, (p[1] * 100.0).round() / 100.0]).collect::<Vec<_>>()).collect::<Vec<_>>());
-    }
 }
 
 /// Every Boolean result of this file written as STEP for independent validation by OCCT
