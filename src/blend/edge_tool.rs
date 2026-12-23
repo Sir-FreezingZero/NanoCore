@@ -7,7 +7,7 @@ use super::*;
 /// How a tool gets past what stands at the edge's ends.
 #[derive(Clone, Copy, PartialEq)]
 enum Plan {
-    /// On through it, so many times as far as its slant asks for; `reached` then carries the
+    /// On through it, so many times as far as its slant asks for; `Reach` then carries the
     /// wall on through the blend.
     Through(f64),
     /// Trimmed by the wall's own surface.
@@ -18,6 +18,12 @@ enum Plan {
 
 /// The plans for an edge whose tool, made by the usual ones, stops inside something else:
 /// that is gone through (a wall flush with one of the faces), or not gone into at all.
+///
+/// (Why more than one length: a tool must end in the air, or in material across a gap from the
+/// edge, which does not count. Which of the two material at its end is depends on all the
+/// tool passes, so only the Boolean in `Reach` tells. A length worked out from the faces at the
+/// end, or by looking for the first place where the section is in the air, was tried on 4,000
+/// blends: it runs into other material or stops short where one of these is right.)
 const LAST_RESORTS: [Plan; 3] = [Plan::Through(2.0), Plan::Through(4.0), Plan::Flush];
 
 /// The tool of treated edge number `index`. Corner tools its shape depends on go to `tools`.
@@ -113,10 +119,10 @@ impl<'a> EdgeTool<'a> {
         (tool, at_wall)
     }
 
-    /// The part of the tool that belongs to the edge (`reached`).
+    /// The part of the tool that belongs to the edge (`Reach`).
     fn checked(&self, st: &mut Store, tool: R<S>, flush: bool) -> R<S> {
         let middles = self.middles(st);
-        reached(st, self.job.solid, self.edge, self.faces, self.sec.convex, flush, &middles, tool?)
+        Reach { solid: self.job.solid, edge: self.edge, faces: self.faces, convex: self.sec.convex, flush, middles: &middles }.of(st, tool?)
     }
 
     /// Direction in which the edge leaves one of its ends.

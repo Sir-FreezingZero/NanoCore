@@ -73,102 +73,10 @@ pub(super) fn past_walls(st: &Store, walls: &[S], v: u32, d: V3, prof: &[Profile
     let reach = reach_all(prof, sec);
     let mut l = 2.0 * radius;
     for w in walls {
-        // (no farther for one nearly along the edge: `reached` sees whether it was enough)
+        // (no farther for one nearly along the edge: `Reach` sees whether it was enough)
         l = l.max(through_slant(reach, slant(st, *w, st.v[v as usize].p, d)?.max(0.1), radius));
     }
     Some(l)
-}
-
-/// The part of an edge's tool that belongs to it, where the tool meets more than the faces
-/// at the edge's ends. A hole or a pocket in the blend's way notches it, a face narrower
-/// than the blend is used up. What the tool finds across a gap (another wall, past the one
-/// the edge is on) is left alone: only the piece at the edge counts. Where something stands
-/// on one of the two faces inside the blend (a boss over the contact line; for a concave
-/// edge a hole in the floor), the blend ends at its walls, carried on down (up) into the
-/// blend: that needs a plane with walls square to it, anything else is not supported.
-pub(super) fn reached(st: &mut Store, solid: S, e: S, uses: &[EUse; 2], convex: bool, flush: bool, core: &[V3], tool: S) -> R<S> {
-    let tol = st.tol.lin;
-    let ed = st.e[e.i()];
-    let mid = eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
-    let no = || fail(Code::Unsupported, e.0, 7.0);
-    let off = |st: &Store, u: &EUse, q: V3| eval::invert(&st.g, st.f[u.f.i()].s, q, None, [-1e9, 1e9, -1e9, 1e9]).2;
-    // (`core`: middles of the blend along the edge) somewhere away from its ends the blend
-    // itself must be there, not only its two borders on either side of a wall thinner than it
-    if !core.is_empty() {
-        let c = classify_all(st, solid, core, tol)?;
-        if !c.contains(&(if convex { 1 } else { 0 })) {
-            return no();
-        }
-    }
-    // the planes the tool ends in past the edge's ends (`flush`: or in a face that ends the
-    // solid there): each has a corner on both faces
-    let ends = ed.t.map(|t| eval::curve_pt(&st.g, ed.c, t));
-    let mut caps: Vec<Frame> = Vec::new();
-    for f in mass::face_uses(st, tool) {
-        let Surf::Plane { f: pf } = st.g.surfs[st.f[f.i()].s as usize] else { continue };
-        let vs = st.explore(f, Kind::Vertex);
-        let corner = |w: &S| { let p = st.v[w.i()].p; (0..2).all(|k| dist(ends[k], p) > 100.0 * tol || flush && square_end(st, solid, ed.v[k], leaving(st, e, ed.t[k]))) && uses.iter().all(|u| off(st, u, p) <= 10.0 * tol) };
-        if vs.iter().any(corner) && !uses.iter().any(|u| vs.iter().all(|w| off(st, u, st.v[w.i()].p) <= 10.0 * tol)) {
-            caps.push(pf);
-        }
-    }
-    let mut tool = tool;
-    for round in 0..2 {
-        let what = if convex { boolean(st, Op::Common, &[solid, tool], 0.0)? } else { boolean(st, Op::Cut, &[tool, solid], 0.0)? };
-        let all = st.explore(what, Kind::Solid);
-        // the solid the middle of the edge is on
-        let at_edge = |st: &Store, of: &[S]| of.iter().copied().find(|p| matches!(classify(st, *p, mid, 10.0 * tol), Ok(2)));
-        let Some(own) = at_edge(st, &all) else { return no() };
-        let bb = mass::bbox(st, own)?;
-        let size = dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]);
-        let mut args = alloc::vec![tool];
-        let (mut bare, mut blunt) = (false, false);
-        for f in mass::face_uses(st, own) {
-            let fi = finfo(st, f, 0, tol)?;
-            let Some(&(_, uv)) = interior_uvs(&fi, false).first() else { continue };
-            let q = eval::surf(&st.g, fi.s, uv[0], uv[1]).p;
-            let Some(u) = uses.iter().find(|u| off(st, u, q) <= tol) else {
-                // the tool's end inside the material (the air, for a fill): it stopped short
-                blunt |= caps.iter().any(|c| abs(dot(sub(q, c.o), c.z)) <= tol) && classify(st, solid, q, tol)? != 2;
-                continue;
-            };
-            if classify(st, solid, q, tol)? == 2 {
-                continue;
-            }
-            // (what shows on a curved face may go with a plane's)
-            let Surf::Plane { f: pf } = st.g.surfs[st.f[u.f.i()].s as usize] else { bare = true; continue };
-            // from the face into the blend
-            let into = if u.f.rev() == convex { pf.z } else { scale(pf.z, -1.0) };
-            for x in st.explore(f, Kind::Edge) {
-                let xd = st.e[x.i()];
-                if xd.c != NONE {
-                    let m = eval::curve_pt(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1]));
-                    if classify(st, solid, m, tol)? == 2 && classify(st, solid, madd(m, into, -1e-3 * size), tol)? != 2 {
-                        return no();
-                    }
-                }
-            }
-            args.push(build::extrude(st, f, scale(into, size))?);
-        }
-        if args.len() == 1 {
-            // all of the edge is to be blended
-            for k in 0..9 {
-                let p = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * (0.02 + 0.12 * k as f64));
-                if bare || blunt || classify(st, own, p, 10.0 * tol)? != 2 {
-                    return no();
-                }
-            }
-            return Ok(if all.len() == 1 { tool } else { own });
-        }
-        if round == 0 {
-            // (carved, it can be in several pieces)
-            let t = boolean(st, Op::Cut, &args, 0.0)?;
-            let ts = st.explore(t, Kind::Solid);
-            let Some(t) = at_edge(st, &ts) else { return no() };
-            tool = t;
-        }
-    }
-    no()
 }
 
 /// A tool less what of its `end` piece lies past the wall there (the wall's surface goes on
