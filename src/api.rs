@@ -82,6 +82,17 @@ fn out_u32(v: &[u32]) {
     }
 }
 
+/// A result of an operation that takes much memory: not begun when little is left.
+fn guarded(op: impl FnOnce(&'static mut Store) -> R<S>) -> u32 {
+    ret(guard().and_then(|_| op(k())))
+}
+/// Leaves references in the buffer; their number.
+fn out_refs(v: &[S]) -> u32 {
+    let u: Vec<u32> = v.iter().map(|s| s.0).collect();
+    out_u32(&u);
+    u.len() as u32
+}
+
 /// Scratch buffer of at least `bytes` bytes (8-aligned). Valid until the next nk_buf.
 #[no_mangle]
 #[allow(static_mut_refs)]
@@ -526,16 +537,16 @@ pub extern "C" fn nk_planar_face(n: u32) -> u32 {
 }
 #[no_mangle]
 pub extern "C" fn nk_extrude(face: u32, x: f64, y: f64, z: f64) -> u32 {
-    ret(guard().and_then(|_| crate::build::extrude(k(), S(face), [x, y, z])))
+    guarded(|st| crate::build::extrude(st, S(face), [x, y, z]))
 }
 /// Edge or wire projected onto a shape along a direction: a compound of wires.
 #[no_mangle]
 pub extern "C" fn nk_project(target: u32, prof: u32, x: f64, y: f64, z: f64) -> u32 {
-    ret(guard().and_then(|_| crate::build::project(k(), S(target), S(prof), [x, y, z])))
+    guarded(|st| crate::build::project(st, S(target), S(prof), [x, y, z]))
 }
 #[no_mangle]
 pub extern "C" fn nk_revolve(face: u32, ox: f64, oy: f64, oz: f64, ax: f64, ay: f64, az: f64, ang: f64) -> u32 {
-    ret(guard().and_then(|_| crate::build::revolve(k(), S(face), [ox, oy, oz], [ax, ay, az], ang)))
+    guarded(|st| crate::build::revolve(st, S(face), [ox, oy, oz], [ax, ay, az], ang))
 }
 /// Mass properties to buffer: area, volume, centre(3), inertia(9), area centre(3).
 #[no_mangle]
@@ -636,9 +647,7 @@ pub extern "C" fn nk_explore(root: u32, kind: u32) -> u32 {
     if let Err(e) = st.chk(S(root), None) {
         return status(Err(e));
     }
-    let v: Vec<u32> = st.explore(S(root), crate::topo::KINDS[(kind as usize).min(6)]).iter().map(|s| s.0).collect();
-    out_u32(&v);
-    v.len() as u32
+    out_refs(&st.explore(S(root), crate::topo::KINDS[(kind as usize).min(6)]))
 }
 /// Direct children (with orientation); count returned, refs in the buffer.
 #[no_mangle]
@@ -647,13 +656,12 @@ pub extern "C" fn nk_children(s: u32) -> u32 {
     if let Err(e) = st.chk(S(s), None) {
         return status(Err(e));
     }
-    let v: Vec<u32> = if S(s).kind() == crate::topo::Kind::Edge {
-        st.e[S(s).i()].v.iter().map(|v| S::new(crate::topo::Kind::Vertex, *v).0).collect()
+    let v: Vec<S> = if S(s).kind() == crate::topo::Kind::Edge {
+        st.e[S(s).i()].v.iter().map(|v| S::new(crate::topo::Kind::Vertex, *v)).collect()
     } else {
-        st.kids(S(s)).iter().map(|c| c.xor(S(s).rev()).0).collect()
+        st.kids(S(s)).iter().map(|c| c.xor(S(s).rev())).collect()
     };
-    out_u32(&v);
-    v.len() as u32
+    out_refs(&v)
 }
 /// Entity data to buffer (f64): vertex: x y z tol | edge: curve t0 t1 tol (curve = -1 if
 /// degenerate) | face: surface tol. Returns 0 or error code.
@@ -744,34 +752,26 @@ pub extern "C" fn nk_blob_ptr() -> u32 {
 pub extern "C" fn nk_blob_len() -> u32 {
     unsafe { BLOB.len() as u32 }
 }
+/// A file into the blob: its length, or NONE.
+fn out_blob(r: R<Vec<u8>>) -> u32 {
+    ret_u(r.map(|v| unsafe {
+        BLOB = v;
+        nk_blob_len()
+    }))
+}
 /// Import the STEP file held in the blob; returns the root shape.
 #[no_mangle]
 #[allow(static_mut_refs)]
 pub extern "C" fn nk_step_read() -> u32 {
     let data = unsafe { core::mem::take(&mut BLOB) };
-    match guard().and_then(|_| crate::step::read::import(k(), &data)) {
-        Ok(s) => s.0,
-        Err(e) => {
-            set_err(e);
-            NONE
-        }
-    }
+    guarded(|st| crate::step::read::import(st, &data))
 }
 /// Export a shape as STEP (schema 0 = AP214, 1 = AP203) into the blob; returns its length.
 #[no_mangle]
 #[allow(static_mut_refs)]
 pub extern "C" fn nk_step_write(root: u32, schema: u32) -> u32 {
     let sc = if schema == 1 { crate::step::write::Schema::Ap203 } else { crate::step::write::Schema::Ap214 };
-    match guard().and_then(|_| crate::step::write::export(k(), S(root), sc)) {
-        Ok(v) => unsafe {
-            BLOB = v;
-            BLOB.len() as u32
-        },
-        Err(e) => {
-            set_err(e);
-            NONE
-        }
-    }
+    out_blob(guard().and_then(|_| crate::step::write::export(k(), S(root), sc)))
 }
 
 // ------------------------------------------------------------------ milestone 4
@@ -793,7 +793,7 @@ pub extern "C" fn nk_bool(op: u32, n: u32, fuzzy: f64) -> u32 {
         7 => Op::Imprint,
         _ => return ret(Err(Error::new(Code::InvalidArg, NONE, op as f64))),
     };
-    ret(guard().and_then(|_| crate::boolean::boolean(k(), op, &args, fuzzy)))
+    guarded(|st| crate::boolean::boolean(st, op, &args, fuzzy))
 }
 /// Point in solid: 0 outside, 1 inside, 2 on the boundary.
 #[no_mangle]
@@ -869,7 +869,7 @@ pub extern "C" fn nk_isect_cc(c1: u32, a0: f64, a1: f64, c2: u32, b0: f64, b1: f
 #[no_mangle]
 pub extern "C" fn nk_fillet(solid: u32, n: u32, r: f64) -> u32 {
     let es = buf_refs(n as usize);
-    ret(guard().and_then(|_| crate::blend::blend(k(), S(solid), &es, crate::blend::Blend::Fillet(r), &[])))
+    guarded(|st| crate::blend::blend(st, S(solid), &es, crate::blend::Blend::Fillet(r), &[]))
 }
 /// Chamfer n edges (in the buffer): mode 0 distances a (on face `rf`, or the edge's
 /// first face if rf = NONE) and b; mode 1 distance a and angle b (radians).
@@ -879,7 +879,7 @@ pub extern "C" fn nk_chamfer(solid: u32, n: u32, a: f64, b: f64, mode: u32, rf: 
     let es = buf_refs(n as usize);
     let bl = if mode == 1 { Blend::ChamferAngle(a, b) } else { Blend::Chamfer(a, b) };
     let refs: alloc::vec::Vec<S> = if rf == NONE { alloc::vec::Vec::new() } else { es.iter().map(|_| S(rf)).collect() };
-    ret(guard().and_then(|_| crate::blend::blend(k(), S(solid), &es, bl, &refs)))
+    guarded(|st| crate::blend::blend(st, S(solid), &es, bl, &refs))
 }
 /// Transform a shape (new shape, history recorded): kind 0 translate (dx dy dz),
 /// 1 rotate (origin, axis, angle), 2 scale (centre, factor), 3 mirror (point, normal),
@@ -901,20 +901,20 @@ pub extern "C" fn nk_xform(s: u32, kind: u32) -> u32 {
         },
         _ => return ret(Err(Error::new(Code::InvalidArg, NONE, kind as f64))),
     };
-    ret(guard().and_then(|_| crate::xform::transform(k(), S(s), &tr)))
+    guarded(|st| crate::xform::transform(st, S(s), &tr))
 }
 /// Sew the faces of n shapes (in the buffer) within tol.
 #[no_mangle]
 pub extern "C" fn nk_sew(n: u32, tol: f64) -> u32 {
     let ss = buf_refs(n as usize);
-    ret(guard().and_then(|_| crate::heal::sew(k(), &ss, tol)))
+    guarded(|st| crate::heal::sew(st, &ss, tol))
 }
 /// Chain n loose edges (in the buffer) into a closed wire, merging gaps up to tol and
 /// bridging gaps up to max_gap.
 #[no_mangle]
 pub extern "C" fn nk_fix_wire(n: u32, tol: f64, max_gap: f64) -> u32 {
     let es = buf_refs(n as usize);
-    ret(guard().and_then(|_| crate::heal::fix_wire(k(), &es, tol, max_gap)))
+    guarded(|st| crate::heal::fix_wire(st, &es, tol, max_gap))
 }
 
 // ------------------------------------------------------------------ milestone 6
@@ -923,7 +923,7 @@ pub extern "C" fn nk_fix_wire(n: u32, tol: f64, max_gap: f64) -> u32 {
 #[no_mangle]
 pub extern "C" fn nk_loft(n: u32, flags: u32) -> u32 {
     let ws = buf_refs(n as usize);
-    ret(guard().and_then(|_| crate::sweep::loft(k(), &ws, flags & 1 != 0, flags & 2 != 0)))
+    guarded(|st| crate::sweep::loft(st, &ws, flags & 1 != 0, flags & 2 != 0))
 }
 /// Sweep a profile (face or wire) along a spine (wire or edge). mode 0 fixed, 1 Frenet,
 /// 2 guided by the curve shape `guide`.
@@ -935,7 +935,7 @@ pub extern "C" fn nk_sweep(prof: u32, spine: u32, mode: u32, guide: u32) -> u32 
         1 => Mode::Frenet,
         _ => Mode::Guide(S(guide)),
     };
-    ret(guard().and_then(|_| crate::sweep::sweep(k(), S(prof), S(spine), m)))
+    guarded(|st| crate::sweep::sweep(st, S(prof), S(spine), m))
 }
 /// Offset family. kind 0 offset of `s` by d; 1 hollow solid `s`, wall d, open at the n
 /// faces in the buffer; 2 thicken face/shell `s` by d; 3 draft of the n faces (in the
@@ -1105,11 +1105,7 @@ pub extern "C" fn nk_query(kind: u32, a: u32, b: u32) -> u32 {
                 return ret(Err(Error::new(Code::InvalidArg, NONE, kd as f64)));
             }
             match q::ancestors(st, S(a), S(b), crate::topo::KINDS[kd as usize]) {
-                Ok(v) => {
-                    let u: Vec<u32> = v.iter().map(|s| s.0).collect();
-                    out_u32(&u);
-                    u.len() as u32
-                }
+                Ok(v) => out_refs(&v),
                 Err(e) => ret(Err(e)),
             }
         }
@@ -1130,19 +1126,12 @@ pub extern "C" fn nk_io(kind: u32, root: u32, a: f64, b: f64) -> u32 {
         let data = unsafe { core::mem::take(&mut BLOB) };
         return ret(guard().and_then(|_| crate::io::stl_read(st, &data, a)));
     }
-    let r = guard().and_then(|_| match kind {
+    out_blob(guard().and_then(|_| match kind {
         0 => crate::serial::write(st, S(root)),
         4 => crate::io::glb(st, S(root), a, b),
         5 | 6 => crate::io::obj(st, S(root), a, b, kind == 6),
         _ => crate::io::stl(st, S(root), a, b, kind == 3),
-    });
-    match r {
-        Ok(v) => unsafe {
-            BLOB = v;
-            BLOB.len() as u32
-        },
-        Err(e) => ret(Err(e)),
-    }
+    }))
 }
 
 // ------------------------------------------------------------------ milestone 8

@@ -699,6 +699,23 @@ fn same_circle(g: &Geo, ca: u32, ra: [f64; 2], f1: Frame, a1: f64, cb: u32, rb: 
     out
 }
 
+/// Golden section: shrinks a bracket by this factor a step.
+const GOLDEN: f64 = 0.618_033_988_749_894_8;
+
+/// The parameter in [lo, hi] of the point of curve a nearest q.
+fn foot_between(a: &dyn Fn(f64) -> (V3, V3), q: V3, lo: f64, hi: f64) -> f64 {
+    let (mut x0, mut x1) = (lo, hi);
+    for _ in 0..200 {
+        let c = x1 - GOLDEN * (x1 - x0);
+        let d = x0 + GOLDEN * (x1 - x0);
+        if dist(a(c).0, q) < dist(a(d).0, q) { x1 = d } else { x0 = c }
+        if x1 - x0 < 1e-16 * (1.0 + abs(x0)) {
+            break;
+        }
+    }
+    0.5 * (x0 + x1)
+}
+
 pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) -> (V3, V3), rb: [f64; 2], tol: f64) -> Vec<(f64, f64, f64)> {
     let proj = |q: V3, t: f64| -> f64 {
         // Newton on the foot point of q on b from t, clamped to rb
@@ -760,19 +777,6 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
             if j > i {
                 // an overlap ends where one of the curves ends: the run's ends are a's
                 // ends, or b's end points projected onto a
-                let foot_a = |q: V3, lo: f64, hi: f64| -> f64 {
-                    let (mut x0, mut x1) = (lo, hi);
-                    const R: f64 = 0.618_033_988_749_894_8;
-                    for _ in 0..200 {
-                        let c = x1 - R * (x1 - x0);
-                        let d = x0 + R * (x1 - x0);
-                        if dist(a(c).0, q) < dist(a(d).0, q) { x1 = d } else { x0 = c }
-                        if x1 - x0 < 1e-16 * (1.0 + abs(x0)) {
-                            break;
-                        }
-                    }
-                    0.5 * (x0 + x1)
-                };
                 let ta_of = |k: usize| ra[0] + (ra[1] - ra[0]) * k as f64 / N as f64;
                 for (k, inner, outer) in [(i, i, i.wrapping_sub(1)), (j, j, j + 1)] {
                     if outer > N {
@@ -783,7 +787,7 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
                     let mut best = ds[k];
                     for tb in rb {
                         let q = b(tb).0;
-                        let ta = foot_a(q, lo, hi);
+                        let ta = foot_between(a, q, lo, hi);
                         let d = dist(a(ta).0, q);
                         if d <= tol {
                             best = (ta, tb, d);
@@ -808,10 +812,9 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
                 dist(b(*tb).0, q)
             };
             let (mut x0, mut x1) = (lo, hi);
-            const R: f64 = 0.618_033_988_749_894_8;
             for _ in 0..100 {
-                let c = x1 - R * (x1 - x0);
-                let d = x0 + R * (x1 - x0);
+                let c = x1 - GOLDEN * (x1 - x0);
+                let d = x0 + GOLDEN * (x1 - x0);
                 let (mut tc, mut td) = (tb, tb);
                 if f(c, &mut tc) < f(d, &mut td) {
                     x1 = d;
@@ -853,16 +856,7 @@ pub fn curve_curve(a: &dyn Fn(f64) -> (V3, V3), ra: [f64; 2], b: &dyn Fn(f64) ->
                     for eb in rb {
                         let q = b(eb).0;
                         // foot of b's end on a within the bracket
-                        let (mut x0, mut x1) = (lo, hi);
-                        for _ in 0..200 {
-                            let c = x1 - R * (x1 - x0);
-                            let e = x0 + R * (x1 - x0);
-                            if dist(a(c).0, q) < dist(a(e).0, q) { x1 = e } else { x0 = c }
-                            if x1 - x0 < 1e-16 * (1.0 + abs(x0)) {
-                                break;
-                            }
-                        }
-                        let t = 0.5 * (x0 + x1);
+                        let t = foot_between(a, q, lo, hi);
                         let dd = dist(a(t).0, q);
                         if dd <= tol && best.map_or(true, |x| dd < x.2) {
                             best = Some((t, eb, dd));

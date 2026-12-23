@@ -253,21 +253,29 @@ impl<'a, 'b> Reader<'a, 'b> {
         Ok(c)
     }
 
-    fn bspline_curve(&mut self, id: u32) -> R<u32> {
-        let e = self.ent(id)?;
-        let p = self.p;
-        let (deg, cps, kn, w) = if let Some(b) = p.part(e, b"B_SPLINE_CURVE_WITH_KNOTS").filter(|_| e.name.1 > 0) {
-            (p.num(&b[1]), &b[2], self.knots(&b[6], &b[7]), None)
+    /// Degree, control points, knots and weights of a B-spline curve entity, simple or
+    /// rational complex (2D or 3D).
+    fn bspline_curve_data(&self, id: u32) -> R<Option<(f64, &'a V, Vec<f64>, Option<Vec<f64>>)>> {
+        let (e, p) = (self.ent(id)?, self.p);
+        Ok(if let Some(b) = p.part(e, b"B_SPLINE_CURVE_WITH_KNOTS").filter(|_| e.name.1 > 0) {
+            Some((p.num(&b[1]), &b[2], self.knots(&b[6], &b[7]), None))
         } else if let Some(bc) = p.part(e, b"B_SPLINE_CURVE") {
             let w = p.part(e, b"RATIONAL_B_SPLINE_CURVE").map(|r| self.nums(&r[0]));
             let kn = match p.part(e, b"B_SPLINE_CURVE_WITH_KNOTS") {
                 Some(k) => self.knots(&k[0], &k[1]),
-                None => {
-                    let n = self.list(&bc[1]).len();
-                    crate::geom::bezier_knots(n)
-                }
+                None => crate::geom::bezier_knots(self.list(&bc[1]).len()),
             };
-            (p.num(&bc[0]), &bc[1], kn, w)
+            Some((p.num(&bc[0]), &bc[1], kn, w))
+        } else {
+            None
+        })
+    }
+
+    fn bspline_curve(&mut self, id: u32) -> R<u32> {
+        let e = self.ent(id)?;
+        let p = self.p;
+        let (deg, cps, kn, w) = if let Some(b) = self.bspline_curve_data(id)? {
+            b
         } else if let Some(b) = p.part(e, b"BEZIER_CURVE") {
             let n = self.list(&b[2]).len();
             (p.num(&b[1]), &b[2], crate::geom::bezier_knots(n), None)
@@ -617,16 +625,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             _ => {
                 // 2D B-spline (simple or rational complex)
-                let (deg, cps, kn, w) = if let Some(b) = p.part(e, b"B_SPLINE_CURVE_WITH_KNOTS").filter(|_| e.name.1 > 0) {
-                    (p.num(&b[1]), &b[2], self.knots(&b[6], &b[7]), None)
-                } else if let Some(bc) = p.part(e, b"B_SPLINE_CURVE") {
-                    let w = p.part(e, b"RATIONAL_B_SPLINE_CURVE").map(|r| self.nums(&r[0]));
-                    let kn = match p.part(e, b"B_SPLINE_CURVE_WITH_KNOTS") {
-                        Some(k) => self.knots(&k[0], &k[1]),
-                        None => crate::geom::bezier_knots(self.list(&bc[1]).len()),
-                    };
-                    (p.num(&bc[0]), &bc[1], kn, w)
-                } else {
+                let Some((deg, cps, kn, w)) = self.bspline_curve_data(id)? else {
                     return fail(Code::Unsupported, id, 3.0);
                 };
                 let mut pts = Vec::new();

@@ -641,6 +641,40 @@ pub fn param_nurbs(g: &Geo, s: u32) -> Option<&Nurbs> {
     }
 }
 
+/// A step towards the surface point nearest to a point q.
+struct FootStep {
+    /// gradient of half the squared distance, by u and by v
+    fu: f64,
+    fv: f64,
+    /// its second derivatives, by u twice and by v twice
+    a: f64,
+    c: f64,
+    /// what to take off u and v
+    du: f64,
+    dv: f64,
+}
+
+/// Newton's step from the surface point e, or a gradient step where that would not lead to
+/// a minimum; None where the surface has no extent.
+fn foot_step(e: &SD, q: V3) -> Option<FootStep> {
+    let w = sub(e.p, q);
+    let (fu, fv) = (dot(w, e.su), dot(w, e.sv));
+    let a = dot(e.su, e.su) + dot(w, e.suu);
+    let b = dot(e.su, e.sv) + dot(w, e.suv);
+    let c = dot(e.sv, e.sv) + dot(w, e.svv);
+    let det = a * c - b * b;
+    let (du, dv) = if det > 1e-30 * (a * a + c * c) && a > 0.0 {
+        ((c * fu - b * fv) / det, (a * fv - b * fu) / det)
+    } else {
+        let gg = dot(e.su, e.su) + dot(e.sv, e.sv);
+        if gg <= 0.0 {
+            return None;
+        }
+        (fu / gg, fv / gg)
+    };
+    Some(FootStep { fu, fv, a, c, du, dv })
+}
+
 /// Local Newton projection from a starting (u, v). Directions with a bounded domain
 /// (NURBS, closed-form surfaces' natural limits excepted) are clamped to it; periodic
 /// directions are not.
@@ -658,22 +692,7 @@ pub fn newton_uv_ext(g: &Geo, s: u32, uv: V2, q: V3, ext: f64) -> (f64, f64) {
     }));
     let (mut u, mut v) = (uv[0], uv[1]);
     for _ in 0..16 {
-        let e = surf(g, s, u, v);
-        let w = sub(e.p, q);
-        let (fu, fv) = (dot(w, e.su), dot(w, e.sv));
-        let a = dot(e.su, e.su) + dot(w, e.suu);
-        let b = dot(e.su, e.sv) + dot(w, e.suv);
-        let c = dot(e.sv, e.sv) + dot(w, e.svv);
-        let det = a * c - b * b;
-        let (du, dv) = if det > 1e-30 * (a * a + c * c) && a > 0.0 {
-            ((c * fu - b * fv) / det, (a * fv - b * fu) / det)
-        } else {
-            let gg = dot(e.su, e.su) + dot(e.sv, e.sv);
-            if gg <= 0.0 {
-                break;
-            }
-            (fu / gg, fv / gg)
-        };
+        let Some(FootStep { fu, fv, a, c, du, dv }) = foot_step(&surf(g, s, u, v), q) else { break };
         // projected Newton: a parameter the step would take past a side of a bounded
         // domain stays at that side, and the other is solved alone (1D Newton); the
         // nearest point is then on the side, where the step taken goes to zero
@@ -888,21 +907,7 @@ pub fn project_surf_n(g: &Geo, s: u32, r: [f64; 4], q: V3, cap: usize) -> (f64, 
         }
         let (mut u, mut v) = (sd.0, sd.1);
         for _ in 0..50 {
-            let e = surf(g, s, u, v);
-            let w = sub(e.p, q);
-            let (fu, fv) = (dot(w, e.su), dot(w, e.sv));
-            let a = dot(e.su, e.su) + dot(w, e.suu);
-            let b = dot(e.su, e.sv) + dot(w, e.suv);
-            let c = dot(e.sv, e.sv) + dot(w, e.svv);
-            let det = a * c - b * b;
-            let (mut du, mut dv) = if det > 1e-30 * (a * a + c * c) && a > 0.0 {
-                ((c * fu - b * fv) / det, (a * fv - b * fu) / det)
-            } else {
-                // gradient step
-                let gg = dot(e.su, e.su) + dot(e.sv, e.sv);
-                if gg <= 0.0 { break }
-                (fu / gg, fv / gg)
-            };
+            let Some(FootStep { mut du, mut dv, .. }) = foot_step(&surf(g, s, u, v), q) else { break };
             // damping: at most one grid cell per step
             let k = max(abs(du) / hu.max(1e-300), abs(dv) / hv.max(1e-300));
             if k > 1.0 {

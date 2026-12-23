@@ -318,14 +318,7 @@ impl Caster {
                 }
             }
         }
-        // in order of t (insertion: hits are few)
-        for i in 1..out.len() {
-            let mut j = i;
-            while j > 0 && out[j - 1].t > out[j].t {
-                out.swap(j - 1, j);
-                j -= 1;
-            }
-        }
+        crate::math::sort_by(&mut out, |x, y| x.t < y.t);
         out
     }
 

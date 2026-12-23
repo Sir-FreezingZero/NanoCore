@@ -108,39 +108,17 @@ impl E {
     }
     fn refs(mut self, ids: &[u32]) -> E {
         self.sep();
-        self.0.push(b'(');
-        for (k, id) in ids.iter().enumerate() {
-            if k > 0 {
-                self.0.push(b',');
-            }
-            self.0.push(b'#');
-            fmt_uint(*id as u64, &mut self.0);
-        }
-        self.0.push(b')');
+        ref_list(ids, &mut self.0);
         self
     }
     fn nums(mut self, xs: &[f64]) -> E {
         self.sep();
-        self.0.push(b'(');
-        for (k, x) in xs.iter().enumerate() {
-            if k > 0 {
-                self.0.push(b',');
-            }
-            fmt_num(*x, &mut self.0);
-        }
-        self.0.push(b')');
+        num_list(xs, &mut self.0);
         self
     }
     fn ints(mut self, xs: &[u64]) -> E {
         self.sep();
-        self.0.push(b'(');
-        for (k, x) in xs.iter().enumerate() {
-            if k > 0 {
-                self.0.push(b',');
-            }
-            fmt_uint(*x, &mut self.0);
-        }
-        self.0.push(b')');
+        list(xs, &mut self.0, |x, out| fmt_uint(*x, out));
         self
     }
     fn done(mut self) -> Vec<u8> {
@@ -149,30 +127,27 @@ impl E {
     }
 }
 
-/// "(#a,#b,...)"
-fn ref_list(ids: &[u32]) -> Vec<u8> {
-    let mut v = alloc::vec![b'('];
-    for (k, id) in ids.iter().enumerate() {
+/// Appends "(item,item,...)", each item written by `one`.
+fn list<T>(items: &[T], out: &mut Vec<u8>, one: impl Fn(&T, &mut Vec<u8>)) {
+    out.push(b'(');
+    for (k, x) in items.iter().enumerate() {
         if k > 0 {
-            v.push(b',');
+            out.push(b',');
         }
-        v.push(b'#');
-        fmt_uint(*id as u64, &mut v);
+        one(x, out);
     }
-    v.push(b')');
-    v
+    out.push(b')');
+}
+/// "(#a,#b,...)"
+fn ref_list(ids: &[u32], out: &mut Vec<u8>) {
+    list(ids, out, |id, out| {
+        out.push(b'#');
+        fmt_uint(*id as u64, out);
+    });
 }
 /// "(x,y,...)"
-fn num_list(xs: &[f64]) -> Vec<u8> {
-    let mut v = alloc::vec![b'('];
-    for (k, x) in xs.iter().enumerate() {
-        if k > 0 {
-            v.push(b',');
-        }
-        fmt_num(*x, &mut v);
-    }
-    v.push(b')');
-    v
+fn num_list(xs: &[f64], out: &mut Vec<u8>) {
+    list(xs, out, |x, out| fmt_num(*x, out));
 }
 
 /// Distinct knots and multiplicities.
@@ -219,6 +194,27 @@ impl<'a> W<'a> {
         pts.into_iter().map(|p| self.pt(p)).collect()
     }
 
+    /// A B-spline curve (3D or 2D) on control points already written.
+    fn bspline_curve(&mut self, h: &Nurbs, points: &[u32]) -> u32 {
+        let g = &self.st.g;
+        let (ko, nk) = h.knots_u();
+        let (m, kv) = knots(&g.reals[ko..ko + nk]);
+        let deg = h.deg[0] as u64;
+        let body = if h.rational {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"(BOUNDED_CURVE()");
+            b.extend_from_slice(&E::new("B_SPLINE_CURVE").i(deg).refs(points).raw(".UNSPECIFIED.").b(false).b(false).done());
+            b.extend_from_slice(&E::new("B_SPLINE_CURVE_WITH_KNOTS").ints(&m).nums(&kv).raw(".UNSPECIFIED.").done());
+            b.extend_from_slice(b"CURVE()GEOMETRIC_REPRESENTATION_ITEM()");
+            b.extend_from_slice(&E::new("RATIONAL_B_SPLINE_CURVE").nums(&g.reals[h.weights()..h.weights() + points.len()]).done());
+            b.extend_from_slice(b"REPRESENTATION_ITEM(''))");
+            b
+        } else {
+            E::new("B_SPLINE_CURVE_WITH_KNOTS").s("").i(deg).refs(points).raw(".UNSPECIFIED.").b(false).b(false).ints(&m).nums(&kv).raw(".UNSPECIFIED.").done()
+        };
+        self.emit(body)
+    }
+
     fn curve(&mut self, c: u32) -> R<u32> {
         if let Some(id) = self.curves.get(c) {
             return Ok(id);
@@ -241,24 +237,7 @@ impl<'a> W<'a> {
             Curve::Nurbs(h) => {
                 let n = h.n[0] as usize;
                 let pts = self.cps(&h, 0, n);
-                let g = &self.st.g;
-                let (ko, nk) = h.knots_u();
-                let (m, kv) = knots(&g.reals[ko..ko + nk]);
-                let deg = h.deg[0] as u64;
-                if h.rational {
-                    let w: Vec<f64> = g.reals[h.weights()..h.weights() + n].to_vec();
-                    let mut b = Vec::new();
-                    b.extend_from_slice(b"(BOUNDED_CURVE()");
-                    b.extend_from_slice(&E::new("B_SPLINE_CURVE").i(deg).refs(&pts).raw(".UNSPECIFIED.").b(false).b(false).done());
-                    b.extend_from_slice(&E::new("B_SPLINE_CURVE_WITH_KNOTS").ints(&m).nums(&kv).raw(".UNSPECIFIED.").done());
-                    b.extend_from_slice(b"CURVE()GEOMETRIC_REPRESENTATION_ITEM()");
-                    b.extend_from_slice(&E::new("RATIONAL_B_SPLINE_CURVE").nums(&w).done());
-                    b.extend_from_slice(b"REPRESENTATION_ITEM(''))");
-                    self.emit(b)
-                } else {
-                    let b = E::new("B_SPLINE_CURVE_WITH_KNOTS").s("").i(deg).refs(&pts).raw(".UNSPECIFIED.").b(false).b(false).ints(&m).nums(&kv).raw(".UNSPECIFIED.").done();
-                    self.emit(b)
-                }
+                self.bspline_curve(&h, &pts)
             }
         };
         self.curves.insert(c, id);
@@ -323,36 +302,18 @@ impl<'a> W<'a> {
                 let (ko, nk) = h.knots_v();
                 let (mv, kv) = knots(&g.reals[ko..ko + nk]);
                 let mut net = Vec::new();
-                net.push(b'(');
-                for (i, r) in rows.iter().enumerate() {
-                    if i > 0 {
-                        net.push(b',');
-                    }
-                    net.extend_from_slice(&ref_list(r));
-                }
-                net.push(b')');
+                list(&rows, &mut net, |r, out| ref_list(r, out));
                 let net = core::str::from_utf8(&net).unwrap_or("()");
                 let (du, dv) = (h.deg[0] as u64, h.deg[1] as u64);
                 if h.rational {
-                    let wo = h.weights();
-                    let mut wl = Vec::new();
-                    wl.push(b'(');
-                    for i in 0..nu {
-                        if i > 0 {
-                            wl.push(b',');
-                        }
-                        wl.extend_from_slice(&num_list(&g.reals[wo + i * nv..wo + (i + 1) * nv]));
-                    }
-                    wl.push(b')');
                     let mut b = Vec::new();
                     b.extend_from_slice(b"(BOUNDED_SURFACE()");
                     b.extend_from_slice(&E::new("B_SPLINE_SURFACE").i(du).i(dv).raw(net).raw(".UNSPECIFIED.").b(false).b(false).b(false).done());
                     b.extend_from_slice(&E::new("B_SPLINE_SURFACE_WITH_KNOTS").ints(&mu).ints(&mv).nums(&ku).nums(&kv).raw(".UNSPECIFIED.").done());
-                    b.extend_from_slice(b"GEOMETRIC_REPRESENTATION_ITEM()");
-                    let mut r = E::new("RATIONAL_B_SPLINE_SURFACE").0;
-                    r.extend_from_slice(&wl);
-                    r.push(b')');
-                    b.extend_from_slice(&r);
+                    b.extend_from_slice(b"GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(");
+                    let weights: Vec<&[f64]> = g.reals[h.weights()..h.weights() + nu * nv].chunks(nv).collect();
+                    list(&weights, &mut b, |row, out| num_list(row, out));
+                    b.push(b')');
                     b.extend_from_slice(b"REPRESENTATION_ITEM('')SURFACE())");
                     self.emit(b)
                 } else {
@@ -405,24 +366,8 @@ impl<'a> W<'a> {
                 let n = h.n[0] as usize;
                 let cp = h.cps();
                 let pts: Vec<V2> = (0..n).map(|k| mv([g.reals[cp + 2 * k], g.reals[cp + 2 * k + 1]])).collect();
-                let (ko, nk) = h.knots_u();
-                let (m, kv) = knots(&g.reals[ko..ko + nk]);
-                let w: Option<Vec<f64>> = if h.rational { Some(g.reals[h.weights()..h.weights() + n].to_vec()) } else { None };
                 let ids: Vec<u32> = pts.into_iter().map(|p| self.pt2(p)).collect();
-                let deg = h.deg[0] as u64;
-                match w {
-                    Some(w) => {
-                        let mut b = Vec::new();
-                        b.extend_from_slice(b"(BOUNDED_CURVE()");
-                        b.extend_from_slice(&E::new("B_SPLINE_CURVE").i(deg).refs(&ids).raw(".UNSPECIFIED.").b(false).b(false).done());
-                        b.extend_from_slice(&E::new("B_SPLINE_CURVE_WITH_KNOTS").ints(&m).nums(&kv).raw(".UNSPECIFIED.").done());
-                        b.extend_from_slice(b"CURVE()GEOMETRIC_REPRESENTATION_ITEM()");
-                        b.extend_from_slice(&E::new("RATIONAL_B_SPLINE_CURVE").nums(&w).done());
-                        b.extend_from_slice(b"REPRESENTATION_ITEM(''))");
-                        self.emit(b)
-                    }
-                    None => self.emit(E::new("B_SPLINE_CURVE_WITH_KNOTS").s("").i(deg).refs(&ids).raw(".UNSPECIFIED.").b(false).b(false).ints(&m).nums(&kv).raw(".UNSPECIFIED.").done()),
-                }
+                self.bspline_curve(&h, &ids)
             }
         }
     }
@@ -718,9 +663,9 @@ pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
     let unc = w.emit(E(u).r(mm).s("distance_accuracy_value").s("confusion accuracy").done());
     let mut ctx = Vec::new();
     ctx.extend_from_slice(b"(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT(");
-    ctx.extend_from_slice(&ref_list(&[unc]));
+    ref_list(&[unc], &mut ctx);
     ctx.extend_from_slice(b")GLOBAL_UNIT_ASSIGNED_CONTEXT(");
-    ctx.extend_from_slice(&ref_list(&[mm, rad, sr]));
+    ref_list(&[mm, rad, sr], &mut ctx);
     ctx.extend_from_slice(b")REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))");
     let ctx = w.emit(ctx);
     let cx = Cx { pc, pdcx, ctx, ap203: schema == Schema::Ap203 };
