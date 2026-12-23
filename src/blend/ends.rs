@@ -78,6 +78,30 @@ pub(super) fn past_walls(st: &Store, walls: &[S], v: u32, d: V3, prof: &[Profile
     Some(l)
 }
 
+/// How far from p along d the middle of a round wall is (the plane through its axis square to
+/// d's part across that), if it lies ahead.
+pub(super) fn to_middle_of(st: &Store, wall: S, p: V3, d: V3) -> Option<f64> {
+    let (f, across) = match st.g.surfs[st.f[wall.i()].s as usize] {
+        Surf::Cyl { f, .. } | Surf::Cone { f, .. } => (f, sub(d, scale(f.z, dot(d, f.z)))),
+        Surf::Sphere { f, .. } => (f, d),
+        _ => return None,
+    };
+    let l = dot(sub(f.o, p), across) / dot(across, across);
+    (l.is_finite() && l > 10.0 * st.tol.lin).then_some(l)
+}
+
+/// Whether two faces meeting in an edge at vertex v form a corner of material (None if they
+/// do not meet there).
+pub(super) fn stands_out(st: &Store, solid: S, v: u32, walls: [S; 2]) -> Option<bool> {
+    let between = |e: S| edge_faces(st, solid, e).ok().filter(|u| u.iter().all(|x| holds(&walls, x.f)));
+    let ends = st.edges_at(&st.explore(walls[0], Kind::Edge), v);
+    let (e, u) = ends.iter().find_map(|e| Some((*e, between(*e)?)))?;
+    let ed = st.e[e.i()];
+    let t = ed.t[(ed.v[0] != v) as usize];
+    let ((_, into), (normal, _)) = (frame_at(st, &u[0], e, t).ok()?, frame_at(st, &u[1], e, t).ok()?);
+    Some(dot(into, normal) < 0.0)
+}
+
 /// A tool less what of its `end` piece lies past the wall there (the wall's surface goes on
 /// and can meet the tool again elsewhere: only the end is trimmed).
 pub(super) fn trim_end(st: &mut Store, t: S, end: S, wall: S, keep: V3, at: V3, size: f64) -> R<S> {

@@ -280,7 +280,7 @@ impl Caster {
                     if done.iter().any(|x| x[1] == sd[5] && abs(x[0] - sd[2]) < m) {
                         continue;
                     }
-                    match ray_meet(g, fi.s, p, back, [sd[0], sd[1]], sd[2], self.tol) {
+                    match isect::patches::ray_meet(g, fi.s, p, back, [sd[0], sd[1]], sd[2], self.tol) {
                         Ok(h) => {
                             done.push([sd[2], sd[5]]);
                             if let Some(h) = h {
@@ -323,118 +323,6 @@ impl Caster {
     }
 
 }
-
-/// Where the ray o + t d meets surface s near a seed (u, v, t): Levenberg-Marquardt on
-/// |S(u, v) - o - t d|^2, which converges to a crossing or to the ray's closest approach
-/// to the surface there. Ok(Some) a crossing; Ok(None) the closest approach is farther
-/// than tol (no crossing near the seed); Err no convergence.
-fn ray_meet(g: &crate::geom::Geo, s: u32, o: V3, d: V3, mut uv: V2, mut t: f64, tol: f64) -> Result<Option<isect::Hit>, ()> {
-    // a B-spline's parameters stay in its domain: wrapped where it is closed (periodic
-    // only geometrically), held at its sides elsewhere (a closest approach there is
-    // where no step descends)
-    let per = eval::periods(g, s);
-    let wrap = |mut uv: V2| {
-        if let Some(h) = eval::param_nurbs(g, s) {
-            for k in 0..2 {
-                let [a, b] = g.domain(h, k);
-                uv[k] = if per[k] > 0.0 { a + eval::rem(uv[k] - a, per[k]) } else { uv[k].clamp(a, b) };
-            }
-        }
-        uv
-    };
-    uv = wrap(uv);
-    let mut e = eval::surf1(g, s, uv[0], uv[1]);
-    let mut f = sub(e.p, madd(o, d, t));
-    let mut lam = 0.0;
-    let mut prev = INF;
-    for _ in 0..60 {
-        let fl = len(f);
-        if fl <= 1e-3 * tol {
-            break;
-        }
-        let c = [e.su, e.sv, scale(d, -1.0)];
-        // normal equations (J^T J + lam diag) x = -J^T f
-        let mut a = [[0.0; 3]; 3];
-        let mut b = [0.0; 3];
-        for i in 0..3 {
-            for k in 0..3 {
-                a[i][k] = dot(c[i], c[k]);
-            }
-            b[i] = -dot(c[i], f);
-        }
-        // a parameter at a side of the domain that descent would take past it is held
-        if let Some(h) = eval::param_nurbs(g, s) {
-            for k in 0..2 {
-                let [lo, hi] = g.domain(h, k);
-                if per[k] <= 0.0 && ((uv[k] <= lo && b[k] < 0.0) || (uv[k] >= hi && b[k] > 0.0)) {
-                    for i in 0..3 {
-                        a[k][i] = 0.0;
-                        a[i][k] = 0.0;
-                    }
-                    a[k][k] = 1.0;
-                    b[k] = 0.0;
-                }
-            }
-        }
-        // a closest approach: the residual square to the surface and the ray
-        let gn = sqrt(b[0] * b[0] / a[0][0].max(1e-300) + b[1] * b[1] / a[1][1].max(1e-300) + b[2] * b[2] / a[2][2].max(1e-300));
-        if gn <= 1e-4 * fl {
-            return Ok((fl <= tol).then(|| isect::Hit { t, uv, p: madd(o, d, t), tangent: true }));
-        }
-        loop {
-            // (damping floored by the trace: a surface collapsed to a point along a side
-            // has a zero derivative there)
-            let mut m = a;
-            let tr = a[0][0] + a[1][1] + a[2][2];
-            for i in 0..3 {
-                m[i][i] += lam * a[i][i].max(1e-9 * tr);
-            }
-            let det = dot(cross(m[0], m[1]), m[2]);
-            if !(abs(det) > 1e-30 * tr * tr * tr) {
-                lam = (lam * 8.0).max(1e-4);
-                if lam > 1e12 {
-                    return Err(());
-                }
-                continue;
-            }
-            // Cramer on the symmetric system
-            let x = [dot(cross(m[1], m[2]), b) / det, dot(cross(m[2], m[0]), b) / det, dot(cross(m[0], m[1]), b) / det];
-            let at = |k: f64| {
-                let (uv2, t2) = (wrap([uv[0] + k * x[0], uv[1] + k * x[1]]), t + k * x[2]);
-                let e2 = eval::surf1(g, s, uv2[0], uv2[1]);
-                let f2 = sub(e2.p, madd(o, d, t2));
-                (uv2, t2, f2, e2)
-            };
-            // converging only linearly (the residual falling by less than 10 a step): a
-            // double root, as where the ray touches the surface; the doubled step
-            // (Schroeder's, for multiplicity 2) is quadratic again
-            let mut r = at(1.0);
-            if lam == 0.0 && fl > 0.1 * prev {
-                let r2 = at(2.0);
-                if len(r2.2) < len(r.2) {
-                    r = r2;
-                }
-            }
-            if len(r.2) < fl {
-                prev = fl;
-                (uv, t, f, e) = r;
-                lam = if lam < 1e-6 { 0.0 } else { lam / 10.0 };
-                break;
-            }
-            lam = (lam * 8.0).max(1e-4);
-            if lam > 1e12 {
-                // no descent left: a closest approach
-                return Ok((fl <= tol).then(|| isect::Hit { t, uv, p: madd(o, d, t), tangent: true }));
-            }
-        }
-    }
-    if len(f) <= tol {
-        Ok(Some(isect::Hit { t, uv, p: madd(o, d, t), tangent: false }))
-    } else {
-        Err(())
-    }
-}
-
 
 fn dist2(a: V2, b: V2) -> f64 {
     sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]))

@@ -283,6 +283,7 @@ pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
             (p1, best.ok_or(bad(ang))?, None)
         }
     };
+    let (p1, p2) = if mid.is_none() { first_crossing(sec, p1, p2) } else { (p1, p2) };
     // contact points must lie on the faces' side of the edge
     for (k, p) in [p1, p2].iter().enumerate() {
         if dt2(d2v(*p, sec.e), sec.into[k]) <= 0.0 {
@@ -290,6 +291,28 @@ pub(super) fn profile(sec: &Sec, b: Blend, e: S) -> R<Profile> {
         }
     }
     Ok(alloc::vec![(sec.e, Some(mid_on(sec.tr[0], sec.e, p1))), (p1, mid), (p2, Some(mid_on(sec.tr[1], p2, sec.e)))])
+}
+
+/// A chamfer's line ends where it first meets each face: a round face may come between, and the
+/// outline past there would cross itself.
+fn first_crossing(sec: &Sec, p1: V2, p2: V2) -> (V2, V2) {
+    let mut ends = [p1, p2];
+    for k in 0..2 {
+        let (near, far) = (ends[1 - k], ends[k]);
+        let (length, dir) = (n2(d2v(far, near)), u2(d2v(far, near)));
+        if matches!(sec.tr[k], T2::L(..)) {
+            continue;
+        }
+        for q in meet(T2::L(near, dir), sec.tr[k]) {
+            let on_the_way = dt2(d2v(q, near), dir);
+            // (on the piece of the face between the edge and the contact)
+            let between = n2(d2v(q, sec.e)) < n2(d2v(far, sec.e)) && dt2(d2v(q, sec.e), sec.into[k]) > 0.0;
+            if between && on_the_way > 1e-9 * length && on_the_way < (1.0 - 1e-9) * length {
+                ends[k] = q;
+            }
+        }
+    }
+    (ends[0], ends[1])
 }
 
 /// A revolved section (edge point, contacts; first coordinate the distance from the axis)

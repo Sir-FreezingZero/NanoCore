@@ -1,6 +1,8 @@
 //! A trimmed face as the Boolean sees it (`FInfo`), points in faces and points in solids.
 
 use super::*;
+use crate::isect::patches::Patches;
+use core::cell::OnceCell;
 
 /// A face with its sampled (u, v) boundary and boxes.
 pub struct FInfo {
@@ -13,6 +15,19 @@ pub struct FInfo {
     pub per: [f64; 2],
     /// each boundary edge and its box (widened by the tolerances)
     pub eb: Vec<(S, [f64; 6])>,
+    /// the surface as a net for lines against it, made when first asked for
+    patches: OnceCell<Patches>,
+}
+
+impl FInfo {
+    /// Where the line o + t d (d of unit length), t in [t0, t1], meets the face's surface
+    /// (within the face or not).
+    pub fn line(&self, st: &Store, o: V3, d: V3, t0: f64, t1: f64, tol: f64) -> Vec<isect::Hit> {
+        if isect::implicit(&st.g, self.s, o).is_some() {
+            return isect::line_surf(&st.g, o, d, t0, t1, self.s, tol);
+        }
+        self.patches.get_or_init(|| Patches::new(&st.g, self.s, &self.uvb)).line(&st.g, o, d, t0, t1, tol)
+    }
 }
 
 pub fn finfo(st: &Store, f: S, owner: u32, tol: f64) -> R<FInfo> {
@@ -26,7 +41,7 @@ pub fn finfo(st: &Store, f: S, owner: u32, tol: f64) -> R<FInfo> {
     }
     let b3 = widened(&mass::bbox(st, f)?, tol + st.f[f.i()].tol);
     let eb = st.explore(f, Kind::Edge).into_iter().map(|e| (e, widened(&edge_box(st, e), tol + st.e[e.i()].tol))).collect();
-    Ok(FInfo { f, owner, s, loops, uvb, b3, per: eval::periods(&st.g, s), eb })
+    Ok(FInfo { f, owner, s, loops, uvb, b3, per: eval::periods(&st.g, s), eb, patches: OnceCell::new() })
 }
 
 /// `finfo` of every face of a shape.
@@ -377,7 +392,7 @@ pub(super) fn classify_in(st: &Store, faces: &[FInfo], p: V3, tol: f64) -> (u8, 
             if t1 < t0 {
                 continue;
             }
-            for h in isect::line_surf(&st.g, p, d, max(0.0, t0 - tol), t1 + tol, fi.s, tol * 0.1) {
+            for h in fi.line(st, p, d, max(0.0, t0 - tol), t1 + tol, tol * 0.1) {
                 if h.t <= tol {
                     continue;
                 }

@@ -16,10 +16,11 @@
 
 use crate::err::R;
 use crate::eval;
-use crate::geom::{Curve, Geo, Surf};
+use crate::geom::{Curve, Geo, Nurbs, Surf};
 use crate::math::*;
 use alloc::vec::Vec;
 
+pub mod patches;
 mod trace;
 
 // ------------------------------------------------------------------ distance functions
@@ -100,6 +101,40 @@ pub fn fval(g: &Geo, s: u32, p: V3, hint: &mut Option<V2>) -> (f64, V3) {
         return (if d < 0.0 { -len(w) } else { len(w) }, n);
     }
     (d, n)
+}
+
+/// Signed distance of a surface along a curve. The search for the foot on the surface starts
+/// from the feet found on both sides among the first places looked at (the samples of the whole
+/// range), the nearer one counts: from a place far off it can end at another foot, and a
+/// crossing is lost.
+struct DistanceAlong<'a> {
+    g: &'a Geo,
+    s: u32,
+    /// (curve parameter, foot), in the order of the samples
+    feet: Vec<(f64, V2)>,
+    samples: usize,
+}
+
+impl<'a> DistanceAlong<'a> {
+    fn new(g: &'a Geo, s: u32, samples: usize) -> Self {
+        DistanceAlong { g, s, feet: Vec::new(), samples }
+    }
+
+    /// The distance at parameter t, whose point is p.
+    fn at(&mut self, t: f64, p: V3) -> f64 {
+        let from = |foot: Option<&(f64, V2)>| {
+            let mut hint = foot.map(|x| x.1);
+            (fval(self.g, self.s, p, &mut hint).0, hint)
+        };
+        if self.feet.len() <= self.samples {
+            let (d, foot) = from(self.feet.last());
+            self.feet.extend(foot.map(|x| (t, x)));
+            return d;
+        }
+        let next = self.feet.partition_point(|x| x.0 < t).clamp(1, self.samples);
+        let (before, after) = (from(self.feet.get(next - 1)).0, from(self.feet.get(next)).0);
+        if abs(after) < abs(before) { after } else { before }
+    }
 }
 
 // ------------------------------------------------------------------ 1D roots
@@ -377,8 +412,8 @@ pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option
     if on {
         return None;
     }
-    let mut hint = None;
-    let mut h = |t: f64| fval(g, s, eval::curve_pt(g, c, t), &mut hint).0;
+    let mut along = DistanceAlong::new(g, s, n);
+    let mut h = |t: f64| along.at(t, eval::curve_pt(g, c, t));
     let rs = roots(&mut h, t0, t1, n, tol);
     let mut out: Vec<Hit> = Vec::new();
     for (t, tangent) in rs {
@@ -447,8 +482,8 @@ pub fn line_surf(g: &Geo, o: V3, d: V3, t0: f64, t1: f64, s: u32, tol: f64) -> V
 
 /// As `line_surf`, from n samples of the range.
 pub fn line_surf_n(g: &Geo, o: V3, d: V3, t0: f64, t1: f64, s: u32, tol: f64, n: usize) -> Vec<Hit> {
-    let mut hint = None;
-    let rs = roots(&mut |t| fval(g, s, madd(o, d, t), &mut hint).0, t0, t1, n, tol);
+    let mut along = DistanceAlong::new(g, s, n);
+    let rs = roots(&mut |t| along.at(t, madd(o, d, t)), t0, t1, n, tol);
     // a root off the surface is where the distance to a bounded surface jumps sign (its
     // nearest point leaving a side), not a crossing
     let mut out = Vec::new();
@@ -1253,7 +1288,26 @@ fn exact(g: &mut Geo, s1: u32, s2: u32, b: &[f64; 6], tol: f64) -> R<Option<Ss>>
     }
     let n = if mp.kind >= 3 { 64 } else { 32 };
     // (a negative rho is the other nappe of a cone)
-    for (t, tangent) in roots(&mut |t| { let (rho, h) = mp.at(t); mf.f(abs(rho), h) }, rg[0], rg[1], n, tol) {
+    let mut found = roots(&mut |t| { let (rho, h) = mp.at(t); mf.f(abs(rho), h) }, rg[0], rg[1], n, tol);
+    sort_by(&mut found, |a, b| a.0 < b.0);
+    // (where the surfaces touch, rounding can make two crossings of it, next to each other:
+    // one touch half way between)
+    let gap = |a: f64, b: f64| { let (p, q) = (mp.at(a), mp.at(b)); sqrt((p.0 - q.0) * (p.0 - q.0) + (p.1 - q.1) * (p.1 - q.1)) };
+    found.dedup_by(|b, a| {
+        let one = b.0 - a.0 < PI && gap(a.0, b.0) <= tol;
+        if one {
+            *a = (0.5 * (a.0 + b.0), true);
+        }
+        one
+    });
+    // (on a round meridian the first and the last can be next to each other too)
+    if let [first, .., last] = found[..] {
+        if mp.kind >= 4 && gap(first.0, last.0) <= tol {
+            found[0] = (0.5 * (first.0 + last.0 - TAU), true);
+            found.pop();
+        }
+    }
+    for (t, tangent) in found {
         let (rho, h) = mp.at(t);
         // a circle so small that the surfaces are within tolerance of touching
         // (depth rho^2 / 2R) is a point contact, not a curve

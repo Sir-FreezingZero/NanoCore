@@ -3,9 +3,12 @@
 The list to pick from when looking for the next task. Core = 3D modelling only.
 
 ## Next, in the order suggested (23 December 2026)
-1. **Blends still behind OCCT** (55 of 784 on unseen parts): Booleans that lay a free-form
-   blend next to a face it touches, edges ending at walls that are splines or slant two
-   ways, a smooth patch at corners tighter than the fillet (now a crease).
+1. **Blends still behind OCCT** (12 of 808 on unseen parts): Booleans that lay a free-form
+   blend's sides on the faces it came from (most of what is left), a blend whose contact
+   should roll on over a face that rises beside it (now cut under it: c4242_3), a smooth
+   patch at corners tighter than the fillet (now a crease).
+1a. **Screw threads cut by a swept profile:** refused (the two crossing curves are right, the
+   faces between them are not found).
 2. **Blend speed on hard cases:** the median on CAD-like parts rose from 33 to
    76 ms (sweep on set 3), and a few take 5 to 13 s.
 3. **Round splines:** a cylinder or cone given as a B-spline (lofts, imports) read as what
@@ -14,6 +17,8 @@ The list to pick from when looking for the next task. Core = 3D modelling only.
    the 12 missing curved faces repair() still leaves open).
 
 ## Done
+- 23 December 2026: blends that only OCCT could do: 23 -> 12 of 808 on unseen parts; inside or
+  outside of free-form shapes made reliable.
 - 23 December 2026: size from 899,979 to 747,930 bytes with the same results.
 - 23 December 2026: clean-up of the code: no function over 250 lines (were up to 1,135), the
   big modules one file per step, a regression check that cannot overwrite its own records.

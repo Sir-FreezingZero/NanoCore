@@ -9,6 +9,8 @@ pub(super) struct Reach<'a> {
     pub edge: S,
     pub faces: &'a [EUse; 2],
     pub convex: bool,
+    /// how far the blend reaches
+    pub radius: f64,
     /// the tool may end in a plane face square to the edge that ends the solid there
     pub flush: bool,
     /// the middle of the blend at places along the edge (none if its section changes)
@@ -130,6 +132,10 @@ impl Reach<'_> {
             let p = eval::point(&st.g, info.s, uv[0], uv[1]);
             let of = self.faces.iter().find(|u| self.off(st, u, p) <= tol);
             if of.is_none() && !ends.iter().any(|c| abs(dot(sub(p, c.o), c.z)) <= tol) || classify(st, self.solid, p, tol)? == 2 {
+                continue;
+            }
+            // (a sliver, too small to be seen beside the blend)
+            if mass::props(st, f)?.area < 1e-3 * self.radius * self.radius {
                 continue;
             }
             let plane = of.map(|u| (u, st.g.surfs[st.f[u.f.i()].s as usize]));

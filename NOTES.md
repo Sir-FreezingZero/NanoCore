@@ -2116,3 +2116,44 @@ Results, against the build before: 5,641 saved parts and blends and 1,525 other 
 to the last bit; 2,128 repairs of damaged files the same; regression 0 of 2,540 differ; suite
 589 pass, the same 2 fail; blend check as before. CPU time: STEP import +3%, fillets +0.3%.
 Gzip 421 -> 391 KB. The build takes 5 minutes (was 2.5).
+
+## Blends only OCCT could do (23 December 2026)
+
+From 160 single blends on random parts that only OCCT built, traced one by one. Causes, by how
+many cases each had:
+
+- **Blends that end at walls** (`edge_tool`): whether a tool runs into a wall was asked at one
+  point past the edge's end; a hole or a round boss there hid the wall, and then the tool was
+  not trimmed. Now, where the usual plans fail, the faces that stand at the end decide, any
+  number of them (`stop_at_walls`), for straight, round and free-form edges, cuts and fills.
+  `Halfway`: past the middle of a round wall the tool would find what is behind. Where two blends
+  end at one hole (`shared_wall`) both stop at its middle, or they overlap beside it.
+- **Two arcs of one circle:** the tool of a chain could overlap itself in a small gap: the limit
+  counted one arc only (`most`).
+- **Chamfers on round faces:** the chamfer's line can meet the face before its end point
+  (`first_crossing` in `section`): the outline crossed itself.
+- **Inside or outside of free-form shapes was wrong in places** (`boolean::classify`): 187 of
+  2,890 points about a spring. Roots along a ray were refined from the *last* sample's foot on
+  the surface, and with 48 samples a ray can pass a turn unseen. Now a free-form face is a net
+  of small patches (`isect/patches.rs`, made when first needed), and a search starts at every
+  patch near the ray, with the exact solver the ray caster has: 0 of 2,890 (test
+  `classify_in_a_spring`). Curve against surface keeps the samples but starts from the feet on
+  both sides (`DistanceAlong`).
+- **A torus or sphere touching a face** came out as two circles 1e-8 apart, which "crossed" at
+  their start: one touch now (`exact` in `isect.rs`; mind the wrap of the meridian's angle).
+
+**Tried and dropped:** asking for round edges too whether the contact leaves its face. It refused
+two real undercuts, but gave a gash or a step on ordinary parts where the fillet had run smoothly
+over a rounded neighbour. The volumes hardly showed it, only the pictures did: look at pictures
+when a blend's result changes.
+
+**OCCT is no judge everywhere:** of the seven regression parts that changed it builds none; and
+it has blends that take off 25 where 4.5 is right (c777_60).
+
+Results: single blends built, before -> now: set 1 1,833 -> 1,882, set 2 2,060 -> 2,189,
+set 3 909 -> 959, set 4 (new, never looked at) 936 -> 977; none lost. Only OCCT on set 4: 23 -> 12
+of 808. Regression: 2 of 2,540 more build, 2 volumes differ by under 2e-6 (recorded); suite 589 pass,
+the same 2 fail; repairs the same; defeaturing 637. 755,908 bytes (+7,977). Speed: parts and
+fillets the same, STEP import +4%, blends that end in a refusal a little slower (more is tried).
+Known: c4242_24 #8, #10 and c777_25 #16 (blends beside a surface of extrusion or a cylinder) return a
+shape that `check` calls invalid instead of an error.

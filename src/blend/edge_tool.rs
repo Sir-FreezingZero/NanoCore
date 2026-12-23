@@ -10,13 +10,22 @@ enum Plan {
     /// On through it, so many times as far as its slant asks for; `Reach` then carries the
     /// wall on through the blend.
     Through(f64),
-    /// Trimmed by the wall's own surface.
+    /// Trimmed by the surfaces of all the walls the blend runs into there.
     Trimmed,
+    /// The same, but not past the middle of a round one: beside it the tool may find what is
+    /// behind.
+    Halfway,
     /// Ended exactly in a plane face square to the edge that ends the solid there.
     Flush,
 }
 
-/// The plans for an edge whose tool, made by the usual ones, stops inside something else:
+impl Plan {
+    fn at_walls(self) -> bool {
+        matches!(self, Plan::Trimmed | Plan::Halfway)
+    }
+}
+
+/// The plans for a convex edge whose tool, made by the usual ones, stops inside something else:
 /// that is gone through (a wall flush with one of the faces), or not gone into at all.
 ///
 /// (Why more than one length: a tool must end in the air, or in material across a gap from the
@@ -30,36 +39,40 @@ const LAST_RESORTS: [Plan; 3] = [Plan::Through(2.0), Plan::Through(4.0), Plan::F
 pub(super) fn edge_tool(st: &mut Store, job: &Job, index: usize, tools: &mut Tools) -> R<S> {
     let t = EdgeTool::new(st, job, index)?;
     let (tool, at_wall) = t.make(st, Plan::Through(1.0), tools);
-    let tool = if at_wall {
-        match t.checked(st, tool, false) {
-            Err(_) => {
-                let (tool, _) = t.make(st, Plan::Trimmed, tools);
-                t.checked(st, tool, false)
-            }
-            done => done,
-        }
-    } else {
-        match tool {
-            Ok(x) if t.contacts_leave_faces(st)? || t.meets_other_faces(st, x)? => t.checked(st, Ok(x), false),
-            done => done,
-        }
+    let check = at_wall || tool.is_ok() && (t.contacts_leave_faces(st)? || t.meets_other_faces(st, tool?)?);
+    let why = match if check { t.checked(st, tool, false) } else { tool } {
+        Err(why) => why,
+        done => return done,
     };
-    match tool {
-        Err(why) if t.sec.convex && !t.sec.free => {
-            for plan in LAST_RESORTS {
-                let flush = plan == Plan::Flush;
-                if flush && !(0..2).any(|end| square_end(st, job.solid, t.ed.v[end], t.leaving(st, end))) {
-                    continue;
-                }
-                let (tool, _) = t.make(st, plan, tools);
-                if let Ok(x) = t.checked(st, tool, flush) {
-                    return Ok(x);
-                }
-            }
-            Err(why)
-        }
-        done => done,
+    // (walls there may be though none was met: that is looked at in one point past each end,
+    // where there can be a hole)
+    let (walls, clear) = t.look_at_walls(st);
+    let mut plans = Vec::new();
+    if at_wall && walls && clear {
+        plans.push(Plan::Trimmed);
     }
+    if t.sec.convex && !t.sec.free {
+        plans.extend(LAST_RESORTS);
+    }
+    // (where the blend can go on past some of several walls, or one it grazes, it should: so
+    // this is last)
+    if walls {
+        if !plans.contains(&Plan::Trimmed) {
+            plans.push(Plan::Trimmed);
+        }
+        plans.push(Plan::Halfway);
+    }
+    for plan in plans {
+        let flush = plan == Plan::Flush;
+        if flush && !(0..2).any(|end| square_end(st, job.solid, t.ed.v[end], t.leaving(st, end))) {
+            continue;
+        }
+        let (tool, _) = t.make(st, plan, tools);
+        if let Ok(x) = t.checked(st, tool, flush) {
+            return Ok(x);
+        }
+    }
+    Err(why)
 }
 
 /// One edge at work.
@@ -122,7 +135,7 @@ impl<'a> EdgeTool<'a> {
     /// The part of the tool that belongs to the edge (`Reach`).
     fn checked(&self, st: &mut Store, tool: R<S>, flush: bool) -> R<S> {
         let middles = self.middles(st);
-        Reach { solid: self.job.solid, edge: self.edge, faces: self.faces, convex: self.sec.convex, flush, middles: &middles }.of(st, tool?)
+        Reach { solid: self.job.solid, edge: self.edge, faces: self.faces, convex: self.sec.convex, radius: self.job.radius, flush, middles: &middles }.of(st, tool?)
     }
 
     /// Direction in which the edge leaves one of its ends.
@@ -133,6 +146,51 @@ impl<'a> EdgeTool<'a> {
     /// The faces standing at an end: not the edge's own, nor any that merely continue them.
     fn walls(&self, st: &Store, end: usize) -> Vec<S> {
         walls_at(st, self.job.solid, self.faces, self.ed.v[end])
+    }
+
+    /// Whether another blend ends at the same wall: a hole in a blended outline. The two would
+    /// meet beside it.
+    fn shared_wall(&self, st: &Store, wall: S) -> bool {
+        let corners = st.explore(wall, Kind::Vertex);
+        self.job.treated.iter().enumerate().any(|(i, t)| {
+            let ends = st.e[t.edge.i()].v;
+            i != self.index && corners.iter().any(|v| ends.contains(&v.idx()) && !self.ed.v.contains(&v.idx()))
+        })
+    }
+
+    /// The walls that a blend is trimmed by at an end, and how far past the end its tool is to
+    /// go for that (`None`: no walls there).
+    fn stop_at_walls(&self, st: &Store, end: usize, plan: Plan) -> R<Option<(Vec<S>, f64)>> {
+        let v = self.ed.v[end];
+        let walls = one_per_surface(st, &self.walls(st, end));
+        if walls.is_empty() {
+            return Ok(None);
+        }
+        let away = scale(self.leaving(st, end), -1.0);
+        let mut far = self.through(st, end, &walls, away, 2.0)?;
+        for (i, w) in walls.iter().enumerate() {
+            // (a corner of two walls standing out towards the edge: the blend goes on round it)
+            if walls[..i].iter().any(|x| stands_out(st, self.job.solid, v, [*w, *x]) == Some(self.sec.convex)) {
+                return fail(Code::Unsupported, v, 2.0);
+            }
+            if let Some(middle) = to_middle_of(st, *w, st.v[v as usize].p, away).filter(|_| plan == Plan::Halfway || self.shared_wall(st, *w)) {
+                far = min(far, middle);
+            }
+        }
+        Ok(Some((walls, far)))
+    }
+
+    /// Whether walls stand at the ends, and whether each end has one at most and runs into it
+    /// at a clear angle.
+    fn look_at_walls(&self, st: &Store) -> (bool, bool) {
+        let (mut any, mut clear) = (false, true);
+        for end in (0..2).filter(|&end| self.ed.v[0] != self.ed.v[1] && self.alone(end)) {
+            let walls = one_per_surface(st, &self.walls(st, end));
+            let p = st.v[self.ed.v[end] as usize].p;
+            any |= !walls.is_empty();
+            clear &= walls.len() <= 1 && walls.iter().all(|w| slant(st, *w, p, self.leaving(st, end)).is_some_and(|c| c >= 0.2));
+        }
+        (any, clear)
     }
 
     /// An end no other treated edge has a part in.
@@ -254,8 +312,10 @@ impl<'a> EdgeTool<'a> {
             beyond[end] = self.through(st, end, &walls, self.leaving(st, end), 2.0)?;
             if self.alone(end) {
                 *at_wall = true;
-                if plan == Plan::Trimmed && walls.len() == 1 {
-                    trims.push((walls[0], end, 0.5 * min(1.0, beyond[end] / dist(st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p))));
+                if let Some((walls, far)) = if plan.at_walls() { self.stop_at_walls(st, end, plan)? } else { None } {
+                    beyond[end] = far;
+                    let share = 0.5 * min(1.0, beyond[end] / dist(st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p));
+                    trims.extend(walls.iter().map(|w| (*w, end, share)));
                 }
             }
         }
@@ -331,6 +391,13 @@ impl<'a> EdgeTool<'a> {
                 out.beyond[end] = 0.0;
                 continue;
             }
+            if plan.at_walls() && self.alone(end) {
+                if let Some((walls, far)) = self.stop_at_walls(st, end, plan)? {
+                    out.beyond[end] = far;
+                    out.walls.extend(walls.iter().map(|w| (*w, end)));
+                    continue;
+                }
+            }
             // a little way into the material the tool removes, off the faces' planes: past
             // the end, a point on the continuation of a face is on the boundary, not inside
             let probe = madd(madd(p, away, radius), self.sec.between(-1.0), 0.1 * radius);
@@ -358,12 +425,13 @@ impl<'a> EdgeTool<'a> {
                 out.beyond[end] = 0.0;
                 continue;
             }
-            if plan != Plan::Trimmed && others.is_empty() {
+            if others.is_empty() {
                 out.beyond[end] = self.through(st, end, &walls, d, 2.0)?;
                 *at_wall = true;
                 continue;
             }
-            // one slanting wall: the blend ends on its plane or its curved surface
+            // others end here too: at one slanting wall the blend ends on its plane or its
+            // curved surface
             let slant = slant(st, walls[0], p, d);
             if walls.len() != 1 || !slant.is_some_and(|c| c >= 0.2) {
                 return fail(Code::Unsupported, v, 2.0);
@@ -406,9 +474,14 @@ impl<'a> EdgeTool<'a> {
     fn past_concave_end(&self, st: &Store, end: usize, walls: &[S], along: V3, plan: Plan, at_wall: &mut bool, trims: &mut Vec<(S, usize)>) -> R<f64> {
         let v = self.ed.v[end];
         let tangent = tangent_end(st, self.faces, self.edge, self.ed.t[end], walls)?;
-        if plan != Plan::Trimmed && !tangent {
+        if !plan.at_walls() && !tangent {
             *at_wall = true;
             return self.through(st, end, walls, along, 4.0);
+        }
+        if !tangent {
+            let Some((walls, far)) = self.stop_at_walls(st, end, plan)? else { return self.through(st, end, walls, along, 4.0) };
+            trims.extend(walls.iter().map(|w| (*w, end)));
+            return Ok(far);
         }
         let [wall] = walls else { return fail(Code::Unsupported, v, 4.0) };
         let far = if tangent {
@@ -536,9 +609,29 @@ impl<'a> EdgeTool<'a> {
         Ok(tool)
     }
 
-    /// The most (in angle) an arc's tool goes on past an end.
-    fn most(&self) -> f64 {
-        0.25 * (TAU - (self.ed.t[1] - self.ed.t[0]))
+    /// The most (in angle) an arc's tool goes on past an end: a quarter of the rest of
+    /// the circle, and not quite half way to the next blended arc on it, so that the two tools
+    /// that end in that gap do not overlap. (An end where the next arc starts is not asked for.)
+    fn most(&self, st: &Store, end: usize) -> f64 {
+        let circle = |ed: &Edge| match st.g.curves[ed.c as usize] {
+            Curve::Conic { f, a, .. } => Some((f, a)),
+            _ => None,
+        };
+        let Some((f, a)) = circle(&self.ed) else { return 0.0 };
+        let mut most = 0.25 * (TAU - (self.ed.t[1] - self.ed.t[0]));
+        for (i, t) in self.job.treated.iter().enumerate() {
+            let ed = st.e[t.edge.i()];
+            let Some((g, b)) = circle(&ed).filter(|_| i != self.index) else { continue };
+            if dist(f.o, g.o) > st.tol.lin || abs(a - b) > st.tol.lin || cross_len(&f.z, &g.z) > 1e-9 {
+                continue;
+            }
+            for v in ed.v {
+                let l = f.to_local(st.v[v as usize].p);
+                let past = if end == 0 { self.ed.t[0] - atan2(l[1], l[0]) } else { atan2(l[1], l[0]) - self.ed.t[1] };
+                most = min(most, 0.45 * eval::rem(past, TAU));
+            }
+        }
+        most
     }
 
     /// A concave arc's fill ends at the edge's end where the face there is a plane through the
@@ -553,12 +646,12 @@ impl<'a> EdgeTool<'a> {
             return Ok(0.0);
         }
         let far = self.past_concave_end(st, end, &walls, self.leaving(st, end), plan, at_wall, trims)?;
-        Ok(min(far / rho, self.most()))
+        Ok(min(far / rho, self.most(st, end)))
     }
 
     /// A convex arc's tool goes on past the end like a straight one's.
     fn past_convex_arc(&self, st: &Store, end: usize, f: Frame, rho: f64, plan: Plan, at_wall: &mut bool, trims: &mut Vec<(S, usize)>) -> R<f64> {
-        let (sec, radius, most) = (self.sec, self.job.radius, self.most());
+        let (sec, radius, most) = (self.sec, self.job.radius, self.most(st, end));
         let stretch = if let Plan::Through(x) = plan { x } else { 1.0 };
         let far = min(2.0 * radius * stretch / rho, most);
         if !self.alone(end) {
@@ -567,6 +660,12 @@ impl<'a> EdgeTool<'a> {
         let along = self.leaving(st, end);
         if plan == Plan::Flush && square_end(st, self.job.solid, self.ed.v[end], along) {
             return Ok(0.0);
+        }
+        if plan.at_walls() {
+            if let Some((walls, far)) = self.stop_at_walls(st, end, plan)? {
+                trims.extend(walls.iter().map(|w| (*w, end)));
+                return Ok(min(far / rho, most));
+            }
         }
         let turn = if end == 0 { -0.5 * far } else { self.ed.t[1] - self.ed.t[0] + 0.5 * far };
         let probe = Tr::rotate(sec.origin, f.z, turn).pt(madd(self.sec.place(sec.e), sec.between(-1.0), 0.1 * radius));
@@ -579,12 +678,7 @@ impl<'a> EdgeTool<'a> {
         if walls.is_empty() || walls.iter().any(|g| square_to(st, *g, along)) {
             return Ok(0.0);
         }
-        if plan == Plan::Trimmed {
-            let [wall] = walls[..] else { return fail(Code::Unsupported, self.ed.v[end], 2.0) };
-            trims.push((wall, end));
-        } else {
-            *at_wall = true;
-        }
+        *at_wall = true;
         Ok(min(self.through(st, end, &walls, along, 2.0)? / rho, most))
     }
 }

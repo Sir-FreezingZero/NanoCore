@@ -318,3 +318,40 @@ fn export_results_for_occt() {
     }
     std::fs::write(format!("{dir}/values.json"), format!("{{{}}}", vals.join(",\n"))).unwrap();
 }
+
+/// Inside or outside a spring (a surface with many turns along one ray), against the distance to
+/// its helix.
+#[test]
+fn classify_in_a_spring() {
+    let mut st = Store::new();
+    let (turns, pitch, big, r) = (2.0, 4.0, 5.0, 0.7);
+    let on = |x: f64| {
+        let a = TAU * turns * x;
+        [big * cos(a), big * sin(a), pitch * turns * x]
+    };
+    let points: Vec<V3> = (0..=80).map(|i| on(i as f64 / 80.0)).collect();
+    let curve = nano_kernel::fit::interp_curve(&mut st.g, &points, 3).unwrap();
+    let ends = [0.0, 1.0].map(|t| { let p = nano_kernel::eval::curve_pt(&st.g, curve, t); st.vertex(p, 0.0).unwrap() });
+    let spine = st.edge(curve, 0.0, 1.0, ends[0], ends[1], 0.0).unwrap();
+    let frame = Frame { o: [big, 0.0, 0.0], x: [1.0, 0.0, 0.0], z: [0.0, 1.0, 0.0] };
+    let circle = st.g.conic(frame, r, r).unwrap();
+    let v = st.vertex([big + r, 0.0, 0.0], 0.0).unwrap();
+    let ring = st.edge(circle, 0.0, TAU, v, v, 0.0).unwrap();
+    let disc = flat_face(&mut st, &[ring]).unwrap();
+    let spring = nano_kernel::sweep::sweep(&mut st, disc, spine, nano_kernel::sweep::Mode::Frenet).unwrap();
+    let mut seed = 7u64;
+    let mut random = || { seed = seed * 16807 % 2147483647; seed as f64 / 2147483647.0 };
+    let (mut looked, mut inside) = (0, 0);
+    while looked < 300 {
+        let p = [12.0 * random() - 6.0, 12.0 * random() - 6.0, 8.0 * random()];
+        let off = (0..=2000).map(|i| dist(on(i as f64 / 2000.0), p)).fold(f64::MAX, f64::min);
+        // (clear of the wall and of the ends)
+        if abs(off - r) < 0.05 || dist(p, on(0.0)) < 1.5 || dist(p, on(1.0)) < 1.5 {
+            continue;
+        }
+        looked += 1;
+        inside += (off < r) as u32;
+        assert_eq!(classify(&st, spring, p, 1e-7).unwrap(), (off < r) as u8, "at {p:?}, {off} from the helix");
+    }
+    assert!(inside > 10);
+}

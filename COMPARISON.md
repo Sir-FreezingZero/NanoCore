@@ -16,7 +16,7 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 748 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 756 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
   downloads it: 413 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
@@ -248,6 +248,10 @@ measured before and after, and none of its cases was looked at.
 | 3, untouched (radius 1.5), before | 784 | 635 | 559 | 225 | 76 |
 | 3, untouched (radius 1.5), now | 784 | 909 | 729 | 55 | 180 |
 | 1 (radius 1), now | 1,583 | 1,831 | 1,549 | 34 | 282 |
+| 1, 23 December | 1,583 | 1,882 | 1,559 | 24 | 323 |
+| 3, 23 December (its cases now looked at) | 784 | 959 | 749 | 35 | 210 |
+| 4, new and untouched (radius 1.5), before 23 December | 808 | 936 | 785 | 23 | 151 |
+| 4, new and untouched, 23 December | 808 | 977 | 796 | 12 | 181 |
 
 "Builds" means a valid solid; where only one kernel builds, there is no second opinion on
 the shape. Where both build, 96% (set 1), 92% (set 3) and 89% (set 2, radius 2) agree in volume

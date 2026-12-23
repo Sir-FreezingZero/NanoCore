@@ -374,7 +374,7 @@ pub fn ray(st: &Store, s: S, o: V3, d: V3, tmax: f64) -> R<Vec<RayHit>> {
             continue;
         }
         let m = 1e-6 * (1.0 + t1 - t0);
-        for h in isect::line_surf(&st.g, o, d, (t0 - m).max(0.0), (t1 + m).min(tmax), fi.s, tol) {
+        for h in fi.line(st, o, d, (t0 - m).max(0.0), (t1 + m).min(tmax), tol) {
             if boolean::in_face(st, &fi, h.uv, h.p, tol) != 0 {
                 out.push(RayHit { t: h.t, p: h.p, f, uv: h.uv, tangent: h.tangent });
             }
