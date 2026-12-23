@@ -132,7 +132,14 @@ impl Pipeline<'_> {
     /// tool piece between two of them.
     fn cells(&mut self, faces: &[Rebuilt]) -> R<S> {
         let rows = self.places(faces, None, 1)?;
-        let mut kept: Vec<(S, bool)> = faces.iter().zip(&rows).map(|(f, row)| (f.0, self.owner(f) != 0, row[0])).filter(|x| !x.1 || x.2 == In).map(|x| (x.0, x.1)).collect();
+        // (piece, whether it is a tool's)
+        let mut kept: Vec<(S, bool)> = Vec::new();
+        for (f, row) in faces.iter().zip(&rows) {
+            let tool = self.owner(f) != 0;
+            if !tool || row[0] == In {
+                kept.push((f.0, tool));
+            }
+        }
         loop {
             let faces: Vec<S> = kept.iter().map(|x| x.0).collect();
             let mut lone = alloc::vec![false; kept.len()];
@@ -144,9 +151,16 @@ impl Pipeline<'_> {
             if !lone.contains(&true) {
                 break;
             }
-            kept = kept.into_iter().zip(lone).filter(|x| !x.1).map(|x| x.0).collect();
+            let mut lone = lone.into_iter();
+            kept.retain(|_| lone.next() == Some(false));
         }
-        let both = kept.into_iter().flat_map(|(f, tool)| [Some(f), tool.then(|| f.flip())]).flatten().collect();
+        let mut both = Vec::new();
+        for (f, tool) in kept {
+            both.push(f);
+            if tool {
+                both.push(f.flip());
+            }
+        }
         self.sew(both)
     }
 
@@ -183,11 +197,16 @@ impl Pipeline<'_> {
     /// only touching edges: it stays alone.) Union-find links, each region's root its first
     /// face.
     fn regions(&self, faces: &[Rebuilt]) -> Vec<usize> {
-        let mut touching: Vec<u32> = self.sections.iter().chain(self.inner.iter().flatten()).copied().collect();
+        let mut touching = self.sections.clone();
+        for inner in self.inner.iter() {
+            touching.extend_from_slice(inner);
+        }
         for &(slot, _) in &self.on {
             touching.extend(self.epieces[slot as usize].iter().map(|x| x.0));
         }
-        let mut touching: Vec<u32> = touching.into_iter().map(|x| self.pieces[x as usize].e.idx()).collect();
+        for x in touching.iter_mut() {
+            *x = self.pieces[*x as usize].e.idx();
+        }
         crate::math::sort_by(&mut touching, |a, b| a < b);
         let shapes: Vec<S> = faces.iter().map(|x| x.0).collect();
         let mut up: Vec<usize> = (0..faces.len()).collect();
@@ -287,11 +306,11 @@ impl Pipeline<'_> {
         // (edge << 32 | face << 1 | direction: sorted as numbers)
         let mut out: Vec<u64> = Vec::new();
         for (i, f) in faces.iter().enumerate() {
-            for w in self.st.kids(f.fwd()) {
-                for e in self.st.kids(*w).iter().filter(|e| self.st.e[e.i()].c != NONE) {
-                    out.push((e.idx() as u64) << 32 | (i as u64) << 1 | (e.rev() ^ w.rev() ^ f.rev()) as u64);
+            self.st.each_use(*f, &mut |e| {
+                if self.st.e[e.i()].c != NONE {
+                    out.push((e.idx() as u64) << 32 | (i as u64) << 1 | (e.rev() ^ f.rev()) as u64);
                 }
-            }
+            });
         }
         sort_u64(&mut out);
         out.into_iter().map(|x| EdgeUse { edge: (x >> 32) as u32, face: (x as u32 >> 1) as usize, rev: x & 1 == 1 }).collect()

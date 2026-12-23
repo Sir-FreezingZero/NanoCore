@@ -572,6 +572,16 @@ impl Store {
         path.pop();
     }
 
+    /// Every use of an edge in face f's loops, in the sense the face itself (not its use in a
+    /// shell) goes through it.
+    pub fn each_use(&self, f: S, visit: &mut dyn FnMut(S)) {
+        for w in self.kids(f.fwd()) {
+            for x in self.kids(*w) {
+                visit(x.xor(w.rev()));
+            }
+        }
+    }
+
     /// Unique sub-shapes of kind `k` (forward refs) in first-visit order.
     pub fn explore(&self, root: S, k: Kind) -> Vec<S> {
         let mut seen = IdMap::new(64);
@@ -587,6 +597,15 @@ impl Store {
     /// Whether x is a part of `root`, whichever way used.
     pub fn touches(&self, root: S, x: S) -> bool {
         holds(&self.explore(root, x.kind()), x)
+    }
+
+    /// The numbers of the vertices at both ends of every edge, edge by edge.
+    pub fn ends_of(&self, edges: &[S]) -> Vec<u32> {
+        let mut out = Vec::with_capacity(2 * edges.len());
+        for e in edges {
+            out.extend_from_slice(&self.e[e.i()].v);
+        }
+        out
     }
 
     /// The tags of vertices, edges or faces.

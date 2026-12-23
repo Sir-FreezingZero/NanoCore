@@ -201,16 +201,17 @@ impl ChainBlend {
                     // the strip's width is nil: both contacts at the vertex, the centre r inside
                     let p = st.v[vertex as usize].p;
                     let (_, n) = self.roll.sides[0].point_normal(st, x[0]).ok_or(unsupported(e.0, 13.0))?;
-                    let sec = Section { x, c: madd(p, n, -self.roll.s * r), q: [p, p] };
+                    let sec = Section { x, c: madd(p, n, self.roll.along_normals(r)), q: [p, p] };
                     (sec, self.place_of(st, &sec, i, vertex)?)
                 }
                 (_, Blend::Fillet(r)) => {
-                    let guess = self.spot(st, (e, t)).and_then(|a| self.roll.guess(st, r, &a)).ok_or(unsupported(e.0, 14.0))?;
+                    let by = self.roll.along_normals(r);
+                    let guess = self.spot(st, (e, t)).and_then(|a| self.roll.guess(st, by, &a)).ok_or(unsupported(e.0, 14.0))?;
                     let cond = match self.seam_line(st, kind, x)? {
                         Some((k, o, m)) => Cond::Seam(k, o, m),
                         None => { let (p, d) = self.normal_plane(st, (e, t)); Cond::Plane(p, d) }
                     };
-                    let sec = self.roll.ball(st, r, cond, guess).ok_or(unsupported(e.0, 15.0))?;
+                    let sec = self.roll.ball(st, by, cond, guess).ok_or(unsupported(e.0, 15.0))?;
                     (sec, self.place_of(st, &sec, i, vertex)?)
                 }
                 _ => self.crossing(st, i, self.seam_line(st, kind, x)?).ok_or(unsupported(e.0, 15.0))?,
@@ -315,8 +316,9 @@ impl ChainBlend {
         let x = self.params(st, place)?;
         let sec = if let Blend::Fillet(r) = self.roll.b {
             let (p, d) = self.normal_plane(st, place);
-            let from = |x: Params| self.roll.ball(st, r, Cond::Plane(p, d), x);
-            from(self.roll.near(before.x, x)).or_else(|| from(self.roll.guess(st, r, &self.spot(st, place)?)?))
+            let by = self.roll.along_normals(r);
+            let from = |x: Params| self.roll.ball(st, by, Cond::Plane(p, d), x);
+            from(self.roll.near(before.x, x)).or_else(|| from(self.roll.guess(st, by, &self.spot(st, place)?)?))
         } else {
             self.chamfer(st, s)
         };
@@ -330,7 +332,7 @@ impl ChainBlend {
         let x = [0, 1].map(|k| [0, 1].map(|j| 0.5 * (a.x[k][j] + y[k][j])));
         if let Blend::Fillet(r) = self.roll.b {
             let (p, d) = self.normal_plane(st, self.chain.at(st, s));
-            return self.roll.ball(st, r, Cond::Plane(p, d), x);
+            return self.roll.ball(st, self.roll.along_normals(r), Cond::Plane(p, d), x);
         }
         self.chamfer(st, s).map(|c| Section { x: self.roll.near(c.x, x), ..c })
     }
@@ -424,9 +426,11 @@ impl ChainBlend {
         let surface = skin(&mut st.g, self.roll.is_fillet(), &tau, &strip.secs)?;
         let mut contact = [S::NONE; 2];
         for k in 0..2 {
-            let points: Vec<f64> = strip.secs.iter().flat_map(|x| x.q[k]).collect();
-            let params: Vec<f64> = strip.secs.iter().flat_map(|x| x.x[k]).collect();
-            let c3 = curve(&mut st.g, &tau, &points, 3)?;
+            let mut params: Vec<f64> = Vec::new();
+            for sec in &strip.secs {
+                params.extend_from_slice(&sec.x[k]);
+            }
+            let c3 = curve(&mut st.g, &tau, &contacts(&strip.secs, k), 3)?;
             let c2 = curve(&mut st.g, &tau, &params, 2)?;
             // tolerance: the curve against the face's surface along its pcurve
             let off = strays(&st.g, self.roll.sides[k].s, c2, c3, n);

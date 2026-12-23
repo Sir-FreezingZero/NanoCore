@@ -165,7 +165,10 @@ fn image_curve(st: &mut Store, s: u32, pc: u32, t0: f64, t1: f64) -> R<u32> {
 fn fitted(at: &dyn Fn(f64) -> V3, range: [f64; 2], mut n: usize, most: usize, tol: f64) -> R<(Vec<V3>, Vec<f64>)> {
     loop {
         let ts: Vec<f64> = crate::math::spread(range[0], range[1], n);
-        let pts: Vec<f64> = ts.iter().flat_map(|&t| at(t)).collect();
+        let mut pts: Vec<f64> = Vec::new();
+        for t in &ts {
+            pts.extend_from_slice(&at(*t));
+        }
         let (kn, cp) = fit::interpolate(&ts, &pts, 3, 3)?;
         let mut q = [0.0; 3];
         let mut err: f64 = 0.0;
@@ -225,15 +228,13 @@ pub(super) struct Adj {
 pub(super) fn adjacency(st: &Store, faces: &[S]) -> Adj {
     let mut e: Vec<(u32, Vec<EUse>)> = Vec::new();
     for &f in faces {
-        for &w in st.kids(f.fwd()) {
-            for &eu in st.kids(w) {
-                let u = EUse { f: f.idx(), back: eu.rev() ^ w.rev(), frev: f.rev() };
-                match e.binary_search_by_key(&eu.idx(), |x| x.0) {
-                    Ok(i) => e[i].1.push(u),
-                    Err(i) => e.insert(i, (eu.idx(), alloc::vec![u])),
-                }
+        st.each_use(f, &mut |x| {
+            let u = EUse { f: f.idx(), back: x.rev(), frev: f.rev() };
+            match e.binary_search_by_key(&x.idx(), |y| y.0) {
+                Ok(i) => e[i].1.push(u),
+                Err(i) => e.insert(i, (x.idx(), alloc::vec![u])),
             }
-        }
+        });
     }
     Adj { e }
 }
@@ -463,11 +464,7 @@ impl Resurfacing<'_> {
             let new = sub(self.vertex_point(ed.v[1]), self.vertex_point(ed.v[0]));
             if dot(old, new) < 0.0 || len(new) <= self.ltol {
                 self.gone_edges.push(*e);
-                let (touched, rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| ed.v.iter().any(|v| g.contains(v)));
-                let mut one = touched.concat();
-                one.extend(ed.v.into_iter().filter(|v| !one.contains(v)).collect::<Vec<_>>());
-                groups = rest;
-                groups.push(one);
+                join_groups(&mut groups, ed.v[0], ed.v[1]);
             }
         }
         if groups.is_empty() {
@@ -479,7 +476,7 @@ impl Resurfacing<'_> {
             if self.gone_faces.contains(&f.idx()) || !edges.iter().any(|e| self.gone_edges.contains(&e.idx())) {
                 continue;
             }
-            let mut left: Vec<u32> = edges.iter().flat_map(|e| self.st.e[e.i()].v).map(merged).collect();
+            let mut left: Vec<u32> = self.st.ends_of(&edges).into_iter().map(merged).collect();
             sort_dedup(&mut left);
             if left.len() <= 2 {
                 self.gone_faces.push(f.idx());

@@ -134,9 +134,11 @@ fn cap(st: &mut Store, s: S, tol: f64) -> R<S> {
     let mut faces = mass::face_uses(st, s);
     let mut uses: Vec<u32> = Vec::new();
     for f in &faces {
-        for w in st.kids(f.fwd()) {
-            uses.extend(st.kids(*w).iter().filter(|e| st.e[e.i()].c != NONE).map(|e| e.idx()));
-        }
+        st.each_use(*f, &mut |e| {
+            if st.e[e.i()].c != NONE {
+                uses.push(e.idx());
+            }
+        });
     }
     sort_by(&mut uses, |a, b| a < b);
     let free: Vec<S> = (0..uses.len()).filter(|&i| (i == 0 || uses[i - 1] != uses[i]) && uses.get(i + 1) != Some(&uses[i])).map(|i| S::new(Kind::Edge, uses[i])).collect();
@@ -543,9 +545,7 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
     // (edge, number of a face using it)
     let mut keys: Vec<u64> = Vec::new();
     for (i, f) in faces.iter().enumerate() {
-        for &w in st.kids(f.fwd()) {
-            keys.extend(st.kids(w).iter().map(|e| (e.idx() as u64) << 32 | i as u64));
-        }
+        st.each_use(*f, &mut |e| keys.push((e.idx() as u64) << 32 | i as u64));
     }
     sort_dedup_u64(&mut keys);
     let mut par: Vec<usize> = (0..n).collect();
@@ -644,16 +644,15 @@ fn merge(st: &mut Store, faces: &[S], keys: &[u64], grp: &[usize]) -> R<Option<S
             (crate::geom::Surf::Plane { f: p }, crate::geom::Surf::Plane { f: q }) => dot(p.z, q.z) < 0.0,
             _ => false,
         };
-        for &w in st.kids(f.fwd()) {
-            for &e in st.kids(w) {
-                let inner = keys.iter().filter(|k| (**k >> 32) as u32 == e.idx()).all(|k| grp.contains(&((k & 0xffff_ffff) as usize)));
-                let twice = st.kids(f.fwd()).iter().flat_map(|w2| st.kids(*w2)).filter(|x| x.idx() == e.idx()).count() > 1;
-                // (an edge between two of the faces along the merged surface's seam stays:
-                // the merged face runs up it on one side of the period and down the other)
-                if inner && !twice && !on_seam(st, e.idx(), s) {
-                    continue;
-                }
-                hs.push(e.xor(w.rev() ^ flip));
+        let mut uses: Vec<S> = Vec::new();
+        st.each_use(f, &mut |e| uses.push(e));
+        for e in &uses {
+            let inner = keys.iter().filter(|k| (**k >> 32) as u32 == e.idx()).all(|k| grp.contains(&((k & 0xffff_ffff) as usize)));
+            let twice = uses.iter().filter(|x| x.idx() == e.idx()).count() > 1;
+            // (an edge between two of the faces along the merged surface's seam stays:
+            // the merged face runs up it on one side of the period and down the other)
+            if !inner || twice || on_seam(st, e.idx(), s) {
+                hs.push(e.xor(flip));
             }
         }
     }

@@ -149,7 +149,7 @@ fn sections(st: &Store, solid: S, edges: &[S], refs: &[S]) -> R<Vec<Treated>> {
 /// (vertex, number of the edges' ends there)
 fn count_ends(st: &Store, edges: &[S]) -> Vec<(u32, u32)> {
     let mut out: Vec<(u32, u32)> = Vec::new();
-    for v in edges.iter().flat_map(|e| st.e[e.i()].v) {
+    for v in st.ends_of(edges) {
         match out.iter_mut().find(|x| x.0 == v) {
             Some(x) => x.1 += 1,
             None => out.push((v, 1)),

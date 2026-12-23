@@ -191,7 +191,7 @@ fn apart(st: &Store, solid: S, edges: &[S]) -> Option<(Vec<S>, Vec<S>)> {
     if f.is_empty() || s.is_empty() {
         return None;
     }
-    let vs = |es: &[S]| -> Option<Vec<u32>> { Some(tangent_chains(st, solid, es).ok()?.iter().flat_map(|e| st.e[e.i()].v).collect()) };
+    let vs = |es: &[S]| -> Option<Vec<u32>> { Some(st.ends_of(&tangent_chains(st, solid, es).ok()?)) };
     let (vf, vsec) = (vs(&f)?, vs(&s)?);
     if vf.iter().any(|v| vsec.contains(v)) {
         return None;
@@ -248,7 +248,7 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: 
     }
     // (a chamfer's loops only: an open chain is cut with tools)
     let round = |st: &Store, c: &Vec<S>| {
-        let vs: Vec<u32> = c.iter().flat_map(|e| st.e[e.i()].v).collect();
+        let vs = st.ends_of(c);
         vs.iter().all(|v| vs.iter().filter(|x| *x == v).count() == 2)
     };
     if !matches!(b, Blend::Fillet(_)) && !comps.iter().all(|c| round(st, c)) {
@@ -297,7 +297,7 @@ fn stages(st: &Store, solid: S, edges: &[S], refs: &[S], b: Blend) -> Option<Vec
     }
     let all: Vec<S> = st.explore(solid, Kind::Edge).into_iter().filter(|e| !not_an_edge(st, solid, *e)).collect();
     let mut odd_kind: Option<bool> = None;
-    let mut vs: Vec<u32> = conv.iter().flat_map(|(e, _)| st.e[e.i()].v).collect();
+    let mut vs = st.ends_of(edges);
     sort_dedup(&mut vs);
     for v in vs {
         let at: Vec<&(S, bool)> = conv.iter().filter(|(e, _)| st.e[e.i()].v.contains(&v)).collect();

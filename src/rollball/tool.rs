@@ -158,12 +158,18 @@ impl Marching {
     fn edge_through(&self, st: &mut Store, along: &[(Params, V3)], sides: &[usize], v: [S; 2]) -> R<S> {
         let n = along.len() - 1;
         let tau: Vec<f64> = crate::math::spread(0.0, 1.0, n);
-        let points: Vec<f64> = along.iter().flat_map(|a| a.1).collect();
+        let mut points: Vec<f64> = Vec::new();
+        for a in along {
+            points.extend_from_slice(&a.1);
+        }
         let c3 = curve(&mut st.g, &tau, &points, 3)?;
         let mut tol = self.tol;
         let mut pcurves = [NONE; 2];
         for &k in sides {
-            let params: Vec<f64> = along.iter().flat_map(|a| a.0[k]).collect();
+            let mut params: Vec<f64> = Vec::new();
+            for a in along {
+                params.extend_from_slice(&a.0[k]);
+            }
             pcurves[k] = curve(&mut st.g, &tau, &params, 2)?;
             tol = tol.max(1.5 * strays(&st.g, self.roll.sides[k].s, pcurves[k], c3, n));
         }

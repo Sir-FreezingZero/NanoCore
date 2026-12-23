@@ -255,16 +255,7 @@ impl Rebuild<'_> {
     fn joined_faces(&self) -> Vec<Vec<u32>> {
         let mut groups: Vec<Vec<u32>> = Vec::new();
         for join in &self.plan.joins {
-            let pair = join.faces.map(|f| f.idx());
-            let (touched, rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| pair.iter().any(|f| g.contains(f)));
-            let mut one: Vec<u32> = touched.concat();
-            for f in pair {
-                if !one.contains(&f) {
-                    one.push(f);
-                }
-            }
-            groups = rest;
-            groups.push(one);
+            join_groups(&mut groups, join.faces[0].idx(), join.faces[1].idx());
         }
         groups
     }
@@ -286,7 +277,10 @@ impl Rebuild<'_> {
         let first = or_decline(first)?;
         let all = uses.clone();
         uses.retain(|u| !all.iter().any(|w| w.idx() == u.idx() && w.rev() != u.rev()));
-        for join in self.plan.joins.iter().filter(|j| group.contains(&j.faces[0].idx())) {
+        for join in &self.plan.joins {
+            if !group.contains(&join.faces[0].idx()) {
+                continue;
+            }
             // from where the loops leave off to where they go on
             let end = or_decline(self.ends[join.end])?;
             let surplus = |v: u32| uses.iter().map(|u| (head(st, *u) == v) as i32 - (tail(st, *u) == v) as i32).sum::<i32>().signum();
@@ -313,11 +307,18 @@ impl Rebuild<'_> {
     fn blend_face(&self, st: &mut Store, i: usize) -> R<S> {
         let n = &self.net.edges[i];
         let mut around: Vec<S> = Vec::new();
-        for k in (0..self.runs.len()).filter(|&k| self.runs[k] == i) {
-            around.extend(self.contacts[k]);
+        for k in 0..self.runs.len() {
+            if self.runs[k] != i {
+                continue;
+            }
+            around.extend_from_slice(&self.contacts[k]);
             // (a second end curve after the first ones)
             for second in [false, true] {
-                around.extend((0..self.ends.len()).filter(|&e| self.plan.ends[e].blend == k && self.is_second(e) == second).filter_map(|e| self.ends[e]));
+                for (e, curve) in self.ends.iter().enumerate() {
+                    if self.plan.ends[e].blend == k && self.is_second(e) == second {
+                        around.extend(*curve);
+                    }
+                }
             }
         }
         let first = around.remove(0);
@@ -383,7 +384,12 @@ impl Rebuild<'_> {
     /// The face at a corner of three blends, between their end curves.
     fn patch_face(&mut self, st: &mut Store, patch: &Patch) -> R<S> {
         let (centre, points) = (patch.centre, patch.points);
-        let mut arcs: Vec<S> = (0..self.ends.len()).filter(|&e| self.plan.ends[e].vertex == patch.vertex).filter_map(|e| self.ends[e]).collect();
+        let mut arcs: Vec<S> = Vec::new();
+        for (end, curve) in self.plan.ends.iter().zip(&self.ends) {
+            if end.vertex == patch.vertex {
+                arcs.extend(*curve);
+            }
+        }
         // from the first corner point (a fillet's pole)
         let pole = self.vertex(st, points[0])?;
         let k = or_decline(arcs.iter().position(|a| st.e[a.i()].v.contains(&pole.idx())))?;

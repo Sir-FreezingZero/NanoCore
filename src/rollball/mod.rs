@@ -146,11 +146,11 @@ impl Rolling {
 
     // -------------------------------------------------------------------- the ball
 
-    fn trial(&self, st: &Store, r: f64, cond: Cond, x: &Params) -> Option<Trial> {
+    fn trial(&self, st: &Store, by: f64, cond: Cond, x: &Params) -> Option<Trial> {
         let (q1, n1) = self.sides[0].point_normal(st, x[0])?;
         let (q2, n2) = self.sides[1].point_normal(st, x[1])?;
-        let c1 = madd(q1, n1, -self.s * r);
-        let c2 = madd(q2, n2, -self.s * r);
+        let c1 = madd(q1, n1, by);
+        let c2 = madd(q2, n2, by);
         let g = match cond {
             Cond::Plane(p, d) => dot(sub(c1, p), d),
             Cond::Seam(k, o, m) => off_line(x[k], o, m),
@@ -159,9 +159,15 @@ impl Rolling {
         Some(Trial { off: [d[0], d[1], d[2], g], c: scale(add(c1, c2), 0.5), q: [q1, q2] })
     }
 
-    /// The section of a ball of radius r, by damped Newton steps from x.
-    fn ball(&self, st: &Store, r: f64, cond: Cond, mut x: Params) -> Option<Section> {
-        let mut now = self.trial(st, r, cond, &x)?;
+    /// How far a ball of radius r that touches the faces has its centre along their normals.
+    fn along_normals(&self, r: f64) -> f64 {
+        -self.s * r
+    }
+
+    /// The section of a ball with its centre `by` along the normals (`along_normals`), by damped
+    /// Newton steps from x.
+    fn ball(&self, st: &Store, by: f64, cond: Cond, mut x: Params) -> Option<Section> {
+        let mut now = self.trial(st, by, cond, &x)?;
         for _ in 0..60 {
             if now.error() <= 1e-12 * self.size {
                 break;
@@ -169,10 +175,10 @@ impl Rolling {
             let mut j = [[0.0; 4]; 4];
             for k in 0..4 {
                 let h = 1e-7 * (1.0 + abs(x[k / 2][k % 2]));
-                let moved = |by: f64| {
+                let moved = |step: f64| {
                     let mut y = x;
-                    y[k / 2][k % 2] += by;
-                    self.trial(st, r, cond, &y)
+                    y[k / 2][k % 2] += step;
+                    self.trial(st, by, cond, &y)
                 };
                 let (fp, fm) = (moved(h)?.off, moved(-h)?.off);
                 for i in 0..4 {
@@ -183,7 +189,7 @@ impl Rolling {
             let better = |halvings: i32| {
                 let lam = 1.0 / (1u32 << halvings) as f64;
                 let y = [[x[0][0] + lam * step[0], x[0][1] + lam * step[1]], [x[1][0] + lam * step[2], x[1][1] + lam * step[3]]];
-                self.trial(st, r, cond, &y).filter(|t| t.error() < now.error()).map(|t| (y, t))
+                self.trial(st, by, cond, &y).filter(|t| t.error() < now.error()).map(|t| (y, t))
             };
             let Some(next) = (0..12).find_map(better) else { break };
             (x, now) = next;
@@ -193,12 +199,12 @@ impl Rolling {
 
     /// A first guess of a ball's section at a point of the edge, from the tangent planes
     /// there.
-    fn guess(&self, st: &Store, r: f64, a: &Spot) -> Option<Params> {
+    fn guess(&self, st: &Store, by: f64, a: &Spot) -> Option<Params> {
         let n = self.normals(st, a.x)?;
         let row = |v: V3| [v[0], v[1], v[2], 0.0];
-        let w = solve4(&mut [row(n[0]), row(n[1]), row(a.d), [0.0, 0.0, 0.0, 1.0]], &mut [-self.s * r, -self.s * r, 0.0, 0.0])?;
+        let w = solve4(&mut [row(n[0]), row(n[1]), row(a.d), [0.0, 0.0, 0.0, 1.0]], &mut [by, by, 0.0, 0.0])?;
         let c = add(a.p, [w[0], w[1], w[2]]);
-        let foot = |k: usize| st.g.nearest(self.sides[k].s, madd(c, n[k], self.s * r), Some(a.x[k])).0;
+        let foot = |k: usize| st.g.nearest(self.sides[k].s, madd(c, n[k], -by), Some(a.x[k])).0;
         Some(self.near([foot(0), foot(1)], a.x))
     }
 
@@ -206,7 +212,8 @@ impl Rolling {
 
     /// The two surfaces' common point in the plane through p normal to d.
     fn spot(&self, st: &Store, p: V3, d: V3, x: Params) -> Option<Spot> {
-        let q = Rolling { s: 1.0, ..*self }.ball(st, 0.0, Cond::Plane(p, d), x)?;
+        // (a ball of no radius)
+        let q = self.ball(st, -0.0, Cond::Plane(p, d), x)?;
         let [n1, n2] = self.normals(st, q.x)?;
         Some(Spot { x: self.near(q.x, x), p: q.c, d: scale(unit(cross(n1, n2), 1e-6)?, self.dir) })
     }
@@ -259,7 +266,8 @@ impl Rolling {
     fn at(&self, st: &Store, a: &Spot) -> Option<Section> {
         let far = match self.b {
             Blend::Fillet(r) => {
-                let q = self.ball(st, r, Cond::Plane(a.p, a.d), self.guess(st, r, a)?)?;
+                let by = self.along_normals(r);
+                let q = self.ball(st, by, Cond::Plane(a.p, a.d), self.guess(st, by, a)?)?;
                 return Some(Section { x: self.near(q.x, a.x), ..q });
             }
             Blend::Chamfer(d1, d2) => [d1, d2],

@@ -239,13 +239,11 @@ pub fn orient_faces(st: &Store, faces: &mut [S]) {
     // (edge index << 32 | face slot << 1 | effective direction) for every edge use
     let mut uses: Vec<u64> = Vec::new();
     for (i, f) in faces.iter().enumerate() {
-        for w in st.kids(f.fwd()) {
-            for e in st.kids(*w) {
-                if st.e[e.i()].c != NONE {
-                    uses.push(((e.idx() as u64) << 32) | ((i as u64) << 1) | (e.rev() ^ w.rev()) as u64);
-                }
+        st.each_use(*f, &mut |e| {
+            if st.e[e.i()].c != NONE {
+                uses.push(((e.idx() as u64) << 32) | ((i as u64) << 1) | e.rev() as u64);
             }
-        }
+        });
     }
     sort_u64(&mut uses);
     let face_of = |u: u64| (u as u32) >> 1;
@@ -261,24 +259,22 @@ pub fn orient_faces(st: &Store, faces: &mut [S]) {
         while let Some(i) = stack.pop() {
             let fi = flip[i as usize] == 1;
             // every edge of face i
-            for w in st.kids(faces[i as usize].fwd()) {
-                for e in st.kids(*w) {
-                    let k = (e.idx() as u64) << 32;
-                    let lo = lower_bound(&uses, k);
-                    let hi = lower_bound(&uses, k + (1 << 32));
-                    if hi - lo != 2 || face_of(uses[lo]) == face_of(uses[lo + 1]) {
-                        continue;
-                    }
-                    let (a, b) = if face_of(uses[lo]) == i { (uses[lo], uses[lo + 1]) } else { (uses[lo + 1], uses[lo]) };
-                    let j = face_of(b) as usize;
-                    // want (a.dir ^ fi) != (b.dir ^ fj)
-                    let fj = !(dir_of(a) ^ fi ^ dir_of(b));
-                    if flip[j] < 0 {
-                        flip[j] = fj as i8;
-                        stack.push(j as u32);
-                    }
+            st.each_use(faces[i as usize], &mut |e| {
+                let k = (e.idx() as u64) << 32;
+                let lo = lower_bound(&uses, k);
+                let hi = lower_bound(&uses, k + (1 << 32));
+                if hi - lo != 2 || face_of(uses[lo]) == face_of(uses[lo + 1]) {
+                    return;
                 }
-            }
+                let (a, b) = if face_of(uses[lo]) == i { (uses[lo], uses[lo + 1]) } else { (uses[lo + 1], uses[lo]) };
+                let j = face_of(b) as usize;
+                // want (a.dir ^ fi) != (b.dir ^ fj)
+                let fj = !(dir_of(a) ^ fi ^ dir_of(b));
+                if flip[j] < 0 {
+                    flip[j] = fj as i8;
+                    stack.push(j as u32);
+                }
+            });
         }
     }
     for (i, f) in faces.iter_mut().enumerate() {

@@ -485,7 +485,10 @@ fn crossing(f: &dyn Fn(f64) -> f64, mut lo: (f64, f64), mut hi: (f64, f64), leas
 fn nested(lines: &[Vec<V2>], tiny: f64) -> Vec<Vec<usize>> {
     let areas: Vec<f64> = lines.iter().map(|l| crate::valid::area2(l)).collect();
     let mut faces: Vec<Vec<usize>> = (0..lines.len()).filter(|&i| areas[i] > tiny).map(|i| alloc::vec![i]).collect();
-    for i in (0..lines.len()).filter(|&i| areas[i] < -tiny) {
+    for i in 0..lines.len() {
+        if !(areas[i] < -tiny) {
+            continue;
+        }
         // a point just on the material side (left) of the hole's longest segment
         let l = &lines[i];
         let side = |k: usize| d2(l[k], l[(k + 1) % l.len()]);

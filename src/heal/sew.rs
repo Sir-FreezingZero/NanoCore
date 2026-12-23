@@ -224,7 +224,10 @@ impl Sewing<'_> {
             // the old one's
             let mut pair = [NONE; 2];
             let mut projected = NONE;
-            for k in (0..2).filter(|&k| lifts[k] != NONE) {
+            for k in 0..2 {
+                if lifts[k] == NONE {
+                    continue;
+                }
                 pair[k] = match carry(self.st, new.fwd(), s, lifts[k], old, same, self.tol)? {
                     Some(c) => c,
                     None => {
@@ -261,7 +264,10 @@ fn cover(st: &mut Store, f: S) {
     for e in st.explore(f, Kind::Edge) {
         let ed = st.e[e.i()];
         let mut off: f64 = 0.0;
-        for c in st.pcurve(e, s).into_iter().flatten().filter(|c| *c != NONE) {
+        for c in st.pcurve(e, s).unwrap_or([NONE; 2]) {
+            if c == NONE {
+                continue;
+            }
             for k in 0..17 {
                 let t = ed.t[0] + (ed.t[1] - ed.t[0]) * k as f64 / 16.0;
                 let q = eval::curve2_pt(&st.g, c, t);
@@ -285,9 +291,11 @@ fn shells(st: &mut Store, faces: &[S]) -> R<S> {
     // (edge << 32 | face: sorted as numbers)
     let mut uses: Vec<u64> = Vec::new();
     for (i, f) in faces.iter().enumerate() {
-        for w in st.kids(f.fwd()) {
-            uses.extend(st.kids(*w).iter().filter(|e| st.e[e.i()].c != NONE).map(|e| (e.idx() as u64) << 32 | i as u64));
-        }
+        st.each_use(*f, &mut |e| {
+            if st.e[e.i()].c != NONE {
+                uses.push((e.idx() as u64) << 32 | i as u64);
+            }
+        });
     }
     sort_u64(&mut uses);
     let mut up: Vec<usize> = (0..faces.len()).collect();

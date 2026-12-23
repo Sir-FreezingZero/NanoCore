@@ -207,9 +207,7 @@ impl Net {
         let faces = mass::face_uses(st, solid);
         let mut uses: Vec<(u32, EUse)> = Vec::new();
         for &f in &faces {
-            for w in st.kids(f.fwd()) {
-                uses.extend(st.kids(*w).iter().map(|x| (x.idx(), EUse { f, rev: x.rev() ^ w.rev() })));
-            }
+            st.each_use(f, &mut |x| uses.push((x.idx(), EUse { f, rev: x.rev() })));
         }
         crate::math::sort_by(&mut uses, |a, b| a.0 < b.0);
         let radius = if let Blend::Fillet(r) = b { Some(r) } else { None };

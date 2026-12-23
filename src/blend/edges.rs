@@ -15,13 +15,11 @@ pub(crate) struct EUse {
 fn uses_of(st: &Store, solid: S, e: S) -> Vec<EUse> {
     let mut out: Vec<EUse> = Vec::new();
     for f in mass::face_uses(st, solid) {
-        for w in st.kids(f.fwd()) {
-            for x in st.kids(*w) {
-                if x.idx() == e.idx() {
-                    out.push(EUse { f, rev: x.rev() ^ w.rev() });
-                }
+        st.each_use(f, &mut |x| {
+            if x.idx() == e.idx() {
+                out.push(EUse { f, rev: x.rev() });
             }
-        }
+        });
     }
     out
 }

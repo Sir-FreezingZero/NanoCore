@@ -617,6 +617,24 @@ pub fn sort_places(v: &mut [(f64, u32)]) {
     sort_by(v, |a, b| a.0 < b.0);
 }
 
+/// Puts a and b into one of the groups, with all that is in a group with either.
+pub fn join_groups(groups: &mut alloc::vec::Vec<alloc::vec::Vec<u32>>, a: u32, b: u32) {
+    let mut one = alloc::vec::Vec::new();
+    groups.retain(|g| {
+        let apart = !g.contains(&a) && !g.contains(&b);
+        if !apart {
+            one.extend_from_slice(g);
+        }
+        apart
+    });
+    for x in [a, b] {
+        if !one.contains(&x) {
+            one.push(x);
+        }
+    }
+    groups.push(one);
+}
+
 /// Union-find over `up[i]`, the link of i (its own number at a root): the root of i's group,
 /// its path shortened. Two groups become one by linking one root to the other.
 pub fn root(up: &mut [usize], mut i: usize) -> usize {

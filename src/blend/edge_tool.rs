@@ -240,7 +240,10 @@ impl<'a> EdgeTool<'a> {
         let mut beyond = [0.0; 2];
         // (wall, end, the share of the edge that end's trimming looks at)
         let mut trims: Vec<(S, usize, f64)> = Vec::new();
-        for end in (0..2).filter(|&end| !self.joined[end]) {
+        for end in 0..2 {
+            if self.joined[end] {
+                continue;
+            }
             let walls = self.walls(st, end);
             if walls.is_empty() {
                 continue;
@@ -313,7 +316,10 @@ impl<'a> EdgeTool<'a> {
         let (job, radius) = (self.job, self.job.radius);
         let mut out = StraightEnds::default();
         let stretch = if let Plan::Through(x) = plan { x } else { 1.0 };
-        for end in (0..2).filter(|&end| !self.joined[end]) {
+        for end in 0..2 {
+            if self.joined[end] {
+                continue;
+            }
             out.beyond[end] = 2.0 * radius * stretch;
             let v = self.ed.v[end];
             let p = st.v[v as usize].p;
@@ -373,13 +379,19 @@ impl<'a> EdgeTool<'a> {
     /// see `concave_corner_end`.
     fn straight_concave_ends(&self, st: &mut Store, d: V3, plan: Plan, tools: &mut Tools, at_wall: &mut bool) -> R<StraightEnds> {
         let mut out = StraightEnds::default();
-        for end in (0..2).filter(|&end| self.alone(end)) {
+        for end in 0..2 {
+            if !self.alone(end) {
+                continue;
+            }
             let walls = one_per_surface(st, &self.walls(st, end));
             if !walls.iter().all(|f| square_to(st, *f, d)) {
                 out.beyond[end] = self.past_concave_end(st, end, &walls, d, plan, at_wall, &mut out.walls)?;
             }
         }
-        for end in (0..2).filter(|&end| !self.joined[end] && !self.alone(end)) {
+        for end in 0..2 {
+            if self.joined[end] || self.alone(end) {
+                continue;
+            }
             self.concave_corner_end(st, end, d, tools, &mut out)?;
         }
         Ok(out)
@@ -495,7 +507,10 @@ impl<'a> EdgeTool<'a> {
         // walls that trim an end; how far (in angle) the tool goes on past each
         let mut trims: Vec<(S, usize)> = Vec::new();
         let mut beyond = [0.0; 2];
-        for end in (0..2).filter(|&end| !closed && !self.joined[end]) {
+        for end in 0..2 {
+            if closed || self.joined[end] {
+                continue;
+            }
             beyond[end] = if sec.convex { self.past_convex_arc(st, end, f, rho, plan, at_wall, &mut trims)? } else { self.past_concave_arc(st, end, f, rho, plan, at_wall, &mut trims)? };
         }
         // a corner tighter than the blend: its section ends at the axis (past it the blends of
