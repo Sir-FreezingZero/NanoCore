@@ -2010,3 +2010,40 @@ does not hold).
 Results: suite 588 pass, 2 fail (the two large assemblies' volumes, as before, both
 valid); regression 10 differ, all parts that did not build before; 142 of 143 clean files
 the same (suspension: 6 more vertices, volume within 1e-9); package 849,385 bytes.
+
+## Random CAD-like parts (22 December 2026): blends that end at walls
+
+`tools/cad_gen.py` + `tools/bench/edge_occt.py`, `edge_nano.mjs`, `edge_report.py`; the gains
+are kept as `tests/parts/blends.json` (`tools/blend_check.mjs`) and `tests/m11_cad.rs`.
+
+The parity figures so far came from parts the kernel was developed on. On unseen parts a
+quarter of the blends OCCT builds were refused, and some that were built were *valid and
+wrong* (a dent instead of a chamfer, bands ending in mid air). Causes and repairs:
+- **Ends at walls.** The tool was trimmed by the wall's whole surface (a full cylinder, an
+  endless plane) and convex arcs not at all. Now (`reached`) the tool goes on past the end,
+  only its piece at the edge counts, and what stands on one of the two faces is carried on
+  through the blend; else the wall trims the end piece alone (`trim_end`). The result must
+  cover the whole edge and must not stop inside the wall. Before, anything in a blend's
+  way was simply refused.
+- **Chains turned back at cusps:** tangency was compared without direction.
+- **Edges with a changing section** (two curved faces): chamfers did not exist, fillets only
+  on closed loops. `rollball::tool` marches both faces and builds the tool; closed loops
+  go through `fillet_loop` (no Boolean), now for chamfers too.
+- **Corners tighter than the fillet:** the corner's section ends at its axis, the
+  neighbours are mitred there. Checked against an integral over the plan.
+- **Blends check their own new faces** for crossing edges (`sound`); a selected edge left as it
+  was is an error, not a silent success.
+- **STEP:** hyperbolas and parabolas as exact rational quadratics; flat splines as planes and
+  straight ones as lines; a second reading with vertices at one point joined if a loop
+  does not close; reversed outlines repaired loop by loop.
+- **`isect::roots`:** a sample exactly on a root hid a second root before the next sample. A
+  hole grazing a slanted side failed on it. Only a *clear* change of sign counts: the first
+  version took rounding for one and broke a shell.
+- A trap: a fillet as wide as its circle (a rim closing to a point).
+
+Known: w12 (random battery) is now refused: its earlier fillets overlap, and the chamfer after
+them used to skip the edges it could not do. OCCT cannot build it either.
+
+Results: suite as before (only the two large assemblies' volumes off); regression: no part
+lost but w12, 17 differ, nearly all parts that did not build before; damaged files 2,107 and defeaturing 635
+unchanged; 897,849 bytes (+48 KB, 41 of them in the blends).

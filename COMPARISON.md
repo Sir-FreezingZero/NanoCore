@@ -1,6 +1,6 @@
 # Nano Kernel vs Open CASCADE
 
-Nano Kernel is about 1/78 the size of Open CASCADE (OCCT), starts 36× faster and uses a
+Nano Kernel is about 1/73 the size of Open CASCADE (OCCT), starts 36× faster and uses a
 fraction of its memory. It builds more of the test parts, and is faster at the median on
 every modelling operation, on meshing, checks, exact mass properties and files. Building
 the whole test set takes about a third of OCCT's time. Each kernel reads every STEP file
@@ -16,9 +16,9 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 849 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 898 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
-  downloads it: 390 KB against 17.9 MB.
+  downloads it: 413 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
   loads the kernel and builds a box takes 0.05 s against 1.14 s.
 - **Memory:** a process with the kernel loaded and one box built is 49 MB against 275 MB.
@@ -233,6 +233,37 @@ Of the 118 parts both kernels built:
 At such corners Nano rolls the convex fillets into one smooth elbow where OCCT adds a
 three-sided patch. Both are valid. Pictures of the same parts from both kernels, drawn from
 their B-rep, match everywhere else.
+
+## Blends on random CAD-like parts (22 December 2026)
+
+The parts above are ones Nano was developed on. For a fairer look, `tools/cad_gen.py`
+makes random parts the way a user would (sketches extruded and turned, pockets, slots,
+bosses, ribs, counterbores, tapered blocks), OCCT writes them as STEP, and both kernels
+fillet and chamfer the same edges one at a time (`tools/bench/edge_*`). The first run
+showed Nano clearly behind; the causes were fixed on set 1 and partly on set 2. Set 3 was
+measured before and after, and none of its cases was looked at.
+
+| Set (edges x fillet and chamfer) | OCCT builds | Nano builds | Both | Only OCCT | Only Nano |
+|---|---|---|---|---|---|
+| 3, untouched (radius 1.5), before | 784 | 635 | 559 | 225 | 76 |
+| 3, untouched (radius 1.5), now | 784 | 909 | 729 | 55 | 180 |
+| 1 (radius 1), now | 1,583 | 1,831 | 1,549 | 34 | 282 |
+
+"Builds" means a valid solid; where only one kernel builds, there is no second opinion on
+the shape. Where both build, about 95% agree in volume (within 0.1% of the change). The rest are mostly
+conventions: where a fillet runs over a hole's edge OCCT rolls the ball on over that edge
+and adds small patches, while Nano keeps one clean fillet, cut by the hole; where an edge
+is interrupted OCCT sometimes goes on past the gap. At corners tighter than the fillet
+OCCT's corner patch is smooth and Nano's has a crease (OCCT's is the better one).
+
+Shells opened at a face, same parts: Nano builds 26 of 84 on set 3, OCCT none.
+
+On 300 random parts with all their finishing steps: both right 100, only Nano 44, only
+OCCT 13, different 3, neither 140 (mostly selections in which one edge is impossible).
+
+Imports: 11 of the 111 STEP files of set 1 were refused or read wrong before (no
+hyperbolas or parabolas, two vertices at one point, a torus outline written mirrored);
+all are read now.
 
 ## Results by part
 

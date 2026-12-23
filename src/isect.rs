@@ -143,17 +143,22 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
     for i in 0..n {
         let (a, fa, fb) = (ts[i], hs[i], hs[i + 1]);
         if fa == 0.0 {
-            // an exact zero sample: a contact if h has the same sign close by on both sides;
-            // else a crossing, and another may follow before a neighbouring sample
-            let d = 1e-6 * (ts[i + 1] - a);
+            // an exact zero sample: tangential if the neighbours agree in sign, unless h
+            // clearly goes through zero here: then another crossing hides before one of them
+            out.push((a, i > 0 && hs[i - 1] * fb > 0.0));
+            let d = 1e-4 * (ts[i + 1] - a);
             let r = h(a + d);
             let l = if i > 0 { h(a - d) } else { -r };
-            out.push((a, l * r > 0.0));
-            if r * fb < 0.0 {
-                out.push((bracket(h, a + d, ts[i + 1], r, fb, eps), false));
-            }
-            if i > 0 && l * hs[i - 1] < 0.0 {
-                out.push((bracket(h, ts[i - 1], a - d, hs[i - 1], l, eps), false));
+            if l * r < 0.0 && abs(l).min(abs(r)) > 1e-3 * tol {
+                if r * fb < 0.0 {
+                    out.push((bracket(h, a + d, ts[i + 1], r, fb, eps), false));
+                }
+                if i > 0 && l * hs[i - 1] < 0.0 {
+                    out.push((bracket(h, ts[i - 1], a - d, hs[i - 1], l, eps), false));
+                }
+                if let Some(x) = out.iter_mut().find(|x| x.0 == a) {
+                    x.1 = false;
+                }
             }
             continue;
         }
@@ -254,9 +259,9 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
     }
     if hs[n] == 0.0 {
         out.push((ts[n], false));
-        let d = 1e-6 * (ts[n] - ts[n - 1]);
+        let d = 1e-4 * (ts[n] - ts[n - 1]);
         let l = h(ts[n] - d);
-        if l * hs[n - 1] < 0.0 {
+        if l * hs[n - 1] < 0.0 && abs(l) > 1e-3 * tol {
             out.push((bracket(h, ts[n - 1], ts[n] - d, hs[n - 1], l, eps), false));
         }
     }

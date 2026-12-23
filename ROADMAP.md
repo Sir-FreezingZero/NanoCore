@@ -3,10 +3,18 @@
 The list to pick from when looking for the next task. Core = 3D modelling only.
 
 ## Next, in the order suggested (22 December 2026)
-1. **Smooth bands:** rebuilding a missing free-form fillet between two curved loops (7 of
+1. **Blends still behind OCCT** (55 of 784 on unseen parts): Booleans that lay a free-form
+   blend next to a face it touches, edges ending at walls that are splines or slant two
+   ways, a smooth patch at corners tighter than the fillet (now a crease).
+2. **Blend speed on hard cases:** ends at walls take up to 7 s on a few parts.
+3. **Round splines:** a cylinder or cone given as a B-spline (lofts, imports) read as what
+   it is, as planes now are.
+4. **Smooth bands:** rebuilding a missing free-form fillet between two curved loops (7 of
    the 12 missing curved faces repair() still leaves open).
 
 ## Done
+- 22 December 2026: blends on random CAD-like parts (only OCCT 225 -> 55 of 784, only Nano
+  76 -> 180); hyperbolas and parabolas in STEP; chamfers on edges with a changing section.
 - 22 December 2026: defeaturing finished: 635 of 1,117 test removals (OCCT 556); the 26
   only OCCT heals are mostly removals without a sensible answer.
 - 22 December 2026: repair of damaged imported files (2,107 of 2,128 against OCCT's 1,660).
