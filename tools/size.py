@@ -4,12 +4,12 @@
 Builds the shipped package (tools/build.sh), measures every shipped file in bytes
 (uncompressed, decimal limit 1,000,000), and attributes wasm code to kernel modules.
 
-Attribution: dist/nano.names.wasm is the shipped code with its name section. Each
+Attribution: dist/nano.names.wasm is the code with names before tools/share.mjs. Each
 function's bytes (including everything inlined into it) count toward the module named
 in its path (budget.json module_map); exported nk_* functions are mapped through
 export_map. core/alloc functions, the allocator and non-code sections are runtime.
-Function bodies differ from the stripped file only by the name section, so the module
-figures are scaled to the shipped code section and add up to the shipped size.
+The module figures are scaled to the shipped code section, so they add up to the shipped
+size (a module with much repeated code is in truth a little smaller than its figure).
 
 Usage: tools/size.py [label] [--no-build]
 Writes reports/size-<label>.txt and appends to reports/size-history.json.
