@@ -266,7 +266,7 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: 
                     return fail(Code::Unsupported, e.0, 21.0);
                 }
             }
-            crate::rollball::fillet_loop(st, cur, &comp, b, uses, size)
+            crate::rollball::blend_chain(st, cur, &comp, b, uses, size)
         })();
         match r_ {
             Ok(s) => cur = s,
