@@ -34,12 +34,19 @@ pub fn settle_tol(st: &mut Store, root: S) {
                 let q = eval::curve2_pt(&st.g, u.c2, t);
                 gap = gap.max(dist(eval::point(&st.g, s, q[0], q[1]), eval::curve_pt(&st.g, ed.c, t)));
             }
-            if gap > st.tol.eff(ed.tol) {
-                st.set_tol(u.e, gap * 1.05);
-                for v in ed.v {
-                    raise_vtol(st, S::new(Kind::Vertex, v), gap * 1.06);
-                }
-            }
+            cover(st, u.e, gap);
+        }
+    }
+}
+
+/// Raises an edge's tolerance (and its vertices') to take in a gap between its curve and a
+/// pcurve's image.
+fn cover(st: &mut Store, e: S, gap: f64) {
+    let ed = st.e[e.i()];
+    if gap > st.tol.eff(ed.tol) {
+        st.set_tol(e, gap * 1.05);
+        for v in ed.v {
+            raise_vtol(st, S::new(Kind::Vertex, v), gap * 1.06);
         }
     }
 }
@@ -72,307 +79,348 @@ pub fn shifted(g: &mut Geo, c: u32, sh: V2) -> R<u32> {
 
 /// pcurve of edge `e` on surface `s` (in the edge's own parameter).
 pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
+    if let Surf::Plane { f } = st.g.surfs[s as usize] {
+        if let Ok(c) = crate::build::plane_c2(st, e.fwd(), s) {
+            return Ok(c);
+        }
+        if let Some(c) = projected(st, e, s, f)? {
+            return Ok(c);
+        }
+    }
+    let tracer = Tracer::new(st, e, s);
+    let samples = tracer.samples(&st.g, 8, None);
+    if let Some((o, d)) = tracer.iso_line(&samples) {
+        // (the curve may lie off the surface)
+        cover(st, e, tracer.off_surface(&st.g, &samples));
+        return st.g.line2(o, d);
+    }
+    fitted(st, e, &tracer, samples[0].uv)
+}
+
+/// The exact projection of a curve parallel to a plane but offset from it (loose files), the
+/// edge's tolerance raised by the offset.
+fn projected(st: &mut Store, e: S, s: u32, f: Frame) -> R<Option<u32>> {
+    let ed = st.e[e.i()];
+    let g = &mut st.g;
+    let y = f.y();
+    let on = |p: V3| { let q = f.to_local(p); [q[0], q[1]] };
+    let c2 = match g.curves[ed.c as usize] {
+        Curve::Line { o, d } if abs(dot(d, f.z)) < 1e-9 => g.line2(on(o), [dot(d, f.x), dot(d, y)])?,
+        Curve::Conic { f: cf, a, b } if abs(abs(dot(cf.z, f.z)) - 1.0) < 1e-12 => g.conic2(on(cf.o), [dot(cf.x, f.x), dot(cf.x, y)], a, b, dot(cf.z, f.z) > 0.0)?,
+        Curve::Nurbs(h) => {
+            let n = h.n[0] as usize;
+            let points: Vec<V2> = g.reals[h.cps()..h.cps() + 3 * n].chunks(3).map(|p| on([p[0], p[1], p[2]])).collect();
+            let (ko, nk) = h.knots_u();
+            let knots = g.reals[ko..ko + nk].to_vec();
+            let weights = h.rational.then(|| g.reals[h.weights()..h.weights() + n].to_vec());
+            g.nurbs_curve2(h.deg[0] as u32, &points, weights.as_deref(), &knots)?
+        }
+        _ => return Ok(None),
+    };
+    let gap = (0..9).map(|i| gap_at(&st.g, s, c2, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0)).fold(0.0, max);
+    if gap >= 0.1 {
+        st.g.pop_c2(c2);
+        return Ok(None);
+    }
+    cover(st, e, gap);
+    Ok(Some(c2))
+}
+
+/// Distance at parameter t between a curve and a pcurve's image on surface s.
+fn gap_at(g: &Geo, s: u32, c2: u32, c: u32, t: f64) -> f64 {
+    let q = eval::curve2_pt(g, c2, t);
+    dist(eval::point(g, s, q[0], q[1]), eval::curve_pt(g, c, t))
+}
+
+// ------------------------------------------------------- an edge's curve followed over a surface
+
+/// Off the surface by more than this (times 1 + the point's distance from the origin), a
+/// projection may have landed on the wrong place.
+const LOOSE: f64 = 1e-6;
+
+const SEARCH: [f64; 4] = [-1e5, 1e5, -1e5, 1e5];
+
+struct Tracer {
+    curve: u32,
+    range: [f64; 2],
+    s: u32,
+    period: [f64; 2],
+    /// a B-spline surface's domain
+    domain: Option<[[f64; 2]; 2]>,
+    tol: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    t: f64,
+    /// continuous along the curve (across a periodic surface's seam)
+    uv: V2,
+    p: V3,
+}
+
+impl Tracer {
+    fn new(st: &Store, e: S, s: u32) -> Tracer {
         let ed = st.e[e.i()];
-        if let Surf::Plane { f } = st.g.surfs[s as usize] {
-            if let Ok(c) = crate::build::plane_c2(st, e.fwd(), s) {
-                return Ok(c);
-            }
-            // curve parallel to the plane but offset (loose files): exact projection,
-            // tolerance raised by the offset
-            let ed = st.e[e.i()];
-            let l2 = |p: V3| { let q = f.to_local(p); [q[0], q[1]] };
-            let y = f.y();
-            let c2 = match st.g.curves[ed.c as usize] {
-                Curve::Line { o, d } if abs(dot(d, f.z)) < 1e-9 => Some(st.g.line2(l2(o), [dot(d, f.x), dot(d, y)])?),
-                Curve::Conic { f: cf, a, b } if abs(abs(dot(cf.z, f.z)) - 1.0) < 1e-12 => Some(st.g.conic2(l2(cf.o), [dot(cf.x, f.x), dot(cf.x, y)], a, b, dot(cf.z, f.z) > 0.0)?),
-                Curve::Nurbs(h) => {
-                    let n = h.n[0] as usize;
-                    let cp = h.cps();
-                    let g = &st.g;
-                    let q: Vec<V2> = (0..n).map(|i| l2([g.reals[cp + 3 * i], g.reals[cp + 3 * i + 1], g.reals[cp + 3 * i + 2]])).collect();
-                    let (ko, nk) = h.knots_u();
-                    let k: Vec<f64> = g.reals[ko..ko + nk].to_vec();
-                    let w: Option<Vec<f64>> = if h.rational { Some(g.reals[h.weights()..h.weights() + n].to_vec()) } else { None };
-                    Some(st.g.nurbs_curve2(h.deg[0] as u32, &q, w.as_deref(), &k)?)
-                }
-                _ => None,
+        let domain = if let Surf::Nurbs(h) = &st.g.surfs[s as usize] { Some([st.g.domain(h, 0), st.g.domain(h, 1)]) } else { None };
+        Tracer { curve: ed.c, range: ed.t, s, period: eval::periods(&st.g, s), domain, tol: st.tol.eff(ed.tol) }
+    }
+
+    /// Distance of the surface's point from p.
+    fn off(&self, g: &Geo, uv: V2, p: V3) -> f64 {
+        dist(eval::point(g, self.s, uv[0], uv[1]), p)
+    }
+
+    fn off_surface(&self, g: &Geo, samples: &[Sample]) -> f64 {
+        samples.iter().map(|x| self.off(g, x.uv, x.p)).fold(0.0, max)
+    }
+
+    /// In which directions the surface is collapsed at (u, v), as at a pole: a point within
+    /// the edge's tolerance of a pole is at the pole, and its parameter along the collapsed
+    /// direction says nothing. (A derivative times the parameter range it acts over is a
+    /// length: moving across the whole range there moves less than the tolerance.)
+    fn collapsed(&self, g: &Geo, uv: V2) -> [bool; 2] {
+        let e = eval::surf(g, self.s, uv[0], uv[1]);
+        let span = self.domain.map_or([TAU; 2], |d| d.map(|d| d[1] - d[0]));
+        let least = max(1e-9 * (1.0 + len(e.p)), self.tol);
+        [len(e.su) * span[0] < least, len(e.sv) * span[1] < least]
+    }
+
+    /// n + 1 samples; `seed`: parameters near the first, if known.
+    fn samples(&self, g: &Geo, n: usize, seed: Option<V2>) -> Vec<Sample> {
+        let mut out: Vec<Sample> = Vec::with_capacity(n + 1);
+        let poles = matches!(g.surfs[self.s as usize], Surf::Sphere { .. } | Surf::Cone { .. } | Surf::Revolution { .. } | Surf::Nurbs(_));
+        // how far the last sample lay off the surface; in which directions its parameter
+        // means nothing (a pole): the next one is not unwrapped against it there
+        let mut off = 0.0;
+        let mut lost = [false; 2];
+        for i in 0..n + 1 {
+            let t = self.range[0] + (self.range[1] - self.range[0]) * i as f64 / n as f64;
+            let p = eval::curve_pt(g, self.curve, t);
+            let before = out.last().copied();
+            let mut uv = match before.map(|b| b.uv).or(seed) {
+                None => self.anywhere(g, p),
+                near => { let (u, v, _) = eval::invert(g, self.s, p, near, SEARCH); [u, v] }
             };
-            if let Some(c2) = c2 {
-                let g = &st.g;
-                let mut gap: f64 = 0.0;
-                for i in 0..8 + 1 {
-                    let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / 8.0;
-                    let q = eval::curve2_pt(g, c2, t);
-                    gap = gap.max(dist(eval::point(g, s, q[0], q[1]), eval::curve_pt(g, ed.c, t)));
-                }
-                if gap < 0.1 {
-                    if gap > st.tol.eff(ed.tol) {
-                        st.set_tol(e, gap * 1.05);
-                        for k in 0..2 {
-                            raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), gap * 1.06);
-                        }
-                    }
-                    return Ok(c2);
-                }
-                st.g.pop_c2(c2);
-            }
-        }
-        let g = &st.g;
-        let per = eval::periods(g, s);
-        let [t0, t1] = ed.t;
-        // a point within the edge's tolerance of a pole is at the pole: its parameter
-        // along the collapsed direction says nothing
-        let ptol = st.tol.eff(ed.tol);
-        // (a derivative times the parameter range it acts over is a length: moving
-        // across the whole range in that direction moves less than the tolerance)
-        let span = {
-            let g = &st.g;
-            match &g.surfs[s as usize] {
-                Surf::Nurbs(h) => [g.domain(h, 0), g.domain(h, 1)].map(|d| d[1] - d[0]),
-                _ => [TAU; 2],
-            }
-        };
-        let at_pole = move |d: V3, p: V3, k: usize| len(d) * span[k] < max(1e-9 * (1.0 + len(p)), ptol);
-        // samples with continuous (unwrapped) parameters
-        let sample = |g: &crate::geom::Geo, n: usize, seed: Option<V2>| -> Vec<(f64, V2, V3)> {
-            let mut out: Vec<(f64, V2, V3)> = Vec::with_capacity(n + 1);
-            let mut prev: Option<V2> = None;
-            let mut prev_d = 0.0;
-            // a sample at a pole carries no parameter along the collapsed direction: the
-            // next one is not unwrapped against it there
-            let poles = matches!(g.surfs[s as usize], Surf::Sphere { .. } | Surf::Cone { .. } | Surf::Revolution { .. } | Surf::Nurbs(_));
-            let mut lost = [false; 2];
-            for i in 0..n + 1 {
-                let t = t0 + (t1 - t0) * i as f64 / n as f64;
-                let q = eval::curve_pt(g, ed.c, t);
-                let (mut u, mut v, _) = eval::invert(g, s, q, prev.or(seed), [-1e5, 1e5, -1e5, 1e5]);
-                if prev.is_none() && seed.is_none() {
-                    // first sample of a non-analytic surface: global search over its domain
-                    if let Surf::Nurbs(h) = &g.surfs[s as usize] {
-                        let (du, dv) = (g.domain(h, 0), g.domain(h, 1));
-                        let mut r = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 12);
-                        // far from the curve: a long B-spline needs a denser seed grid
-                        if r.2 > 1e-3 * (1.0 + len(q)) {
-                            let r2 = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 128);
-                            if r2.2 < r.2 {
-                                r = r2;
-                            }
-                        }
-                        u = r.0;
-                        v = r.1;
-                    } else if !matches!(g.surfs[s as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Extrusion { .. } | Surf::Revolution { .. }) {
-                        let r = eval::project_surf(g, s, crate::step::read::surf_box(g, s), q);
-                        let r2 = eval::newton_uv(g, s, [r.0, r.1], q);
-                        u = r2.0;
-                        v = r2.1;
-                    }
-                }
-                // a seeded projection that landed off the curve (the next turn of a
-                // helical B-spline, a Newton step a turn or two round a surface of
-                // revolution): follow the curve from the last sample, and on a B-spline
-                // search the whole domain densely
-                {
-                    let nb = if let Surf::Nurbs(h) = &g.surfs[s as usize] { Some(*h) } else { None };
-                    // (a curve lying off the surface within its tolerance is no reason:
-                    // only a jump of the distance from the previous sample past the
-                    // tolerance is, however far apart the samples are)
-                    let mut d = dist(eval::point(g, s, u, v), q);
-                    let jump = out.is_empty() || (d > 10.0 * prev_d && d > ptol);
-                    // the projection agrees with following the curve: the curve lies off the
-                    // surface there, no turn was skipped, and no search can do better
-                    let mut held = false;
-                    if d > 1e-6 * (1.0 + len(q)) && jump {
-                        // the curve is a path on the surface: follow it from the previous
-                        // sample in steps short enough for each seed to hold
-                        if let Some(&(tp, uvp, _)) = out.last() {
-                            for m in [16usize, 128] {
-                                let mut w = uvp;
-                                for j in 1..m + 1 {
-                                    let tj = tp + (t - tp) * j as f64 / m as f64;
-                                    let (a, b, _) = eval::invert(g, s, eval::curve_pt(g, ed.c, tj), Some(w), [-1e5, 1e5, -1e5, 1e5]);
-                                    w = [a, b];
-                                }
-                                let dm = dist(eval::point(g, s, w[0], w[1]), q);
-                                if dist(eval::point(g, s, w[0], w[1]), eval::point(g, s, u, v)) <= 1e-3 * d {
-                                    held = true;
-                                    break;
-                                }
-                                if dm < d {
-                                    u = w[0];
-                                    v = w[1];
-                                    d = dm;
-                                }
-                                if d <= 10.0 * prev_d || d <= ptol {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    let jump = !held && (out.is_empty() || (d > 10.0 * prev_d && d > ptol));
-                    if let Some(h) = nb.filter(|_| d > 1e-6 * (1.0 + len(q)) && jump) {
-                        let (du, dv) = (g.domain(&h, 0), g.domain(&h, 1));
-                        let r = eval::project_surf_n(g, s, [du[0], du[1], dv[0], dv[1]], q, 1024);
-                        if r.2 < d {
-                            u = r.0;
-                            v = r.1;
-                            d = r.2;
-                        }
-                    }
-                    // a curve running just past the side of the surface (a B-spline made
-                    // a little short of the face it carries): the face reaches the curve, on
-                    // the surface's end spans continued
-                    if let Some(h) = nb {
-                    let (du, dv) = (g.domain(&h, 0), g.domain(&h, 1));
-                    // (only where the curve leaves through that side: the gap from the side
-                    // point has a part along the surface, outwards; a gap along the normal is
-                    // a curve lying off the surface, and the side point is already nearest)
-                    let side = |x: f64, r: [f64; 2]| if abs(x - r[0]) <= 1e-12 * (1.0 + abs(r[0])) { -1.0 } else if abs(x - r[1]) <= 1e-12 * (1.0 + abs(r[1])) { 1.0 } else { 0.0 };
-                    let es = eval::surf(g, s, u, v);
-                    let gap = sub(q, es.p);
-                    let out_u = if per[0] == 0.0 { side(u, du) * dot(gap, es.su) / len(es.su).max(1e-300) } else { 0.0 };
-                    let out_v = if per[1] == 0.0 { side(v, dv) * dot(gap, es.sv) / len(es.sv).max(1e-300) } else { 0.0 };
-                    if d > 1e-9 * (1.0 + len(q)) && out_u.max(out_v) > 0.1 * d {
-                        let (wu, wv) = eval::newton_uv_ext(g, s, [u, v], q, 0.05); let w = [wu, wv];
-                        let dx = dist(eval::point(g, s, w[0], w[1]), q);
-                        if dx < 0.5 * d {
-                            u = w[0];
-                            v = w[1];
-                            d = dx;
-                        }
-                    }
-                    }
-                    prev_d = d;
-                }
-                if let Some(pp) = prev {
-                    for (k, x) in [&mut u, &mut v].into_iter().enumerate() {
-                        if per[k] > 0.0 && !lost[k] {
-                            *x += per[k] * round((pp[k] - *x) / per[k]);
-                        }
-                    }
-                }
-                if poles {
-                    let e = eval::surf(g, s, u, v);
-                    lost = [at_pole(e.su, e.p, 0), at_pole(e.sv, e.p, 1)];
-                    // (a pole sample with an earlier one keeps that one's parameter)
-                    if let Some(pp) = prev {
-                        if lost[0] {
-                            u = pp[0];
-                            lost[0] = false;
-                        }
-                        if lost[1] {
-                            v = pp[1];
-                            lost[1] = false;
-                        }
-                    }
-                }
-                prev = Some([u, v]);
-                out.push((t, [u, v], q));
-            }
-            // singular points (poles): the parameter along the collapsed direction is
-            // undefined; its limit along the curve comes from the neighbours on one side
-            // (quadratic extrapolation; a plain copy would be off by a spacing's turn)
-            let m = out.len();
-            for i in 0..m {
-                let e = eval::surf(g, s, out[i].1[0], out[i].1[1]);
+            (uv, off) = self.corrected(g, uv, t, p, before, off);
+            if let Some(b) = before {
                 for k in 0..2 {
-                    if at_pole(if k == 0 { e.su } else { e.sv }, e.p, k) && m > 1 {
-                        let x = |j: usize| out[j].1[k];
-                        out[i].1[k] = if i + 3 < m {
-                            3.0 * (x(i + 1) - x(i + 2)) + x(i + 3)
-                        } else if i >= 3 {
-                            3.0 * (x(i - 1) - x(i - 2)) + x(i - 3)
-                        } else {
-                            x(if i + 1 < m { i + 1 } else { i - 1 })
-                        };
+                    if self.period[k] > 0.0 && !lost[k] {
+                        uv[k] += self.period[k] * round((b.uv[k] - uv[k]) / self.period[k]);
                     }
                 }
             }
-            out
-        };
-        // exact iso-parametric case: one parameter constant, the other linear in t
-        let smp = sample(g, 8, None);
-        let seed = Some(smp[0].1);
-        let tol = 1e-9 * (1.0 + smp.iter().map(|x| abs(x.1[0]) + abs(x.1[1])).fold(0.0, max));
-        for k in 0..2 {
-            let c0 = smp[0].1[k];
-            if smp.iter().all(|x| abs(x.1[k] - c0) <= tol) {
-                let o = 1 - k;
-                let (a, b) = (smp[0].1[o], smp[smp.len() - 1].1[o]);
-                let slope = (b - a) / (t1 - t0);
-                if abs(abs(slope) - 1.0) < 1e-9 && smp.iter().all(|x| abs(a + slope * (x.0 - t0) - x.1[o]) <= tol) {
-                    let mut org = [0.0; 2];
-                    org[k] = c0;
-                    org[o] = a - slope * t0;
-                    let mut d = [0.0; 2];
-                    d[o] = slope;
-                    // the 3D curve may sit off the surface: tolerance covers the gap
-                    let gap = smp.iter().map(|x| dist(eval::point(g, s, x.1[0], x.1[1]), x.2)).fold(0.0, max);
-                    if gap > st.tol.eff(st.e[e.i()].tol) {
-                        st.set_tol(e, gap * 1.05);
-                        for kk in 0..2 {
-                            raise_vtol(st, S::new(Kind::Vertex, ed.v[kk]), gap * 1.06);
+            if poles {
+                lost = self.collapsed(g, uv);
+                // (a pole sample with an earlier one keeps that one's parameter)
+                if let Some(b) = before {
+                    for k in 0..2 {
+                        if lost[k] {
+                            uv[k] = b.uv[k];
+                            lost[k] = false;
                         }
                     }
-                    return st.g.line2(org, d);
+                }
+            }
+            out.push(Sample { t, uv, p });
+        }
+        self.settle_poles(g, &mut out);
+        out
+    }
+
+    /// The parameters of a point nothing is known about.
+    fn anywhere(&self, g: &Geo, p: V3) -> V2 {
+        if let Some([u, v]) = self.domain {
+            let search = |n: usize| eval::project_surf_n(g, self.s, [u[0], u[1], v[0], v[1]], p, n);
+            let mut best = search(12);
+            // far from the curve: a long B-spline needs a denser seed grid
+            if best.2 > 1e-3 * (1.0 + len(p)) {
+                let denser = search(128);
+                if denser.2 < best.2 {
+                    best = denser;
+                }
+            }
+            return [best.0, best.1];
+        }
+        if matches!(g.surfs[self.s as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Extrusion { .. } | Surf::Revolution { .. }) {
+            let (u, v, _) = eval::invert(g, self.s, p, None, SEARCH);
+            return [u, v];
+        }
+        let r = eval::project_surf(g, self.s, crate::step::read::surf_box(g, self.s), p);
+        let (u, v) = eval::newton_uv(g, self.s, [r.0, r.1], p);
+        [u, v]
+    }
+
+    /// A seeded projection may have landed off the curve (the next turn of a helical
+    /// B-spline, a Newton step a turn or two round a surface of revolution): then the curve
+    /// is followed from the last sample, and a B-spline's whole domain searched densely.
+    /// Returns the parameters and their distance from the point; `off` is the last sample's.
+    fn corrected(&self, g: &Geo, mut uv: V2, t: f64, p: V3, before: Option<Sample>, off: f64) -> (V2, f64) {
+        let mut d = self.off(g, uv, p);
+        // (a curve lying off the surface within its tolerance is no reason: only a jump of
+        // the distance from the last sample past the tolerance is, however far apart the
+        // samples are)
+        let jumped = |d: f64| before.is_none() || (d > 10.0 * off && d > self.tol);
+        if d > LOOSE * (1.0 + len(p)) && jumped(d) {
+            let mut confirmed = false;
+            if let Some(b) = before {
+                (uv, d, confirmed) = self.followed(g, uv, d, b, t, p, &jumped);
+            }
+            if let Some([du, dv]) = self.domain.filter(|_| !confirmed && d > LOOSE * (1.0 + len(p)) && jumped(d)) {
+                let r = eval::project_surf_n(g, self.s, [du[0], du[1], dv[0], dv[1]], p, 1024);
+                if r.2 < d {
+                    (uv, d) = ([r.0, r.1], r.2);
                 }
             }
         }
-        // interpolation, refined until the midpoints are within tolerance
-        let etol = st.tol.eff(ed.tol).max(1e-7);
-        // (quintic: the error falls with the sixth power of the spacing, so a few points a
-        // span of the 3D curve do)
-        // the image of a B-spline is smooth only span by span: a few samples a span
-        // do only where the curve is smoother than its knots
-        let spans = match &g.curves[ed.c as usize] {
-            Curve::Nurbs(h) => h.n[0] as usize,
-            _ => 0,
-        };
-        let mut n = match &g.curves[ed.c as usize] {
-            Curve::Nurbs(h) => (h.n[0] as usize / 4).max(16),
-            Curve::Conic { .. } => 16 + (ceil((t1 - t0) / (PI / 8.0)) as usize) * 2,
-            Curve::Line { .. } => 16,
-        };
-        let mut best: Option<(u32, f64)> = None;
-        for _round in 0..6 {
-            let smp = sample(&st.g, n, seed);
-            // irreducible part: distance of the 3D curve from the surface at the samples
-            let sgap = smp.iter().map(|x| dist(eval::point(&st.g, s, x.1[0], x.1[1]), x.2)).fold(0.0, max);
-            let ts: Vec<f64> = smp.iter().map(|x| x.0).collect();
-            let uv: Vec<f64> = smp.iter().flat_map(|x| x.1).collect();
-            let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 5)?;
-            let cps: Vec<V2> = cp.chunks(2).map(|q| [q[0], q[1]]).collect();
-            let c2 = st.g.nurbs_curve2(5.min(cps.len() as u32 - 1), &cps, None, &kn)?;
-            // error at midpoints
-            let g = &st.g;
-            let mut err: f64 = 0.0;
-            for i in 0..n {
-                let t = 0.5 * (ts[i] + ts[i + 1]);
-                let uv = eval::curve2_pt(g, c2, t);
-                err = err.max(dist(eval::point(g, s, uv[0], uv[1]), eval::curve_pt(g, ed.c, t)));
+        match self.past_side(g, uv, p, d) {
+            Some(better) => better,
+            None => (uv, d),
+        }
+    }
+
+    /// The curve is a path on the surface: followed from the last sample in steps short
+    /// enough for each seed to hold. The third result is whether that came to where the
+    /// projection was: the curve lies off the surface there, no turn was skipped, and no
+    /// search can do better.
+    fn followed(&self, g: &Geo, mut uv: V2, mut d: f64, before: Sample, t: f64, p: V3, jumped: &impl Fn(f64) -> bool) -> (V2, f64, bool) {
+        for steps in [16usize, 128] {
+            let mut w = before.uv;
+            for j in 1..steps + 1 {
+                let q = eval::curve_pt(g, self.curve, before.t + (t - before.t) * j as f64 / steps as f64);
+                let (a, b, _) = eval::invert(g, self.s, q, Some(w), SEARCH);
+                w = [a, b];
             }
-            let err = err.max(sgap);
-            // only the best trial is kept: the others leave no geometry behind
-            match best {
-                Some(b) if err >= b.1 => st.g.pop_c2(c2),
-                Some(b) => best = Some((st.g.supersede_c2(b.0, c2), err)),
-                None => best = Some((c2, err)),
+            if self.off(g, w, eval::point(g, self.s, uv[0], uv[1])) <= 1e-3 * d {
+                return (uv, d, true);
             }
-            if err <= etol.max(1.5 * sgap) || n > 2048 {
+            let there = self.off(g, w, p);
+            if there < d {
+                (uv, d) = (w, there);
+            }
+            if !jumped(d) {
                 break;
             }
-            // past a quick try, at least one sample a span
-            n = (2 * n).max(spans + 8);
         }
-        let (c2, err) = best.unwrap();
-        if err > st.tol.eff(st.e[e.i()].tol) {
-            st.set_tol(e, err * 1.05);
-            for k in 0..2 {
-                let v = S::new(Kind::Vertex, ed.v[k]);
-                raise_vtol(st, v, err * 1.06);
+        (uv, d, false)
+    }
+
+    /// A curve running just past the side of a B-spline surface (made a little short of the
+    /// face it carries): the face reaches the curve, on the surface's end spans continued.
+    /// Only where the curve leaves through that side: the gap from the side point has a part
+    /// along the surface, outwards. (A gap along the normal is a curve lying off the surface,
+    /// and the side point is already nearest.)
+    fn past_side(&self, g: &Geo, uv: V2, p: V3, d: f64) -> Option<(V2, f64)> {
+        let domain = self.domain?;
+        let e = eval::surf(g, self.s, uv[0], uv[1]);
+        let gap = sub(p, e.p);
+        let outward = |k: usize, along: V3| {
+            let at = |end: f64| abs(uv[k] - end) <= 1e-12 * (1.0 + abs(end));
+            let side = if self.period[k] != 0.0 { 0.0 } else if at(domain[k][0]) { -1.0 } else if at(domain[k][1]) { 1.0 } else { 0.0 };
+            side * dot(gap, along) / len(along).max(1e-300)
+        };
+        if d <= 1e-9 * (1.0 + len(p)) || outward(0, e.su).max(outward(1, e.sv)) <= 0.1 * d {
+            return None;
+        }
+        let (u, v) = eval::newton_uv_ext(g, self.s, uv, p, 0.05);
+        let there = self.off(g, [u, v], p);
+        (there < 0.5 * d).then_some(([u, v], there))
+    }
+
+    /// At a pole the parameter along the collapsed direction is undefined: its limit along
+    /// the curve comes from the neighbours on one side (quadratic extrapolation; a plain copy
+    /// would be off by a spacing's turn).
+    fn settle_poles(&self, g: &Geo, out: &mut [Sample]) {
+        let n = out.len();
+        for i in 0..n {
+            let collapsed = self.collapsed(g, out[i].uv);
+            for k in (0..2).filter(|&k| collapsed[k] && n > 1) {
+                let x = |j: usize| out[j].uv[k];
+                out[i].uv[k] = if i + 3 < n {
+                    3.0 * (x(i + 1) - x(i + 2)) + x(i + 3)
+                } else if i >= 3 {
+                    3.0 * (x(i - 1) - x(i - 2)) + x(i - 3)
+                } else {
+                    x(if i + 1 < n { i + 1 } else { i - 1 })
+                };
             }
         }
-        Ok(c2)
     }
+
+    /// The exact pcurve (origin, direction) where one parameter is constant along the curve
+    /// and the other runs as fast as the curve's own.
+    fn iso_line(&self, samples: &[Sample]) -> Option<(V2, V2)> {
+        let (first, last) = (samples[0], samples[samples.len() - 1]);
+        let tol = 1e-9 * (1.0 + samples.iter().map(|x| abs(x.uv[0]) + abs(x.uv[1])).fold(0.0, max));
+        (0..2).find_map(|k| {
+            let o = 1 - k;
+            let slope = (last.uv[o] - first.uv[o]) / (last.t - first.t);
+            let fits = |x: &Sample| abs(x.uv[k] - first.uv[k]) <= tol && abs(first.uv[o] + slope * (x.t - first.t) - x.uv[o]) <= tol;
+            if abs(abs(slope) - 1.0) >= 1e-9 || !samples.iter().all(fits) {
+                return None;
+            }
+            let (mut origin, mut d) = (first.uv, [0.0; 2]);
+            origin[o] = first.uv[o] - slope * first.t;
+            d[o] = slope;
+            Some((origin, d))
+        })
+    }
+}
+
+/// The best of several 2D curves tried: the others leave no geometry behind.
+struct Best(Option<(u32, f64)>);
+
+impl Best {
+    fn offer(&mut self, g: &mut Geo, c2: u32, off: f64) {
+        self.0 = match self.0 {
+            Some(b) if off >= b.1 => { g.pop_c2(c2); Some(b) }
+            Some(b) => Some((g.supersede_c2(b.0, c2), off)),
+            None => Some((c2, off)),
+        };
+    }
+}
+
+/// A 2D curve through samples (parameters ts, points uv), with its distance from curve c
+/// midway between them.
+fn through(g: &mut Geo, s: u32, c: u32, ts: &[f64], uv: &[f64], degree: usize) -> R<(u32, f64)> {
+    let (knots, points) = crate::fit::interpolate(ts, uv, 2, degree)?;
+    let points: Vec<V2> = points.chunks(2).map(|q| [q[0], q[1]]).collect();
+    let c2 = g.nurbs_curve2((degree as u32).min(points.len() as u32 - 1), &points, None, &knots)?;
+    let off = ts.windows(2).map(|t| gap_at(g, s, c2, c, 0.5 * (t[0] + t[1]))).fold(0.0, max);
+    Ok((c2, off))
+}
+
+/// The pcurve interpolated through samples, refined until it is within tolerance midway
+/// between them. (Quintic: the error falls with the sixth power of the spacing.)
+fn fitted(st: &mut Store, e: S, tracer: &Tracer, seed: V2) -> R<u32> {
+    // the image of a B-spline is smooth only span by span: a few samples a span do only where
+    // the curve is smoother than its knots
+    let (mut n, spans) = match &st.g.curves[tracer.curve as usize] {
+        Curve::Nurbs(h) => ((h.n[0] as usize / 4).max(16), h.n[0] as usize),
+        Curve::Conic { .. } => (16 + (ceil((tracer.range[1] - tracer.range[0]) / (PI / 8.0)) as usize) * 2, 0),
+        Curve::Line { .. } => (16, 0),
+    };
+    let mut best = Best(None);
+    for _ in 0..6 {
+        let samples = tracer.samples(&st.g, n, Some(seed));
+        let ts: Vec<f64> = samples.iter().map(|x| x.t).collect();
+        let uv: Vec<f64> = samples.iter().flat_map(|x| x.uv).collect();
+        // (what no pcurve can do better than)
+        let least = tracer.off_surface(&st.g, &samples);
+        let (c2, off) = through(&mut st.g, tracer.s, tracer.curve, &ts, &uv, 5)?;
+        let off = off.max(least);
+        best.offer(&mut st.g, c2, off);
+        if off <= tracer.tol.max(1e-7).max(1.5 * least) || n > 2048 {
+            break;
+        }
+        // past a quick try, at least one sample a span
+        n = (2 * n).max(spans + 8);
+    }
+    let (c2, off) = best.0.unwrap();
+    cover(st, e, off);
+    Ok(c2)
+}
+
+// -------------------------------------------------------------------------- a given 2D curve
 
 /// A given 2D curve c2 as the pcurve of edge e on surface s: as it is when it has the
 /// edge's own parameter, else re-parameterised (points of the 2D curve matched to the 3D
@@ -380,157 +428,127 @@ pub fn compute(st: &mut Store, e: S, s: u32) -> R<u32> {
 /// periodic surface it lies on. None when it does not follow the edge.
 pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
     let ed = st.e[e.i()];
-    let g = &st.g;
-    // parameter range of the 2D curve: project the edge's end points
-    let dom = match &g.curves2[c2 as usize] {
-        Curve2::Nurbs(h) => g.domain(h, 0),
-        Curve2::Conic { .. } => [-TAU, 2.0 * TAU],
-        Curve2::Line { .. } => [-1e9, 1e9],
-    };
-    let on = |g: &crate::geom::Geo, t: f64| { let q = eval::curve2_pt(g, c2, t); eval::surf(g, s, q[0], q[1]) };
-    // closest 2D-curve parameter to a 3D point, from a seed
-    let proj = |g: &crate::geom::Geo, q: V3, seed: f64, lo: f64, hi: f64| -> f64 {
-        // Gauss-Newton with the analytic derivative d/ds S(c(s)) = Su u' + Sv v'
-        let mut x = seed;
+    let tol = st.tol.eff(ed.tol).max(1e-7);
+    // (four samples a span of the curve at least: a long fitted curve deviates between
+    // coarse samples)
+    let n = if let Curve::Nurbs(h) = &st.g.curves[ed.c as usize] { (4 * h.n[0] as usize).max(32) } else { 32 };
+    let gap = (0..n + 1).map(|i| gap_at(&st.g, s, c2, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64)).fold(0.0, max);
+    if gap <= tol * 10.0 {
+        cover(st, e, gap);
+        return Ok(Some(c2));
+    }
+    let image = Image::new(&st.g, s, c2);
+    let ends = ed.t.map(|t| eval::curve_pt(&st.g, ed.c, t));
+    let start = image.parameter(&st.g, ends[0]);
+    let stop = if ed.v[0] == ed.v[1] { image.closed_end(&st.g, start, eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]))) } else { None };
+    let stop = stop.unwrap_or_else(|| image.parameter(&st.g, ends[1]));
+    let limits = [image.domain[0].min(start.min(stop)), image.domain[1].max(start.max(stop))];
+    let mut n = 24usize;
+    let mut best = Best(None);
+    loop {
+        let (mut ts, mut uv) = (Vec::with_capacity(n + 1), Vec::with_capacity(2 * (n + 1)));
+        let (mut least, mut x) = (0.0f64, start);
+        for i in 0..n + 1 {
+            let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
+            let p = eval::curve_pt(&st.g, ed.c, t);
+            x = if i == 0 { start } else if i == n { stop } else { image.nearest(&st.g, p, x + (stop - start) / n as f64, limits) };
+            let w = eval::curve2_pt(&st.g, c2, x);
+            least = least.max(dist(eval::point(&st.g, s, w[0], w[1]), p));
+            ts.push(t);
+            uv.extend_from_slice(&w);
+        }
+        // it does not follow this edge
+        if !least.is_finite() || uv.iter().any(|x| !x.is_finite()) || least > 1e-2 * (1.0 + dist(ends[0], ends[1])) {
+            return Ok(best.0.map(|b| b.0));
+        }
+        let (new, off) = through(&mut st.g, s, ed.c, &ts, &uv, 3)?;
+        let off = off.max(least);
+        best.offer(&mut st.g, new, off);
+        if off <= tol.max(1.5 * least) || n >= 768 {
+            break;
+        }
+        n *= 2;
+    }
+    let (new, off) = best.0.unwrap();
+    cover(st, e, off);
+    Ok(Some(new))
+}
+
+/// A 2D curve's image on a surface.
+struct Image {
+    s: u32,
+    c2: u32,
+    domain: [f64; 2],
+    period: [f64; 2],
+}
+
+impl Image {
+    fn new(g: &Geo, s: u32, c2: u32) -> Image {
+        let domain = match &g.curves2[c2 as usize] {
+            Curve2::Nurbs(h) => g.domain(h, 0),
+            Curve2::Conic { .. } => [-TAU, 2.0 * TAU],
+            Curve2::Line { .. } => [-1e9, 1e9],
+        };
+        Image { s, c2, domain, period: eval::periods(g, s) }
+    }
+
+    fn point(&self, g: &Geo, x: f64) -> V3 {
+        let q = eval::curve2_pt(g, self.c2, x);
+        eval::point(g, self.s, q[0], q[1])
+    }
+
+    /// The parameter nearest a point, from x (Gauss-Newton).
+    fn nearest(&self, g: &Geo, p: V3, mut x: f64, limits: [f64; 2]) -> f64 {
         for _ in 0..20 {
-            let [w, dw, _] = eval::curve2(g, c2, x);
-            let e = eval::surf(g, s, w[0], w[1]);
+            let [w, dw, _] = eval::curve2(g, self.c2, x);
+            let e = eval::surf(g, self.s, w[0], w[1]);
             let d = add(scale(e.su, dw[0]), scale(e.sv, dw[1]));
             let dd = dot(d, d);
             if dd < 1e-300 {
                 break;
             }
-            let step = dot(sub(e.p, q), d) / dd;
-            x = clamp(x - step, lo, hi);
+            let step = dot(sub(e.p, p), d) / dd;
+            x = clamp(x - step, limits[0], limits[1]);
             if abs(step) < 1e-12 * (1.0 + abs(x)) {
                 break;
             }
         }
         x
-    };
-    // (four samples a span of the curve at least: a long fitted curve deviates
-    // between coarse samples)
-    let n = match &g.curves[ed.c as usize] {
-        crate::geom::Curve::Nurbs(h) => (4 * h.n[0] as usize).max(32),
-        _ => 32,
-    };
-    let mut sgap: f64 = 0.0;
-    for i in 0..n + 1 {
-        let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / n as f64;
-        sgap = sgap.max(dist(on(g, t).p, eval::curve_pt(g, ed.c, t)));
     }
-    // same parameterisation as the 3D curve (checked at the edge's own parameters)
-    let same = sgap <= st.tol.eff(ed.tol).max(1e-7) * 10.0;
-    
-    if same {
-        if sgap > st.tol.eff(ed.tol) {
-            st.set_tol(e, sgap * 1.05);
-            for k in 0..2 {
-                raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), sgap * 1.06);
-            }
-        }
-        return Ok(Some(c2));
-    }
-    let p0 = eval::curve_pt(g, ed.c, ed.t[0]);
-    let p1 = eval::curve_pt(g, ed.c, ed.t[1]);
-    let per = eval::periods(g, s);
-    let sbox = crate::step::read::surf_box(g, s);
-    let seed_scan = |g: &crate::geom::Geo, q: V3| -> f64 {
-        if let Curve2::Line { o, d } = g.curves2[c2 as usize] {
-            // closest point in uv to the point's parameters (any periodic branch)
-            let (u, v, _) = eval::invert(g, s, q, None, sbox);
-            let mut best = (0.0, f64::MAX);
-            for ku in -1..1 + 1 {
-                for kv in -1..1 + 1 {
-                    let w = [u + ku as f64 * per[0] - o[0], v + kv as f64 * per[1] - o[1]];
-                    if (ku != 0 && per[0] == 0.0) || (kv != 0 && per[1] == 0.0) {
-                        continue;
-                    }
-                    let t = w[0] * d[0] + w[1] * d[1];
-                    let off = abs(w[0] * d[1] - w[1] * d[0]);
-                    if off < best.1 {
-                        best = (t, off);
+
+    /// The parameter nearest a point nothing is known about.
+    fn parameter(&self, g: &Geo, p: V3) -> f64 {
+        let mut best = (0.0, f64::MAX);
+        let mut offer = |x: f64, off: f64| if off < best.1 { best = (x, off) };
+        if let Curve2::Line { o, d } = g.curves2[self.c2 as usize] {
+            // closest to the point's parameters, on any branch of a periodic surface
+            let (u, v, _) = eval::invert(g, self.s, p, None, crate::step::read::surf_box(g, self.s));
+            for ku in -1..2 {
+                for kv in -1..2 {
+                    if (ku == 0 || self.period[0] != 0.0) && (kv == 0 || self.period[1] != 0.0) {
+                        let w = [u + ku as f64 * self.period[0] - o[0], v + kv as f64 * self.period[1] - o[1]];
+                        offer(w[0] * d[0] + w[1] * d[1], abs(w[0] * d[1] - w[1] * d[0]));
                     }
                 }
             }
-            return proj(g, q, best.0, best.0 - 1e3, best.0 + 1e3);
+            return self.nearest(g, p, best.0, [best.0 - 1e3, best.0 + 1e3]);
         }
-        let (lo, hi) = (dom[0], dom[1]);
-        let mut best = (lo, f64::MAX);
-        for i in 0..64 + 1 {
+        let [lo, hi] = self.domain;
+        for i in 0..65 {
             let x = lo + (hi - lo) * i as f64 / 64.0;
-            let d = dist(on(g, x).p, q);
-            if d < best.1 {
-                best = (x, d);
-            }
+            offer(x, dist(self.point(g, x), p));
         }
-        proj(g, q, best.0, dom[0], dom[1])
-    };
-    let (s0, mut s1) = (seed_scan(g, p0), seed_scan(g, p1));
-    if ed.v[0] == ed.v[1] {
-        // closed edge: the 2D curve spans a full period (or its whole domain)
-        let mid = eval::curve_pt(g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
-        let span = match g.curves2[c2 as usize] {
-            Curve2::Line { d, .. } => (0..2).filter(|&k| per[k] > 0.0 && abs(d[k]) > 1e-9).map(|k| per[k] / abs(d[k])).next().unwrap_or(0.0),
-            _ => dom[1] - dom[0],
+        self.nearest(g, p, best.0, self.domain)
+    }
+
+    /// Where a closed edge that starts at parameter `start` ends: a full period (or the whole
+    /// domain) on or back, whichever passes the point half way along the edge.
+    fn closed_end(&self, g: &Geo, start: f64, middle: V3) -> Option<f64> {
+        let turn = match g.curves2[self.c2 as usize] {
+            Curve2::Line { d, .. } => (0..2).find(|&k| self.period[k] > 0.0 && abs(d[k]) > 1e-9).map(|k| self.period[k] / abs(d[k]))?,
+            _ => self.domain[1] - self.domain[0],
         };
-        if span > 0.0 {
-            let fwd = proj(g, mid, s0 + 0.5 * span, s0 - 2.0 * span, s0 + 2.0 * span);
-            let bwd = proj(g, mid, s0 - 0.5 * span, s0 - 2.0 * span, s0 + 2.0 * span);
-            let (df, db) = (dist(on(g, fwd).p, mid), dist(on(g, bwd).p, mid));
-            s1 = if df <= db { s0 + span } else { s0 - span };
-        }
+        let off = |way: f64| dist(self.point(g, self.nearest(g, middle, start + 0.5 * way, [start - 2.0 * turn, start + 2.0 * turn])), middle);
+        (turn > 0.0).then(|| if off(turn) <= off(-turn) { start + turn } else { start - turn })
     }
-    // same-parameter already? use the file curve as is
-    // re-parameterise: points of the 2D curve matched to the 3D curve samples,
-    // interpolated, and refined until the midpoints are within tolerance
-    let etol = st.tol.eff(ed.tol).max(1e-7);
-    let mut m = 24usize;
-    let mut best: Option<(u32, f64)> = None;
-    loop {
-        let g = &st.g;
-        let mut ts = Vec::with_capacity(m + 1);
-        let mut uv = Vec::with_capacity(2 * (m + 1));
-        let mut gap: f64 = 0.0;
-        let mut sp = s0;
-        for i in 0..m + 1 {
-            let t = ed.t[0] + (ed.t[1] - ed.t[0]) * i as f64 / m as f64;
-            let q = eval::curve_pt(g, ed.c, t);
-            let x = if i == 0 { s0 } else if i == m { s1 } else { proj(g, q, sp + (s1 - s0) / m as f64, dom[0].min(s0.min(s1)), dom[1].max(s0.max(s1))) };
-            sp = x;
-            let w = eval::curve2_pt(g, c2, x);
-            gap = gap.max(dist(eval::point(g, s, w[0], w[1]), q));
-            ts.push(t);
-            uv.extend_from_slice(&w);
-        }
-        // reject a curve that does not follow this edge
-        if !gap.is_finite() || uv.iter().any(|x| !x.is_finite()) || gap > 1e-2 * (1.0 + dist(p0, p1)) {
-            return Ok(best.map(|b| b.0));
-        }
-        let (kn, cp) = crate::fit::interpolate(&ts, &uv, 2, 3)?;
-        let cps: Vec<V2> = cp.chunks(2).map(|q| [q[0], q[1]]).collect();
-        let r = st.g.nurbs_curve2(3, &cps, None, &kn)?;
-        let g = &st.g;
-        let mut err = gap;
-        for i in 0..m {
-            let t = 0.5 * (ts[i] + ts[i + 1]);
-            let w = eval::curve2_pt(g, r, t);
-            err = err.max(dist(eval::point(g, s, w[0], w[1]), eval::curve_pt(g, ed.c, t)));
-        }
-        if best.map_or(true, |b| err < b.1) {
-            best = Some((r, err));
-        }
-        if err <= etol.max(1.5 * gap) || m >= 768 {
-            break;
-        }
-        m *= 2;
-    }
-    let (r, gap) = best.unwrap();
-    if gap > st.tol.eff(st.e[e.i()].tol) {
-        st.set_tol(e, gap * 1.05);
-        for k in 0..2 {
-            raise_vtol(st, S::new(Kind::Vertex, ed.v[k]), gap * 1.06);
-        }
-    }
-    Ok(Some(r))
 }

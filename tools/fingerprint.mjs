@@ -3,7 +3,8 @@
 // of the saved result (or the error). Two records of the same code are equal; use it before
 // and after a change that must not change results (a clean-up).
 // Usage: node tools/fingerprint.mjs OUT.json [old.json] [set ...]   (sets: s1, bat_corners,
-// cad, ...; all of them by default. env WASM: another build; EVERY: one edge in so many)
+// cad, ...; all of them by default; a directory: the STEP files in it, imported. env WASM:
+// another build; EVERY: one edge in so many)
 // Runs in two processes.
 import { readFileSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -30,6 +31,10 @@ const work = () => {
   for (const f of readdirSync(at('tests/baselines')).filter((f) => f.endsWith('.defs.json')).sort()) sets.push([f.split('.')[0], json(at('tests/baselines/' + f))]);
   for (const d of ['everyday', 'freeform', 'features', 'corners', 'blends', 'workflows', 'realistic']) sets.push(['bat_' + d, json(at(`tools/${d}_defs.json`))]);
   for (const [s, defs] of sets) if (wanted(s)) for (const d of defs) if (mine()) build(`${s}/${d.name}`, d.steps);
+  for (const dir of only.filter((d) => d.includes('/'))) for (const f of readdirSync(dir, { recursive: true }).filter((f) => /\.ste?p$/i.test(f)).sort()) {
+    if (!mine()) continue;
+    k.reset(); try { rec[`${dir}${f}`] = sha(k.importStep(readFileSync(dir + f))); } catch (e) { rec[`${dir}${f}`] = e.message; }
+  }
   // every edge of the random CAD-like parts (one in `every`), filleted and chamfered alone
   const every = +(process.env.EVERY ?? 3);
   if (wanted('cad')) for (const d of json(at('tests/parts/blends.json'))) {
@@ -50,6 +55,6 @@ await Promise.all([0, 1].map((i) => new Promise((done, bad) => spawn(process.exe
 for (const i of [0, 1]) { Object.assign(rec, json(`${out}.${i}`)); unlinkSync(`${out}.${i}`); }
 writeFileSync(out, JSON.stringify(rec, null, 0));
 let diff = 0;
-if (old && old !== '-') { const o = json(old); if (only.length) for (const n of Object.keys(o)) if (!only.includes(n.split('/')[0])) delete o[n]; for (const n of new Set([...Object.keys(o), ...Object.keys(rec)])) if (o[n] !== rec[n]) { if (diff++ < 40) console.log(n, '|', o[n], '|', rec[n]); } }
+if (old && old !== '-') { const o = json(old); if (only.length) for (const n of Object.keys(o)) if (!only.some((d) => n.startsWith(d.endsWith('/') ? d : d + '/'))) delete o[n]; for (const n of new Set([...Object.keys(o), ...Object.keys(rec)])) if (o[n] !== rec[n]) { if (diff++ < 40) console.log(n, '|', o[n], '|', rec[n]); } }
 const err = Object.values(rec).filter((v) => !/^[0-9a-f]{16}$/.test(v)).length;
 console.log(`${Object.keys(rec).length} results, ${err} errors${old && old !== '-' ? `, ${diff} differ` : ''}`);
