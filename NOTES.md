@@ -2091,3 +2091,28 @@ Results: suite 589 pass, the same 2 fail (the two large assemblies' volumes); re
 part of 2,540 differs (c1_38: same shape, its volume integrated from another reference line,
 5e-7; recorded); blend check 94 right, 8 known differences as recorded; defeaturing 636;
 899,979 bytes: 21 under the target, so the next feature has to be paid for with size work.
+
+## Size pass (23 December 2026): 899,979 -> 747,930 bytes, same results
+
+- **Source** (about 53 KB): repeated pieces became functions with a name (`topo`: holds, only,
+  ids, each_use, edges_at, over_faces; `geom`: nearest, normal_near; `math`: boxes, toward,
+  square_part, common_point), and long iterator chains, which the compiler builds anew at every
+  use, plain loops where a chain cost more than it said.
+- **Build step `tools/share.mjs`**, after wasm-opt: machine code that occurs several times
+  becomes one function and a call at each place (the compiler puts small functions inline
+  hundreds of times). Exact: the same instructions run in the same order on the same values.
+  It is in `tools/shrink/`: wasm (read and write a module), flow (which locals are still
+  needed), profile (how often each place runs, on the samples of `tools/workload.mjs`), share.
+  Places that run often are left alone (`MOST_RUNS`): without this it cost up to a third of
+  the speed. `tools/pool.mjs` still shares the constants.
+- Consequence: a new feature adds less than its raw code. When a new kind of work is added,
+  add a sample to `workload.mjs`, or its hot loops may get calls put into them.
+- For profiling and size attribution use `dist/nano.names.wasm` (before sharing, so its sum is
+  larger than what is shipped).
+- `tools/outputs.mjs old.wasm new.wasm`: bit-exact comparison of files, meshes, masses,
+  queries, sketches; `tools/fingerprint.mjs` for thousands of parts.
+
+Results, against the build before: 5,641 saved parts and blends and 1,525 other outputs equal
+to the last bit; 2,128 repairs of damaged files the same; regression 0 of 2,540 differ; suite
+589 pass, the same 2 fail; blend check as before. CPU time: STEP import +3%, fillets +0.3%.
+Gzip 421 -> 391 KB. The build takes 5 minutes (was 2.5).

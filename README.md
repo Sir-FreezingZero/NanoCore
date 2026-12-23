@@ -2,7 +2,7 @@
 
 A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
 WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
-declarations, is **900 KB** (421 KB gzipped). It runs in any browser or in Node, with no
+declarations, is **748 KB** (391 KB gzipped). It runs in any browser or in Node, with no
 dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
 chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
 mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
@@ -251,6 +251,8 @@ Requirements:
 | `tools/deploy_check.sh` | Checks the npm package the way an app uses it |
 | `tools/regress.sh` | Rebuilds every random and battery part with the current build and compares with recorded results (`tests/baselines/values.json`; only `--accept` changes them) |
 | `node tools/fingerprint.mjs new.json old.json` | Compares two builds bit for bit (`WASM=` picks the build): for a change that should not change any result, such as a clean-up |
+| `node tools/outputs.mjs old.wasm new.wasm` | The same for files, meshes, volumes, queries and sketches (samples in `tools/workload.mjs`) |
+| `tools/share.mjs`, `tools/pool.mjs` | Build steps after wasm-opt that make the code smaller without changing it: repeated code as functions, repeated constants as globals |
 | `node tools/blend_check.mjs` | Single fillets and chamfers on random CAD-like parts against OCCT's volumes, with the known differences listed |
 | `python3 tools/size.py` | Reports package and per-module sizes against the budget |
 | `RUSTC_BOOTSTRAP=1 cargo test --release` | Native tests only |
@@ -266,7 +268,7 @@ Requirements:
 
 | Path | Contents |
 |---|---|
-| `src/` | The kernel, about 24,000 lines of Rust. Largest modules: STEP reader, Booleans, blends, intersections, offsets, meshing, the wasm API |
+| `src/` | The kernel, about 32,000 lines of Rust. Largest modules: STEP reader, Booleans, blends, intersections, offsets, meshing, the wasm API |
 | `js/` | The JavaScript glue and TypeScript declarations |
 | `dist/` | The built package, ready to ship |
 | `tests/` | Native tests (`m1`–`m10`), JavaScript tests (`tests/js`), test parts (`tests/parts`), STEP models (`tests/models`, with their licences) |

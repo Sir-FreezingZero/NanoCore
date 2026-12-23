@@ -16,7 +16,7 @@ number here can be measured again.
 
 ## Where Nano is better
 
-- **Size: 898 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
+- **Size: 748 KB against 65.9 MB.** The OCCT libraries that do the same job (modelling,
   meshing, STEP) are 18 shared libraries; Nano is one file. Gzipped, as a browser
   downloads it: 413 KB against 17.9 MB.
 - **Start-up:** loading the library takes 22 ms against 791 ms; a whole process that
