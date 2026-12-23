@@ -37,9 +37,9 @@ mkdir -p reports
   echo
   echo "== batteries against OCCT: everyday, free-form, features, corners, realistic parts, blends (tools/*_defs.json)"
   for d in everyday freeform features corners realistic blends workflows; do
-    mkdir -p target/fuzz/bat_$d
-    node tools/fuzz_run.mjs tools/${d}_defs.json target/fuzz/bat_$d >/dev/null 2>&1
-    echo "$d: $(python3 tools/occt_fuzz.py tools/${d}_defs.json target/fuzz/bat_$d 2>/dev/null | tail -n 1)"
+    mkdir -p target/battery/$d
+    node tools/fuzz_run.mjs tools/${d}_defs.json target/battery/$d >/dev/null 2>&1
+    echo "$d: $(python3 tools/occt_fuzz.py tools/${d}_defs.json target/battery/$d 2>/dev/null | tail -n 1)"
   done
   echo
   echo "== single blends on random CAD-like parts against OCCT (tools/blend_check.mjs)"

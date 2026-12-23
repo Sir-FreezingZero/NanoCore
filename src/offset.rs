@@ -1007,7 +1007,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     let outer_sh: Vec<S> = st.kids(solid.fwd()).to_vec();
     let inner_sh: Vec<S> = st.kids(inner.fwd()).to_vec();
     if outer_sh.len() != 1 || inner_sh.len() != 1 {
-        { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 301; } return Ok(None); }
+        return Ok(None);
     }
     let (osh, ish) = (outer_sh[0].xor(solid.rev()), inner_sh[0].xor(inner.rev()));
     let ofs: Vec<S> = st.kids(osh.fwd()).iter().map(|f| f.xor(osh.rev())).collect();
@@ -1023,7 +1023,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
         let s = st.f[rf.i()].s;
         let im: Vec<S> = ifs.iter().copied().filter(|f| st.f[f.i()].s == s).collect();
         if im.len() != 1 || im[0].rev() != rf.rev() || st.kids(im[0].fwd()).len() != st.kids(rf.fwd()).len() {
-            { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 302; } return Ok(None); }
+            return Ok(None);
         }
         // every edge of the opening convex (its neighbours move in away from it, so the
         // image lies within it)
@@ -1040,7 +1040,7 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
         let ea = st.explore(a.0, Kind::Edge);
         for b in &pairs[i + 1..] {
             if st.explore(b.0, Kind::Edge).iter().any(|x| ea.iter().any(|y| y.idx() == x.idx())) {
-                { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 303; } return Ok(None); }
+                return Ok(None);
             }
         }
     }
@@ -1087,11 +1087,11 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     for &(_, _, rim) in &rims {
         let ls = mass::uv_loops(st, rim, 4)?;
         if ls.len() != 2 || !(area(&ls[0]) > 0.0) || !(area(&ls[1]) < 0.0) || ls[1].iter().any(|q| mass::winding_uv(&ls[..1], *q) == 0) {
-            { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 305; } return Ok(None); }
+            return Ok(None);
         }
     }
     if !st.check(out).ok() {
-        { #[cfg(feature = "debug")] unsafe { crate::blend::WHY = 304; } return Ok(None); }
+        return Ok(None);
     }
     // history as the Boolean's: each opening and its image went into its rims
     let op = st.op_begin(20 + Op::Cut as u16, &0.0f64.to_le_bytes(), &[solid, inner]);

@@ -97,3 +97,30 @@ pub fn fail<T>(code: Code, entity: u32, info: f64) -> Result<T, Error> {
 pub static mut LOC: (u32, u32) = (0, 0);
 
 pub type R<T> = Result<T, Error>;
+
+/// Not for this method: the caller goes on to a more general one, so the error itself is
+/// never shown.
+#[inline]
+#[cfg_attr(feature = "debug", track_caller)]
+pub fn decline<T>() -> R<T> {
+    #[cfg(feature = "debug")]
+    return fail(Code::Unsupported, NONE, 0.0);
+    #[cfg(not(feature = "debug"))]
+    Err(DECLINED)
+}
+
+#[cfg(not(feature = "debug"))]
+const DECLINED: Error = match NonZeroU64::new((Code::Unsupported as u64) << 32 | NONE as u64) {
+    Some(w) => Error(w),
+    None => unreachable!(),
+};
+
+/// The value, or `decline`.
+#[inline]
+#[cfg_attr(feature = "debug", track_caller)]
+pub fn or_decline<T>(x: Option<T>) -> R<T> {
+    match x {
+        Some(x) => Ok(x),
+        None => decline(),
+    }
+}

@@ -1,13 +1,36 @@
-# Compares two values.json files of fuzz_run.mjs: python3 tools/regress.py new.json baseline.json
-import json,sys
-n=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2]))
-same=0
-for k in n:
-    if k not in b: continue
-    a,c=n[k],b[k]
-    def f(x): return x.get('error') or f"v{x.get('volume',0):.10g} a{x.get('area',0):.10g} F{x.get('faces')} valid{x.get('valid')}"
-    if ('error' in a)!=('error' in c) or a.get('valid')!=c.get('valid') or a.get('faces')!=c.get('faces') or \
-       ('volume' in a and abs(a['volume']-c['volume'])>1e-9*abs(c['volume'])+1e-9) or ('area' in a and abs(a['area']-c['area'])>1e-8*abs(c['area'])):
-        print(k,'NEW',f(a),'| OLD',f(c))
-    else: same+=1
-print('same',same)
+"""Results of tools/regress.sh against the recorded ones. Usage: regress.py OUTDIR RECORDS [--accept]"""
+import json, os, sys
+
+out, records = sys.argv[1:3]
+
+
+def brief(v):
+    """What is recorded of one part: its error, or validity, faces, volume and area."""
+    return v["error"] if "error" in v else [v["valid"], v["faces"], v["volume"], v["area"]]
+
+
+def same(new, old):
+    if isinstance(new, str) or isinstance(old, str):
+        # (which entity an error names is no matter)
+        return isinstance(new, str) and isinstance(old, str)
+    return new[:2] == old[:2] and abs(new[2] - old[2]) <= 1e-9 * abs(old[2]) + 1e-9 and abs(new[3] - old[3]) <= 1e-8 * abs(old[3])
+
+
+old = json.load(open(records)) if os.path.exists(records) else {}
+new = {}
+for line in open(os.path.join(out, "sets")):
+    name = line.split()[0]
+    values = json.load(open(os.path.join(out, name, "values.json")))
+    new[name] = {part: brief(v) for part, v in values.items()}
+differ = 0
+for name, parts in new.items():
+    was = old.get(name, {})
+    bad = [p for p in sorted(set(parts) | set(was)) if p not in parts or p not in was or not same(parts[p], was[p])]
+    for p in bad:
+        print(p, "NEW", parts.get(p, "missing"), "| OLD", was.get(p, "missing"))
+    print(f"== {name}: {len(parts) - len([p for p in bad if p in parts])} same")
+    differ += len(bad)
+if "--accept" in sys.argv:
+    json.dump(new, open(records, "w"), separators=(",", ":"))
+    print("recorded")
+print("differ:", differ)

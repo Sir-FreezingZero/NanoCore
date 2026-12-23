@@ -1188,9 +1188,10 @@ pub extern "C" fn nk_fillet_var(solid: u32, e: u32, r0: f64, r1: f64, law: u32) 
     ret(guard().and_then(|_| fillet_var(k(), S(solid), S(e), r0, r1, if law == 1 { Law::Occt } else { Law::Linear })))
 }
 
-/// Diagnostics (feature "debug" only): why the last direct blend declined.
+/// Diagnostics (feature "debug" only): where the last error was made (line; file, by the
+/// length of its path and a letter of it).
 #[cfg(feature = "debug")]
 #[no_mangle]
 pub extern "C" fn nk_dbg(k: u32, _x: u32) -> u32 {
-    unsafe { if k == 0 { crate::blend::WHY } else if k == 5 { crate::err::LOC.0 } else if k == 6 { crate::err::LOC.1 } else { (crate::blend::WHYX[(k - 1) as usize] * 1000.0) as u64 as u32 } }
+    unsafe { if k == 5 { crate::err::LOC.0 } else { crate::err::LOC.1 } }
 }
