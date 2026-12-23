@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential check of random parts (tools/fuzz_gen.py) against OCCT. Builds every
-part in OCCT with the step builder of tools/occt_parts.py (in worker processes, 120 s
-each) and sorts the kernel's results (DIR/values.json from tools/fuzz_run.mjs):
+part in OCCT with the step builder of tools/occt_parts.py (each in a process of its
+own, 60 s) and sorts the kernel's results (DIR/values.json from tools/fuzz_run.mjs):
 
   ok        both valid, same solid count, volume and area within 1e-6 relative (2e-5
             where OCCT's result has a fillet's B-spline faces: its approximation)
@@ -146,6 +146,28 @@ def referee(steps, kvol, ovol):
     return kin and not oin, est
 
 
+def _child(q, fn, args):
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+    q.send(fn(*args))
+    q.close()
+
+
+def alone(fn, args, limit):
+    """fn(*args) in a process of its own (OCCT can crash or hang inside C++)."""
+    a, b = mp.Pipe(False)
+    pr = mp.Process(target=_child, args=(b, fn, args))
+    pr.start()
+    b.close()
+    try:
+        r = a.recv() if a.poll(limit) else {"error": "timeout"}
+    except EOFError:
+        r = {"error": "OCCT crashed"}
+    if pr.is_alive():
+        pr.kill()
+    pr.join()
+    return r
+
+
 def main():
     defs = json.load(open(sys.argv[1]))
     d = sys.argv[2]
@@ -153,15 +175,13 @@ def main():
     vals = json.load(open(os.path.join(d, "values.json")))
     cases = [x for x in defs if (not only or x["name"] in only) and x["name"] in vals]
     tally = {"ok": 0, "empty": 0, "occt-bad": 0, "gap": 0, "FAIL": 0}
-    fails = []
-    with mp.Pool(2, maxtasksperchild=20) as pool:
-        jobs = [(c, pool.apply_async(occt_case, (c["steps"],))) for c in cases]
+    fails, classes = [], {}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [(c, pool.submit(alone, occt_case, (c["steps"],), 60)) for c in cases]
         for c, j in jobs:
             n, kv = c["name"], vals[c["name"]]
-            try:
-                o = j.get(timeout=120)
-            except mp.TimeoutError:
-                o = {"error": "timeout"}
+            o = j.result()
             if "error" not in kv and not kv["valid"]:
                 # an invalid result is the kernel's fault whatever OCCT does
                 cls, why = "FAIL", f"kernel result invalid: {kv['first']}"
@@ -190,21 +210,21 @@ def main():
             # a volume disagreement with a valid kernel result: an independent estimate
             # decides whose volume is wrong
             if cls == "FAIL" and "error" not in kv and kv.get("valid") and (o.get("empty") or ("volume" in o and "OCCT" not in why and why.startswith("volume")) or ("volume" in o and why.startswith("solids") and abs(kv["volume"] - o["volume"]) > 1e-6 * abs(o["volume"]))):
-                # (in a worker: the main process never loads OCCT, so the pool's forks stay safe)
-                try:
-                    side, est = pool.apply_async(referee, (c["steps"], kv["volume"], 0.0 if o.get("empty") else o["volume"])).get(timeout=600)
-                except mp.TimeoutError:
-                    side, est = None, None
+                r = alone(referee, (c["steps"], kv["volume"], 0.0 if o.get("empty") else o["volume"]), 600)
+                side, est = (None, None) if isinstance(r, dict) else r
                 if side:
                     cls, why = "occt-bad", f"{why}; Monte Carlo {est:.2f} sides with the kernel"
                 elif est is not None:
                     why = f"{why}; Monte Carlo {est:.2f}"
             tally[cls] += 1
+            classes[n] = [cls, why, kv.get("error"), "error" in o or not o.get("valid", True)]
             if cls in ("FAIL", "gap"):
                 fails.append((n, cls, why))
             if cls in ("FAIL", "gap") or "Monte Carlo" in why:
                 print(f"{cls:5} {n:12} {c['kind']:5} {why}", flush=True)
     print(" ".join(f"{k} {v}" for k, v in tally.items()))
+    # (all classes: with the kernel's own error, and whether OCCT gave nothing usable)
+    json.dump(classes, open(os.path.join(d, "classes.json"), "w"), indent=0)
     json.dump(fails, open(os.path.join(d, "fails.json"), "w"), indent=1)
 
 

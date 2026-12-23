@@ -14,7 +14,7 @@ use crate::topo::{Kind, Report, Store, S};
 use alloc::vec::Vec;
 
 /// Signed area of a closed uv polyline.
-fn area2(l: &[V2]) -> f64 {
+pub(crate) fn area2(l: &[V2]) -> f64 {
     let mut a = 0.0;
     for i in 0..l.len() {
         let (p, q) = (l[i], l[(i + 1) % l.len()]);
@@ -103,15 +103,9 @@ pub fn check(st: &Store, root: S) -> Report {
             }
         }
         let mut crossings = 0u32;
-        for (_, v, d, et) in face_crossings(st, f, &us) {
-            let tv = 4.0 * (st.tol.eff(st.v[v as usize].tol) + et);
-            if d > tv {
-                crossings += 1;
-                r.note(Code::SelfIntersect, f.fwd().0, d);
-                if crossings > 8 {
-                    break;
-                }
-            }
+        for d in crossed(st, f, &us).take(9) {
+            crossings += 1;
+            r.note(Code::SelfIntersect, f.fwd().0, d);
         }
         r.self_intersections += crossings;
         if let Ok(loops) = mass::uv_loops(st, f, 2) {
@@ -125,6 +119,12 @@ pub fn check(st: &Store, root: S) -> Report {
         }
     }
     r
+}
+
+/// Crossings of a face's edges beyond what the tolerances explain, each by its distance
+/// from the nearest vertex.
+pub fn crossed<'a>(st: &'a Store, f: S, us: &[mass::Use]) -> impl Iterator<Item = f64> + 'a {
+    face_crossings(st, f, us).into_iter().filter(|(_, v, d, et)| *d > 4.0 * (st.tol.eff(st.v[*v as usize].tol) + et)).map(|x| x.2)
 }
 
 /// Points where a face's wires cross in (u, v) away from the uses' end points, each with
@@ -297,7 +297,9 @@ fn coincide(st: &Store, a: &mass::Use, ta: f64, b: &mass::Use, tb: f64) -> bool 
     let mut at: Option<(u32, f64, f64)> = None;
     for (ka, va) in ea.v.iter().enumerate() {
         for (kb, vb) in eb.v.iter().enumerate() {
-            if va == vb && at.map_or(true, |x| abs(ea.t[ka] - ta) < abs(x.1 - ta)) {
+            // (or two vertices at one point, where loops touch)
+            let one = va == vb || dist(st.v[*va as usize].p, st.v[*vb as usize].p) <= st.tol.eff(st.v[*va as usize].tol) + st.tol.eff(st.v[*vb as usize].tol);
+            if one && at.map_or(true, |x| abs(ea.t[ka] - ta) < abs(x.1 - ta)) {
                 at = Some((*va, ea.t[ka], eb.t[kb]));
             }
         }

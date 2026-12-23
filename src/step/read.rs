@@ -24,6 +24,9 @@ use crate::topo::{IdMap, Kind, Store, S};
 use crate::xform::{self, Tr};
 use alloc::vec::Vec;
 
+/// How much of the kernel's tolerance a spline may be off a line or a plane to be read as one.
+const FLAT: f64 = 0.1;
+
 pub struct Reader<'a, 'b> {
     p: &'a P21<'a>,
     pub st: &'b mut Store,
@@ -65,6 +68,8 @@ pub struct Reader<'a, 'b> {
     want_split: Vec<(S, f64, f64)>,
     /// whether assembly may still ask for splits (bounded retries)
     split_ok: bool,
+    /// vertex id -> the vertex at the same point it is read as (see `import`)
+    weld: IdMap,
     /// edge index -> number of oriented uses in the current shell
     euse: IdMap,
 }
@@ -94,7 +99,7 @@ fn perr(id: u32) -> Error {
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, turned: None, unsaid: Vec::new(), lone: Vec::new(), tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, euse: IdMap::new(16) }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, turned: None, unsaid: Vec::new(), lone: Vec::new(), tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, weld: IdMap::new(16), euse: IdMap::new(16) }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -378,12 +383,54 @@ impl<'a, 'b> Reader<'a, 'b> {
                 pts.push(self.pt(p.rf(q))?);
             }
         }
+        // a flat one is read as the plane it is: every later operation knows what to do with
+        // a plane, while a spline could be anything
+        if w.as_ref().map_or(true, |w| w.iter().all(|x| *x > 0.0)) && nu * nv == pts.len() && nu > 1 && nv > 1 {
+            if let Some(f) = crate::geom::flat_net(&pts, nv, FLAT * self.st.tol.lin) {
+                return self.st.g.plane(f);
+            }
+        }
         self.st.g.nurbs_surf([du as u32, dv as u32], [nu as u32, nv as u32], &pts, w.as_deref(), &ku, &kv).map_err(|x| Error::new(x.code(), id, x.info()))
     }
 
     // ------------------------------------------------------------ edges
 
     /// Parameter of point q on curve c (closest point within the curve's domain).
+    /// The piece between p and q of a hyperbola or parabola, as the rational quadratic it
+    /// is; None for any other curve.
+    fn open_conic(&mut self, id: u32, p0: V3, p1: V3) -> R<Option<u32>> {
+        let mut id = id;
+        while matches!(self.nm(id), b"SURFACE_CURVE" | b"SEAM_CURVE" | b"BOUNDED_SURFACE_CURVE" | b"TRIMMED_CURVE") {
+            id = self.p.rf(&self.args(id)?[1]);
+        }
+        let hyp = match self.nm(id) {
+            b"HYPERBOLA" => true,
+            b"PARABOLA" => false,
+            _ => return Ok(None),
+        };
+        let p = self.p;
+        let a = self.args(id)?;
+        let f = self.ax3(p.rf(&a[1]))?;
+        let ra = p.num(&a[2]) * self.lu();
+        let rb = if hyp { p.num(&a[3]) * self.lu() } else { 2.0 * ra };
+        // (a cosh t, b sinh t), or (f t^2, 2 f t), at a point's height off the axis
+        let at = |q: V3| {
+            let y = f.to_local(q)[1] / rb;
+            if hyp { let r = abs(y); let t = ln(r + sqrt(1.0 + r * r)); if y < 0.0 { -t } else { t } } else { y }
+        };
+        let (s, t) = (at(p0), at(p1));
+        let (s, t) = (min(s, t), max(s, t));
+        // the middle control point: where the tangents at the ends meet
+        let (m, h) = (0.5 * (s + t), 0.5 * (t - s));
+        let ch = |x: f64| 0.5 * (exp(x) + exp(-x));
+        let sh = |x: f64| 0.5 * (exp(x) - exp(-x));
+        let w = if hyp { ch(h) } else { 1.0 };
+        let pt = |x: f64| if hyp { [ra * ch(x), rb * sh(x), 0.0] } else { [ra * x * x, rb * x, 0.0] };
+        let mid = if hyp { scale(pt(m), 1.0 / w) } else { [ra * s * t, rb * m, 0.0] };
+        let c = [pt(s), mid, pt(t)].map(|q| f.to_world(q));
+        Ok(Some(self.st.g.nurbs_curve(2, &c, Some(&[1.0, w, 1.0]), &crate::geom::bezier_knots(3))?))
+    }
+
     fn param(&self, c: u32, q: V3) -> f64 {
         let g = &self.st.g;
         match &g.curves[c as usize] {
@@ -415,11 +462,38 @@ impl<'a, 'b> Reader<'a, 'b> {
         if let Some(v) = self.cached(id) {
             return Ok(S(v));
         }
+        if let Some(x) = self.weld.get(id) {
+            return self.vertex(x);
+        }
         let a = self.args(id)?;
         let q = self.pt(self.p.rf(&a[1]))?;
         let v = self.st.vertex(q, 0.0)?;
         self.cache.insert(id, v.0);
         Ok(v)
+    }
+
+    /// Vertices at one point (within tolerance) to be read as one.
+    fn weld(&mut self) -> R<()> {
+        let mut at: Vec<(V3, u32)> = Vec::new();
+        for e in &self.p.ents {
+            if self.p.name(e) == b"VERTEX_POINT" {
+                let q = self.pt(self.p.rf(&self.p.args(e)[1]))?;
+                at.push((q, e.id));
+            }
+        }
+        let tol = self.st.tol.lin;
+        crate::math::sort_by(&mut at, |a, b| a.0[0] < b.0[0]);
+        for i in 0..at.len() {
+            let mut j = i;
+            while j > 0 && at[i].0[0] - at[j - 1].0[0] <= tol {
+                j -= 1;
+                if dist(at[i].0, at[j].0) <= tol {
+                    self.weld.insert(at[i].1, self.weld.get(at[j].1).unwrap_or(at[j].1));
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn raise_vtol(&mut self, v: S, d: f64) {
@@ -435,10 +509,24 @@ impl<'a, 'b> Reader<'a, 'b> {
         let a = self.args(id)?;
         let p = self.p;
         let (vs, ve) = (self.vertex(p.rf(&a[1]))?, self.vertex(p.rf(&a[2]))?);
-        let c = self.curve(p.rf(&a[3]))?;
         let same = p.flag(&a[4]);
         let (v0, v1) = if same { (vs, ve) } else { (ve, vs) };
         let (p0, p1) = (self.st.v[v0.i()].p, self.st.v[v1.i()].p);
+        let c = match self.open_conic(p.rf(&a[3]), p0, p1)? {
+            Some(c) => c,
+            None => self.curve(p.rf(&a[3]))?,
+        };
+        // a spline that is a straight line is read as one (see `bspline_surface`)
+        let c = match self.st.g.curves[c as usize] {
+            Curve::Nurbs(h) => {
+                let q: Vec<V3> = self.st.g.reals[h.cps()..][..3 * h.n[0] as usize].chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+                match crate::geom::straight_net(&q, FLAT * self.st.tol.lin) {
+                    Some(d) => self.st.g.line(q[0], d)?,
+                    None => c,
+                }
+            }
+            _ => c,
+        };
         let mut t0 = self.param(c, p0);
         let mut t1 = self.param(c, p1);
         let per = self.period(c);
@@ -2623,26 +2711,45 @@ impl<'a, 'b> Reader<'a, 'b> {
                 continue;
             }
             let us = uses(self.st, f);
-            let (mut same, mut opp) = (0, 0);
-            for &(e, d) in &us {
-                if us.iter().filter(|x| x.0 == e).count() > 1 {
-                    continue; // a seam of this face
+            let ws: Vec<S> = self.st.kids(f.fwd()).to_vec();
+            // per loop: uses that run as a neighbour's, and against it
+            let mut votes = alloc::vec![(0, 0); ws.len()];
+            let mut n = 0;
+            for (w, v) in ws.iter().zip(votes.iter_mut()) {
+                for &(e, d) in &us[n..n + self.st.kids(*w).len()] {
+                    if us.iter().filter(|x| x.0 == e).count() > 1 {
+                        continue; // a seam of this face
+                    }
+                    let k = crate::math::lower_bound(&by_edge, (e as u64) << 32);
+                    for x in by_edge[k..].iter().take_while(|x| (*x >> 32) as u32 == e) {
+                        if (x & 1 != 0) == d { v.0 += 1 } else { v.1 += 1 }
+                    }
                 }
-                let k = crate::math::lower_bound(&by_edge, (e as u64) << 32);
-                for x in by_edge[k..].iter().take_while(|x| (*x >> 32) as u32 == e) {
-                    if (x & 1 != 0) == d { same += 1 } else { opp += 1 }
-                }
+                n += self.st.kids(*w).len();
             }
-            if sure.map_or(same == 0 || opp > 0, |t| t[i].is_some()) {
+            if sure.map_or(votes.iter().all(|v| v.0 == 0 || v.1 > 0), |t| t[i].is_some()) {
                 continue;
             }
-            // reverse every loop; a seam's two pcurves trade uses
+            // reverse every loop (only the wrong ones, where the neighbours say that others
+            // are right: a face's outline can be mirrored and its holes not); a seam's two
+            // pcurves trade uses
+            let some = sure.is_none() && votes.iter().any(|v| v.1 > 0);
             let s = self.st.f[f.i()].s;
-            let mut ws = Vec::new();
-            for &w in self.st.kids(f.fwd()).to_vec().iter() {
+            let mut us = us;
+            let mut out_ws = Vec::new();
+            n = 0;
+            for (&w, v) in ws.iter().zip(&votes) {
+                let l = self.st.kids(w).len();
+                if some && (v.0 == 0 || v.1 > 0) {
+                    out_ws.push(w);
+                    us.drain(n..n + l);
+                    continue;
+                }
+                n += l;
                 let es: Vec<S> = self.st.kids(w).iter().rev().map(|e| e.flip()).collect();
-                ws.push(self.st.wire(&es)?);
+                out_ws.push(self.st.wire(&es)?);
             }
+            let mut ws = out_ws;
             let mut done = Vec::new();
             for &(e, _) in &us {
                 if done.contains(&e) || us.iter().filter(|x| x.0 == e).count() < 2 {
@@ -2657,6 +2764,10 @@ impl<'a, 'b> Reader<'a, 'b> {
                     }
                     k = pc.next;
                 }
+            }
+            // (the outline first)
+            if let Some(k) = ws.iter().position(|w| self.wire_area(s, *w, 64) > 0.0) {
+                ws.swap(0, k);
             }
             let g = self.st.face(s, &ws, self.st.f[f.i()].tol)?;
             self.st.f[g.i()].tag = self.st.f[f.i()].tag;
@@ -3203,8 +3314,21 @@ pub fn compose(a: &Tr, b: &Tr) -> Tr {
 /// Parse and import a STEP file into the store.
 pub fn import(st: &mut Store, src: &[u8]) -> R<S> {
     let p = P21::parse(src)?;
-    let mut r = Reader::new(&p, st);
-    let s = r.run()?;
+    let mark = st.mark();
+    let mut s = Reader::new(&p, st).run();
+    if matches!(&s, Err(e) if matches!(e.code(), Code::Topology | Code::NotClosed)) {
+        // loops that do not close: where a hole just touches an edge some systems write two
+        // vertices at the one point. Read again with those as one.
+        st.rollback(mark)?;
+        let mut r = Reader::new(&p, st);
+        r.weld()?;
+        if let Ok(x) = r.run() {
+            s = Ok(x);
+        } else {
+            st.rollback(mark)?;
+        }
+    }
+    let s = s?;
     crate::pcurve::settle_tol(st, s);
     Ok(s)
 }

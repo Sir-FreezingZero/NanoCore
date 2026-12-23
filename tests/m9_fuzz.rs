@@ -907,22 +907,33 @@ fn hollow_with_oblique_pocket_corners() {
     vol_area(&st, r, 3507.535213390, 7134.023229);
 }
 
-/// A fillet whose contact line would leave its face (a strip narrower than the fillet's
-/// reach) is refused: the fillet would have to overflow onto the next face. (Before: a
-/// fillet built on the strip's plane extended past the solid.)
+/// A fillet wider than one of its faces (a strip) uses the strip up: the fillet's surface
+/// runs out through the strip's far side (OCCT builds it too, rolling the ball on over the
+/// strip's edge there, which takes a little less away). Closed form: the part of the fillet's
+/// section within the strip's width, along the edge.
 #[test]
-fn fillet_overflowing_a_narrow_face_is_refused() {
+fn fillet_overflowing_a_narrow_face() {
     let mut st = Store::new();
     let b = make_box(&mut st, fr([0.; 3], [0., 0., 1.]), 20., 20., 20.).unwrap();
     let s = make_box(&mut st, fr([5., 4., 8.], [0., 0., 1.]), 20., 15.5, 5.).unwrap();
     let a = boolean(&mut st, Op::Cut, &[b, s], 0.0).unwrap();
+    let v0 = mass::props(&st, a).unwrap().volume;
     // the slot's vertical rim edge 0.5 from the block's side
     let es = in_boxes(&st, a, Kind::Edge, &[[19.9, 19.4, 7.9, 20.1, 19.6, 13.1]]);
     assert_eq!(es.len(), 1);
-    let e = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(1.5), &[]).unwrap_err();
-    assert_eq!(e.code(), nano_kernel::err::Code::Unsupported);
-    // within the strip it is built
-    assert!(nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(0.4), &[]).is_ok());
+    let area = |r: f64, w: f64| {
+        let d = r - w;
+        // int over x in [0, w] of r - sqrt(r^2 - (r - x)^2)
+        let f = |u: f64| 0.5 * (u * (r * r - u * u).max(0.0).sqrt() + r * r * (u / r).asin());
+        r * w - (f(r) - f(d))
+    };
+    for (r, w) in [(1.5, 0.5), (0.4, 0.4)] {
+        let x = nano_kernel::blend::blend(&mut st, a, &es, nano_kernel::blend::Blend::Fillet(r), &[]).unwrap();
+        assert!(nano_kernel::valid::check(&st, x).ok());
+        let v = mass::props(&st, x).unwrap().volume;
+        println!("r {r}: removed {:.9} (closed form {:.9})", v0 - v, 5.0 * area(r, w));
+        assert!((v0 - v - 5.0 * area(r, w)).abs() < 1e-9 * v0);
+    }
 }
 
 /// A blend that reaches other geometry is refused: a radius-2 fillet on the outer

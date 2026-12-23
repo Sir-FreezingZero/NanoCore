@@ -662,7 +662,8 @@ fn side_face(
                 (st.g.cone(fr(hgt(q)), rho(q).max(0.0), ang)?, -sg * ed.t[0], sg)
             }
         }
-        Curve::Conic { f, a: ra, b: rb } if ra == rb => {
+        // (an arc about a centre past the axis: no torus has it with its tube the right way)
+        Curve::Conic { f, a: ra, b: rb } if ra == rb && rho(f.o) >= -st.tol.lin => {
             let (rc, hc) = (rho(f.o), hgt(f.o));
             let al = atan2(dot(f.x, a), dot(f.x, x));
             let (sa, ca) = sincos(al);

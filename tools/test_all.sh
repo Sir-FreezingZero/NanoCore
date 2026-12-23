@@ -42,6 +42,9 @@ mkdir -p reports
     echo "$d: $(python3 tools/occt_fuzz.py tools/${d}_defs.json target/fuzz/bat_$d 2>/dev/null | tail -n 1)"
   done
   echo
+  echo "== single blends on random CAD-like parts against OCCT (tools/blend_check.mjs)"
+  node tools/blend_check.mjs
+  echo
   echo "== STEP round trip of the battery parts (tools/step_roundtrip.mjs)"
   node tools/step_roundtrip.mjs tools/{everyday,freeform,features,corners,realistic,blends,workflows}_defs.json | tail -n 1
   echo

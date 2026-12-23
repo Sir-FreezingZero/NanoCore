@@ -397,6 +397,30 @@ impl Geo {
     }
 }
 
+/// The plane a control net (nv points to a row) lies in within `tol`, its normal the way the
+/// surface's own goes; None if it is not flat, or is folded or closed on itself.
+pub fn flat_net(q: &[V3], nv: usize, tol: f64) -> Option<Frame> {
+    use crate::math::{cross, dist, dot, sub};
+    let (n, nu) = (q.len(), q.len() / nv);
+    let (a, b, c, d) = (q[0], q[nv - 1], q[n - nv], q[n - 1]);
+    // (diagonals: also right for a patch with one side shrunk to a point)
+    let f = Frame::new(a, cross(sub(d, a), sub(b, c)), Some(sub(if dist(a, b) > tol { b } else { d }, a)))?;
+    let near = |a: V3, b: V3| dist(a, b) <= tol;
+    if near(a, b) && near(c, d) || near(a, c) && near(b, d) || q.iter().any(|p| abs(dot(sub(*p, a), f.z)) > tol) {
+        return None;
+    }
+    let cell = |i: usize| dot(cross(sub(q[i + nv + 1], q[i]), sub(q[i + 1], q[i + nv])), f.z);
+    (0..nu - 1).all(|i| (0..nv - 1).all(|j| cell(i * nv + j) > -tol * tol)).then_some(f)
+}
+
+/// Do control points run straight from the first to the last, never turning back?
+pub fn straight_net(q: &[V3], tol: f64) -> Option<V3> {
+    use crate::math::{dot, scale, sub, unit};
+    let d = unit(sub(q[q.len() - 1], q[0]), tol)?;
+    let on = |p: &V3| len(sub(sub(*p, q[0]), scale(d, dot(sub(*p, q[0]), d)))) <= tol;
+    (q.iter().all(on) && q.windows(2).all(|w| dot(sub(w[1], w[0]), d) >= 0.0)).then_some(d)
+}
+
 pub fn bezier_knots(n: usize) -> Vec<f64> {
     let mut k = Vec::with_capacity(2 * n);
     k.resize(n, 0.0);

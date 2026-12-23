@@ -8,6 +8,7 @@
 //   ["fillet", SEL, r]  ["chamfer", SEL, d]       on the edges SEL picks
 //   ["hollow", SEL, t]                 shell inward by t, the faces SEL picks open
 //   (SEL.optional: an empty selection skips the step instead of failing)
+//   ["draft", SEL, angle, direction, origin]  the faces SEL picks tilted by angle
 //   ["mirror", point, normal]          p = p fused with its mirror image
 // TOOL:
 //   ["revolve", polygon, axisOrigin, axisDir, angle]  ["loft", [polygon, ...], ruled?]  step ["offset", d]
@@ -15,6 +16,10 @@
 //   ["sphere", r, centre]  ["torus", R, r, centre, axis?]  ["prism", [[x,y,z]...], vector]
 //   ["polar", n, angle, centre, axis, TOOL]  n copies turned by angle about the axis
 //   ["grid", [nx, ny], [dx, dy], TOOL]       nx x ny copies stepped in X and Y
+//   ["extrude", start, SEGS, vector]  ["turn", start, SEGS, axisOrigin, axisDir, angle]
+//       a closed planar profile of lines and arcs; SEGS: ["l", to] or ["a", through, to]
+//   ["sweep", r, dir, start, SEGS]           a round bar of radius r along a path leaving
+//                                            start in direction dir
 //   [TOOL, TOOL, ...]                        several tools
 // SEL: { in: [x0, y0, z0, x1, y1, z1] } the edges (faces) whose bounding box lies in that
 //   box (or in one of a list of such boxes), optionally { minExtent: d } (largest box side at least d) and { maxExtent: d }.
@@ -25,6 +30,17 @@ const perp = (a) => {
   return x.map((q) => q / n);
 };
 const frame = (o, axis = [0, 0, 1]) => ({ origin: o, axis, xDir: perp(axis) });
+
+const path = (k, start, segs, closed) => {
+  const v0 = k.vertex(start), es = [];
+  let v = v0;
+  segs.forEach((g, i) => {
+    const w = closed && i === segs.length - 1 ? v0 : k.vertex(g[g.length - 1]);
+    es.push(g[0] === 'l' ? k.lineEdge(v, w) : k.arc3(v, g[1], w));
+    v = w;
+  });
+  return k.wire(es);
+};
 
 export function tool(k, t) {
   if (Array.isArray(t[0])) return t.flatMap((x) => tool(k, x));
@@ -37,6 +53,12 @@ export function tool(k, t) {
     case 'prism': return [k.extrude(k.planarFace([k.polygon(t[1])]), t[2])];
     case 'revolve': return [k.revolve(k.planarFace([k.polygon(t[1])]), t[2], t[3], t[4])];
     case 'loft': return [k.loft(t[1].map((q) => k.polygon(q)), { ruled: !!t[2], solid: true })];
+    case 'extrude': return [k.extrude(k.planarFace([path(k, t[1], t[2], true)]), t[3])];
+    case 'turn': return [k.revolve(k.planarFace([path(k, t[1], t[2], true)]), t[3], t[4], t[5])];
+    case 'sweep': {
+      const f = frame(t[3], t[2]), v = k.vertex(t[3].map((c, i) => c + t[1] * f.xDir[i]));
+      return [k.sweep(k.planarFace([k.wire([k.edge(k.circle(f, t[1]), 0, 2 * Math.PI, v, v)])]), path(k, t[3], t[4], false))];
+    }
     case 'polar': {
       const base = tool(k, t[5]), out = [];
       for (let i = 0; i < t[1]; i++) for (const s of base) out.push(i ? k.rotate(s, t[3], t[4], i * t[2]) : s);
@@ -72,6 +94,7 @@ export function step(k, p, s) {
     case 'chamfer': { const es = select(k, p, 'edge', s[1]); if (!es.length) { if (s[1].optional) return p; throw new Error('chamfer: no edges selected'); } return k.chamfer(p, es, s[2]); }
     case 'hollow': { const fs = select(k, p, 'face', s[1]); if (!fs.length) { if (s[1].optional) return p; throw new Error('hollow: no faces selected'); } return k.hollow(p, fs, s[2]); }
     case 'mirror': return k.fuse(p, k.mirror(p, s[1], s[2]));
+    case 'draft': { const fs = select(k, p, 'face', s[1]); if (!fs.length) { if (s[1].optional) return p; throw new Error('draft: no faces selected'); } return k.draft(p, fs, s[2], { direction: s[3], origin: s[4] }); }
     case 'offset': return k.offset(p, s[1]);
   }
   throw new Error(`unknown step ${s[0]}`);

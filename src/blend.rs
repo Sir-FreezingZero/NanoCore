@@ -19,7 +19,7 @@
 //! History: each fillet / chamfer face is Generated from its edge; the edge is Deleted;
 //! trimmed faces are Modified.
 
-use crate::boolean::{boolean, in_face, finfo, Op};
+use crate::boolean::{boolean, classify, classify_all, finfo, in_face, interior_uvs, Op};
 use crate::build;
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
@@ -134,14 +134,41 @@ pub(crate) fn frame_at(st: &Store, u: &EUse, e: S, t: f64) -> R<(V3, V3)> {
 /// (a rounded corner's cylinder running into a flat face): the hollow the fill fills ends
 /// there, nothing to fill past it; the wall trims the fill's section where it reaches
 /// past.
-fn tangent_end(st: &Store, uses: &[EUse; 2], e: S, t: f64, n: V3) -> R<bool> {
+fn tangent_end(st: &Store, uses: &[EUse; 2], e: S, t: f64, walls: &[S]) -> R<bool> {
+    let p = eval::curve_pt(&st.g, st.e[e.i()].c, t);
     for u in uses {
         let (no, _) = frame_at(st, u, e, t)?;
-        if abs(dot(no, n)) > 1.0 - 1e-9 {
+        if walls.iter().any(|w| normal_near(st, *w, p).map_or(false, |n| abs(dot(no, n)) > 1.0 - 1e-9)) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether the solid ends at vertex v in a plane face square to the edge, which leaves v
+/// along d.
+fn square_end(st: &Store, solid: S, v: u32, d: V3) -> bool {
+    mass::face_uses(st, solid).iter().any(|f| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if dot(pf.z, d) * (if f.rev() { -1.0 } else { 1.0 }) <= 1e-12 - 1.0) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v))
+}
+
+/// Unit normal of a face's surface at the point nearest p.
+fn normal_near(st: &Store, f: S, p: V3) -> Option<V3> {
+    let s = st.f[f.i()].s;
+    let (u, w, _) = eval::invert(&st.g, s, p, None, [-1e9, 1e9, -1e9, 1e9]);
+    unit(eval::normal(&eval::surf(&st.g, s, u, w)), 1e-300)
+}
+
+/// How far a tool has to go on past vertex v (along d) to be through the walls there, as far
+/// as its section reaches across their slant.
+fn past_walls(st: &Store, walls: &[S], v: u32, d: V3, prof: &[(V2, Option<V2>)], sec: &Sec, rad: f64) -> Option<f64> {
+    let reach = reach_all(prof, sec);
+    let mut l = 2.0 * rad;
+    for w in walls {
+        // (no farther for one nearly along the edge: `reached` sees whether it was enough)
+        let c = abs(dot(normal_near(st, *w, st.v[v as usize].p)?, d)).max(0.1);
+        l = l.max(2.0 * (reach * sqrt(max(0.0, 1.0 - c * c)) / c + rad));
+    }
+    Some(l)
 }
 
 /// Whether edge e of solid is convex (its faces' material angle under 180 degrees),
@@ -167,6 +194,25 @@ struct Sec {
     nout: [V2; 2],
     into: [V2; 2],
     convex: bool,
+    /// the section changes along the edge: this is the one half way, with the faces'
+    /// tangents for traces (counted as revolved: no straight edge)
+    free: bool,
+}
+
+/// The section half way along an edge that has no constant one.
+fn free_section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
+    let ed = st.e[e.i()];
+    let t = 0.5 * (ed.t[0] + ed.t[1]);
+    let (n1, i1) = frame_at(st, &uses[0], e, t)?;
+    let (n2, i2) = frame_at(st, &uses[1], e, t)?;
+    let q = eval::curve(&st.g, ed.c, t);
+    let b = cross(unit(q.d1, 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 0.0))?, i1);
+    let to = |x: V3| [dot(x, i1), dot(x, b)];
+    let into = [to(i1), to(i2)];
+    if abs(into[1][1]) < 1e-6 {
+        return fail(Code::Unsupported, e.0, 0.0);
+    }
+    Ok(Sec { origin: q.p, a: i1, b, revolved: true, e: [0.0; 2], tr: into.map(|d| T2::L([0.0; 2], d)), nout: [to(n1), to(n2)], into, convex: dot(n1, i2) < 0.0, free: true })
 }
 
 fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
@@ -192,7 +238,7 @@ fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
                     _ => return Err(unsup()),
                 };
             }
-            Ok(Sec { origin: p0, a, b, revolved: false, e: [0.0, 0.0], tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex })
+            Ok(Sec { origin: p0, a, b, revolved: false, e: [0.0, 0.0], tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex, free: false })
         }
         Curve::Conic { f, a: ra, b: rb } if abs(ra - rb) < 1e-12 * ra => {
             let z = f.z;
@@ -214,7 +260,7 @@ fn section(st: &Store, e: S, uses: &[EUse; 2]) -> R<Sec> {
                     _ => return Err(unsup()),
                 };
             }
-            Ok(Sec { origin: f.o, a: rad, b: z, revolved: true, e: to2(p0), tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex })
+            Ok(Sec { origin: f.o, a: rad, b: z, revolved: true, e: to2(p0), tr, nout: [u2(dir2(n1)), u2(dir2(n2_))], into: [u2(dir2(i1)), u2(dir2(i2))], convex, free: false })
         }
         _ => Err(unsup()),
     }
@@ -495,19 +541,29 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
     }
     let (edges, refs) = (&es[..], &rs[..]);
     let mark = st.mark();
-    if let (Blend::Fillet(fr), true) = (b, refs.is_empty()) {
-        if let Some(r) = free_form(st, solid, edges, fr, size) {
-            if r.is_err() && !cfg!(feature = "debug") {
-                let _ = st.rollback(mark);
+    if !matches!(b, Blend::Fillet(_)) || refs.is_empty() {
+        if let Some(r) = free_form(st, solid, edges, b, refs, size) {
+            let r = r.and_then(|x| sound(st, solid, edges, x));
+            if r.is_err() {
+                // (edges that end at walls, or go on in others with a constant section)
+                if !cfg!(feature = "debug") {
+                    let _ = st.rollback(mark);
+                }
+                if let Ok(x) = run(st, solid, edges, b, refs, rad, 0).and_then(|x| sound(st, solid, edges, x)) {
+                    return Ok(x);
+                }
+                if !cfg!(feature = "debug") {
+                    let _ = st.rollback(mark);
+                }
             }
             return r;
         }
     }
     let r = match (b, refs.is_empty()) {
-        (Blend::Fillet(fr), true) => match apart(st, solid, edges) {
+        (Blend::Fillet(_), true) => match apart(st, solid, edges) {
             Some((free, rest)) => (|| {
                 let geo = curves_of(st, &rest);
-                let r1 = free_form(st, solid, &free, fr, size).unwrap_or_else(|| fail(Code::Unsupported, solid.0, 22.0))?;
+                let r1 = free_form(st, solid, &free, b, &[], size).unwrap_or_else(|| fail(Code::Unsupported, solid.0, 22.0))?;
                 let next = refind(st, r1, &geo, rad);
                 if next.is_empty() {
                     return fail(Code::Unsupported, solid.0, 22.0);
@@ -518,17 +574,39 @@ fn blend_raw(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S]) -> R<S
         },
         _ => sectioned(st, solid, edges, b, refs, rad),
     };
+    let r = r.and_then(|x| sound(st, solid, edges, x));
     if r.is_err() && !cfg!(feature = "debug") {
         let _ = st.rollback(mark);
     }
     r
 }
 
+/// The solid a blend made, if the edges are gone and the edges of no new face cross (the
+/// blend ran into others it does not know of).
+fn sound(st: &Store, solid: S, edges: &[S], r: S) -> R<S> {
+    let there = st.explore(r, Kind::Edge);
+    if let Some(e) = edges.iter().find(|e| there.iter().any(|x| st.e[x.i()].tag == st.e[e.i()].tag)) {
+        return fail(Code::Unsupported, e.0, 8.0);
+    }
+    let old: Vec<u32> = st.explore(solid, Kind::Face).iter().map(|f| f.idx()).collect();
+    for f in st.explore(r, Kind::Face) {
+        if !old.contains(&f.idx()) {
+            let us = mass::uses(st, f)?;
+            if let Some(d) = crate::valid::crossed(st, f, &us).next() {
+                return fail(Code::SelfIntersect, f.0, d);
+            }
+        }
+    }
+    Ok(r)
+}
+
 /// Edges with a constant section (straight, or circles about an axis of their faces):
 /// rounded by sweeping that section, two kinds of edges meeting at corners in stages.
 fn sectioned(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64) -> R<S> {
     if let Some(r) = direct(st, solid, edges, b, refs, 0) {
-        return Ok(r);
+        if sound(st, solid, edges, r).is_ok() {
+            return Ok(r);
+        }
     }
     match stages(st, solid, edges, refs, b) {
         Some(first) => staged(st, solid, edges, &first, b, rad),
@@ -703,7 +781,7 @@ fn isolated_rim(st: &mut Store, cur: S, e: S, b: Blend, rf: Option<S>) -> R<Opti
     let vat = |st: &Store, p: V3| tv_.iter().copied().find(|x| dist(st.v[x.i()].p, p) <= 1e3 * tol);
     let (Some(vq0), Some(vq1)) = (vat(st, pk[0]), vat(st, pk[1])) else { no!(218) };
     let te: Vec<S> = st.explore(tool, Kind::Edge);
-    let circ = |st: &Store, w: S| te.iter().copied().find(|x| { let xv = st.e[x.i()].v; xv[0] == w.idx() && xv[1] == w.idx() && matches!(st.g.curves[st.e[x.i()].c as usize], Curve::Conic { .. }) });
+    let circ = |st: &Store, w: S| te.iter().copied().find(|x| { let xv = st.e[x.i()].v; xv[0] == w.idx() && xv[1] == w.idx() && st.e[x.i()].c != NONE && matches!(st.g.curves[st.e[x.i()].c as usize], Curve::Conic { .. }) });
     let (Some(c0), Some(c1)) = (circ(st, vq0), circ(st, vq1)) else { no!(219) };
     let cc = [c0, c1];
     let Some(bf) = mass::face_uses(st, tool).into_iter().find(|f| { let es = st.explore(*f, Kind::Edge); es.iter().any(|x| x.idx() == c0.idx()) && es.iter().any(|x| x.idx() == c1.idx()) }) else { no!(220) };
@@ -2416,7 +2494,7 @@ fn refind(st: &Store, solid: S, geo: &[(u32, [f64; 2])], rad: f64) -> Vec<S> {
 /// Fillets along free-form edges (neither straight nor circles with a constant section):
 /// when every treated edge is one, each closed chain of them between two faces is rounded
 /// by the rolling ball (crate::rollball). None when the selection is not of that kind.
-fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64, size: f64) -> Option<R<S>> {
+fn free_form(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], size: f64) -> Option<R<S>> {
     let grown = tangent_chains(st, solid, edges).ok()?;
     let free = |st: &Store, sol: S, e: S| edge_faces(st, sol, e).and_then(|u| section(st, e.fwd(), &u)).map_or(true, |_| false);
     if !crate::rollball::FORCE.load(core::sync::atomic::Ordering::Relaxed) && !grown.iter().all(|e| free(st, solid, *e)) {
@@ -2455,10 +2533,22 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64, size: f64) -> Option
         }
         comps.push(comp);
     }
+    // (a chamfer's loops only: an open chain is cut with tools)
+    let round = |st: &Store, c: &Vec<S>| {
+        let vs: Vec<u32> = c.iter().flat_map(|e| st.e[e.i()].v).collect();
+        vs.iter().all(|v| vs.iter().filter(|x| *x == v).count() == 2)
+    };
+    if !matches!(b, Blend::Fillet(_)) && !comps.iter().all(|c| round(st, c)) {
+        return None;
+    }
     let mut cur = solid;
     for comp in comps {
         let r_ = (|| {
-            let uses = edge_faces(st, cur, comp[0])?;
+            let mut uses = edge_faces(st, cur, comp[0])?;
+            // (the face the first distance is on first)
+            if edges.iter().zip(refs).any(|(e, f)| f.idx() == uses[1].f.idx() && comp.iter().any(|c| c.idx() == e.idx())) {
+                uses.swap(0, 1);
+            }
             for e in &comp {
                 let u = edge_faces(st, cur, *e)?;
                 let same = |a: &EUse| uses.iter().any(|b| b.f.idx() == a.f.idx());
@@ -2466,7 +2556,7 @@ fn free_form(st: &mut Store, solid: S, edges: &[S], r: f64, size: f64) -> Option
                     return fail(Code::Unsupported, e.0, 21.0);
                 }
             }
-            crate::rollball::fillet_loop(st, cur, &comp, r, uses, size)
+            crate::rollball::fillet_loop(st, cur, &comp, b, uses, size)
         })();
         match r_ {
             Ok(s) => cur = s,
@@ -2622,6 +2712,13 @@ fn not_an_edge(st: &Store, solid: S, e: S) -> bool {
     })
 }
 
+/// Unit direction in which edge e leaves its end at parameter t (one of its two).
+fn leaving(st: &Store, e: S, t: f64) -> V3 {
+    let ed = st.e[e.i()];
+    let d = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300).unwrap_or([0.0; 3]);
+    if t == ed.t[0] { d } else { scale(d, -1.0) }
+}
+
 /// The selection grown along tangent chains (as OCCT does): an edge that continues a
 /// selected edge with the same tangent at a shared vertex and borders one of its faces
 /// (or a face on the same surface) is filleted too, so a blend never stops abruptly inside a smooth outline.
@@ -2642,15 +2739,14 @@ fn tangent_chains_from(st: &Store, solid: S, edges: &[S], from: u32) -> R<Vec<S>
         let ed = st.e[e.i()];
         let fe: Vec<u32> = edge_faces(st, solid, e)?.iter().map(|u| u.f.idx()).collect();
         for (end, t) in [(ed.v[0], ed.t[0]), (ed.v[1], ed.t[1])] {
-            let d = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300).unwrap_or([0.0; 3]);
+            let d = leaving(st, e, t);
             for &o in &all {
                 let od = st.e[o.i()];
                 if sel.iter().any(|x| x.idx() == o.idx()) || !od.v.contains(&end) || od.c < from || not_an_edge(st, solid, o) {
                     continue;
                 }
-                let to = if od.v[0] == end { od.t[0] } else { od.t[1] };
-                let dd = unit(eval::curve(&st.g, od.c, to).d1, 1e-300).unwrap_or([0.0; 3]);
-                if abs(abs(dot(d, dd)) - 1.0) > 1e-9 {
+                // (going on, not back: at a cusp two edges leave the vertex the same way)
+                if !(0..2).any(|k| od.v[k] == end && dot(d, leaving(st, o, od.t[k])) <= 1e-9 - 1.0) {
                     continue;
                 }
                 // (or a face continuing one of them: a fuse leaves coplanar faces apart),
@@ -2668,6 +2764,10 @@ fn tangent_chains_from(st: &Store, solid: S, edges: &[S], from: u32) -> R<Vec<S>
 }
 
 fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, from: u32) -> R<S> {
+    let size = {
+        let bb = mass::bbox(st, solid)?;
+        dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]])
+    };
     let grown = tangent_chains_from(st, solid, edges, from)?;
     // in walk order along the chains (each next edge sharing a vertex with the last when
     // one does): the tools' Boolean is then built up along the outline
@@ -2696,7 +2796,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                 return fail(Code::InvalidArg, rf.0, i as f64);
             }
         }
-        let sec = section(st, e.fwd(), &uses)?;
+        let sec = section(st, e.fwd(), &uses).or_else(|_| free_section(st, e.fwd(), &uses))?;
         info.push((e.fwd(), uses, sec));
     }
     // vertices: how many treated edges meet there
@@ -2724,24 +2824,21 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
         // straight pieces of the profile: traces that are lines; the blend segment is a
         // line for chamfers
         let lines = [matches!(sec.tr[0], T2::L(..)), !matches!(b, Blend::Fillet(_)), matches!(sec.tr[1], T2::L(..))];
-        let free = |v: u32| vcount.iter().find(|x| x.0 == v).map_or(1, |x| x.1) < degree(st, v) || vcount.iter().find(|x| x.0 == v).map_or(1, |x| x.1) == 1;
+        let free = ed.v.map(|v| { let n = vcount.iter().find(|x| x.0 == v).map_or(1, |x| x.1); n < degree(st, v) || n == 1 });
         // an end where another treated edge continues with the same tangent: the tools
         // meet exactly there (no extension), on the plane normal to the tangent
         let smooth = |st: &Store, v: u32, t: f64| -> bool {
-            let d = unit(eval::curve(&st.g, ed.c, t).d1, 1e-300).unwrap_or([0.0; 3]);
+            let d = leaving(st, *e, t);
             info.iter().any(|(o, _, _)| {
                 let od = st.e[o.i()];
-                o.idx() != e.idx() && od.v.contains(&v) && {
-                    let to = if od.v[0] == v { od.t[0] } else { od.t[1] };
-                    let dd = unit(eval::curve(&st.g, od.c, to).d1, 1e-300).unwrap_or([0.0; 3]);
-                    abs(abs(dot(d, dd)) - 1.0) <= 1e-9
-                }
+                o.idx() != e.idx() && (0..2).any(|k| od.v[k] == v && dot(d, leaving(st, *o, od.t[k])) <= 1e-9 - 1.0)
             })
         };
         let (sm0, sm1) = (smooth(st, ed.v[0], ed.t[0]), smooth(st, ed.v[1], ed.t[1]));
         // each contact line must lie on its face (or on faces joined to it across edges
-        // that are no edges: seams, coplanar faces a Boolean left apart); a face narrower
-        // than the blend's reach would need the blend to overflow it: not supported
+        // that are no edges: seams, coplanar faces a Boolean left apart); where it does
+        // not (a hole in the way, a face narrower than the blend) `reached` decides
+        let mut crosses = false;
         if !sec.revolved {
             let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
             let len_ = ed.t[1] - ed.t[0];
@@ -2778,24 +2875,67 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                         let g = &st.g;
                         let bc = |t: f64| { let x = eval::curve(g, bd.c, t); (x.p, x.d1) };
                         for (t, _, _) in crate::isect::curve_curve(&line, [0.0, len_], &bc, bd.t, tol) {
-                            if t > tol && t < len_ - tol {
-                                return fail(Code::Unsupported, e.0, 6.0);
-                            }
+                            crosses |= t > tol && t < len_ - tol;
                         }
                     }
                 }
-                if !on {
-                    return fail(Code::Unsupported, e.0, 6.0);
-                }
+                crosses |= !on;
             }
         }
-        let tool = if !sec.revolved {
+        // where an end runs into a wall the tool first goes on past it and the wall is
+        // carried on through the blend (`reached`); where that is not to be had, the tool is
+        // trimmed by the wall's surface
+        let mut make = |st: &mut Store, carve: bool, more: f64, past: &mut bool| -> R<S> { let flush = more == 0.0; Ok(if sec.free {
+            if ed.v[0] == ed.v[1] {
+                // round and closed: in two halves
+                let t = 0.5 * (ed.t[0] + ed.t[1]);
+                let mut two = Vec::new();
+                for r in [[ed.t[0], t], [t, ed.t[1]]] {
+                    two.push(crate::rollball::tool(st, *e, r, uses, b, sec.convex, [0.0; 2], size)?);
+                }
+                let ring = merge_chains(st, two)?;
+                if ring.len() > 1 {
+                    return fail(Code::Topology, e.0, 30.0);
+                }
+                ring[0]
+            } else {
+                let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
+                let mut ext = [0.0; 2];
+                let mut trims: Vec<(S, usize, f64)> = Vec::new();
+                for k in 0..2 {
+                    let v = ed.v[k];
+                    if if k == 0 { sm0 } else { sm1 } {
+                        continue;
+                    }
+                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|g| !own.contains(&g.idx()) && st.explore(*g, Kind::Vertex).iter().any(|x| x.idx() == v) && !continues(st, *g, &own)).collect();
+                    if walls.is_empty() {
+                        continue;
+                    }
+                    ext[k] = past_walls(st, &walls, v, leaving(st, *e, ed.t[k]), &prof, sec, rad).ok_or(Error::new(Code::Unsupported, v, 2.0))?;
+                    if !vcount.iter().any(|x| x.0 == v && x.1 > 1) {
+                        *past = true;
+                        if !carve && walls.len() == 1 {
+                            trims.push((walls[0], k, 0.5 * min(1.0, ext[k] / dist(st.v[ed.v[0] as usize].p, st.v[ed.v[1] as usize].p))));
+                        }
+                    }
+                }
+                let mut t = crate::rollball::tool(st, *e, ed.t, uses, b, sec.convex, ext, size)?;
+                // (by the wall's whole surface: an end piece's sections, found anew, would lie
+                // next to the tool's and not on them)
+                for (w, k, z) in trims {
+                    let keep = eval::curve_pt(&st.g, ed.c, ed.t[k] + 0.5 * z * (ed.t[1 - k] - ed.t[k]));
+                    let Some((sd, inside)) = side_of(st, w, keep, eval::curve_pt(&st.g, ed.c, ed.t[k]), 2.0 * size)? else { return fail(Code::Unsupported, ed.v[k], 4.0) };
+                    t = boolean(st, if inside { Op::Common } else { Op::Cut }, &[t, sd], 0.0)?;
+                }
+                t
+            }
+        } else if !sec.revolved {
             let Curve::Line { d, .. } = st.g.curves[ed.c as usize] else { unreachable!() };
             let len_ = ed.t[1] - ed.t[0];
             // free ends are extended through the end face; ends at a corner blend too
             // (the union of the tools is cut); concave tools stop at the edge's ends
-            let ext = if sec.convex { 2.0 * rad } else { 0.0 };
-            let (mut m0, mut m1) = (if sm0 { 0.0 } else if sec.convex || free(ed.v[0]) { ext } else { 0.0 }, if sm1 { 0.0 } else if sec.convex || free(ed.v[1]) { ext } else { 0.0 });
+            let ext = if sec.convex { 2.0 * rad * if flush { 1.0 } else { more } } else { 0.0 };
+            let (mut m0, mut m1) = (if sm0 { 0.0 } else if sec.convex || free[0] { ext } else { 0.0 }, if sm1 { 0.0 } else if sec.convex || free[1] { ext } else { 0.0 });
             // an end where the solid goes on past the edge (the edge stands out of a face
             // there): no extension, which would cut into that material; exact when the
             // face there is normal to the edge, otherwise not supported
@@ -2804,7 +2944,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
             // the far side of the other edge's fillet (vertex, other edge, extension)
             let mut ext_ends: Vec<(u32, usize, f64)> = Vec::new();
             // convex ends on a curved wall: (wall, a point of the edge, the vertex)
-            let mut conv_side: Vec<(S, V3, V3)> = Vec::new();
+            let mut conv_side: Vec<(S, usize)> = Vec::new();
             if sec.convex {
                 let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
                 for (k, m) in [(0usize, &mut m0), (1usize, &mut m1)] {
@@ -2820,6 +2960,10 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                     let wl = sqrt(w[0] * w[0] + w[1] * w[1]).max(1e-300);
                     let bis = add(scale(sec.a, w[0] / wl), scale(sec.b, w[1] / wl));
                     let q = madd(madd(st.v[v as usize].p, out, rad), bis, 0.1 * rad);
+                    if flush && square_end(st, solid, v, scale(out, -1.0)) {
+                        *m = 0.0;
+                        continue;
+                    }
                     if crate::boolean::classify(st, solid, q, st.tol.lin)? != 1 {
                         continue;
                     }
@@ -2850,6 +2994,11 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                         *m = 0.0;
                         continue;
                     }
+                    if carve && others.is_empty() {
+                        *m = past_walls(st, &walls, v, d, &prof, sec, rad).ok_or(Error::new(Code::Unsupported, v, 2.0))?;
+                        *past = true;
+                        continue;
+                    }
                     // one oblique planar wall: the extended tool is trimmed by its plane
                     // (kept on the edge's side), so the blend ends on the wall
                     let planes: Vec<Frame> = walls.iter().filter_map(|f| match st.g.surfs[st.f[f.i()].s as usize] { Surf::Plane { f: pf } => Some(pf), _ => None }).collect();
@@ -2868,8 +3017,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                         }
                         let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
                         *m = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
-                        let inward = if k == 0 { ed.t[0] + 0.25 * (ed.t[1] - ed.t[0]) } else { ed.t[1] - 0.25 * (ed.t[1] - ed.t[0]) };
-                        conv_side.push((walls[0], eval::curve_pt(&st.g, ed.c, inward), pv));
+                        conv_side.push((walls[0], k));
                         continue;
                     }
                     if walls.len() != 1 || planes.len() != 1 || abs(dot(planes[0].z, d)) < 0.2 {
@@ -2885,7 +3033,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
             // one face otherwise: the tool goes on through it (as far as its section reaches
             // across the face's slant, and as much again) and keeps the side of the face's
             // surface the edge is on; anything else is not supported
-            let mut side_trims: Vec<(S, V3, V3)> = conv_side;
+            let mut side_trims: Vec<(S, usize)> = conv_side;
             if !sec.convex {
                 let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
                 let reach = prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))));
@@ -2895,7 +3043,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                     if (if k == 0 { sm0 } else { sm1 }) || cnt > 1 {
                         continue;
                     }
-                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
+                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| !own.contains(&f.idx()) && st.explore(*f, Kind::Vertex).iter().any(|x| x.idx() == v) && !continues(st, *f, &own)).collect();
                     // (faces on one surface count once: a fuse leaves coplanar faces apart)
                     let mut ws: Vec<S> = Vec::new();
                     for f in &walls {
@@ -2905,6 +3053,11 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                     }
                     let square = |st: &Store, f: S| matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, d)) <= 1e-9);
                     if ws.iter().all(|f| square(st, *f)) {
+                        continue;
+                    }
+                    if carve && !tangent_end(st, &uses, *e, if k == 0 { ed.t[0] } else { ed.t[1] }, &ws)? {
+                        *m = past_walls(st, &ws, v, d, &prof, sec, rad).ok_or(Error::new(Code::Unsupported, v, 4.0))?;
+                        *past = true;
                         continue;
                     }
                     if ws.len() != 1 {
@@ -2917,7 +3070,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                     let sd = eval::surf(&st.g, ws_, u, w);
                     let Some(n) = unit(cross(sd.su, sd.sv), 1e-300) else { return fail(Code::Unsupported, v, 4.0) };
                     let c = abs(dot(n, d));
-                    *m = if tangent_end(st, &uses, *e, if k == 0 { ed.t[0] } else { ed.t[1] }, n)? {
+                    *m = if tangent_end(st, &uses, *e, if k == 0 { ed.t[0] } else { ed.t[1] }, &ws)? {
                         0.0
                     } else {
                         let ext_ = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
@@ -2926,8 +3079,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                         }
                         ext_
                     };
-                    let inward = if k == 0 { ed.t[0] + 0.25 * len_ } else { ed.t[1] - 0.25 * len_ };
-                    side_trims.push((ws[0], eval::curve_pt(&st.g, ed.c, inward), pv));
+                    side_trims.push((ws[0], k));
                 }
             }
             // concave ends where two treated concave straight edges meet (a vertex of three
@@ -3030,10 +3182,16 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                 let hb = build::make_box(st, Frame { o, x: fr.x, z: fr.z }, l, l, l)?;
                 t = crate::boolean::boolean(st, crate::boolean::Op::Common, &[t, hb], 0.0)?;
             }
-            for (wf, keep, at) in side_trims {
-                let size = len_ + m0 + m1 + 4.0 * rad;
-                let Some((sd, inside)) = side_of(st, wf, keep, at, size)? else { return fail(Code::Unsupported, ed.v[0], 4.0) };
-                t = crate::boolean::boolean(st, if inside { crate::boolean::Op::Common } else { crate::boolean::Op::Cut }, &[t, sd], 0.0)?;
+            for (wf, k) in side_trims {
+                // (an end tangent to the wall reaches past it all along)
+                let x = if k == 0 { m0 } else { m1 };
+                let z = if x == 0.0 { len_ } else { min(0.5 * len_, 2.0 * rad + x) };
+                let (from, l) = if k == 0 { (0.0, m0 + z) } else { (m0 + len_ - z, z + m1) };
+                let f = profile_face(st, &prof, &lines, &|p: V2| madd(add(add(start, scale(a3, p[0])), scale(b3, p[1])), d, from))?;
+                let end = build::extrude(st, f, scale(d, l))?;
+                let (te, ti) = if k == 0 { (ed.t[0], ed.t[0] + 0.5 * z) } else { (ed.t[1], ed.t[1] - 0.5 * z) };
+                let (keep, at) = (eval::curve_pt(&st.g, ed.c, ti), eval::curve_pt(&st.g, ed.c, te));
+                t = trim_end(st, t, end, wf, keep, at, len_ + m0 + m1 + 4.0 * rad)?;
             }
             t
         } else {
@@ -3044,7 +3202,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
             // concave free ends: square when the face there is a plane through the axis;
             // else the fill goes on past the end and keeps the side of that face's surface
             // the edge is on (as for straight fills)
-            let mut side_trims: Vec<(S, V3, V3)> = Vec::new();
+            let mut side_trims: Vec<(S, usize)> = Vec::new();
             let mut cm = [0.0f64; 2];
             if !sec.convex && !closed {
                 let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
@@ -3055,7 +3213,7 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                     if (if k == 0 { sm0 } else { sm1 }) || cnt > 1 {
                         continue;
                     }
-                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|g| !own.contains(&g.idx()) && st.explore(*g, Kind::Vertex).iter().any(|x| x.idx() == v)).collect();
+                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|g| !own.contains(&g.idx()) && st.explore(*g, Kind::Vertex).iter().any(|x| x.idx() == v) && !continues(st, *g, &own)).collect();
                     let mut ws: Vec<S> = Vec::new();
                     for g in &walls {
                         if !ws.iter().any(|w| continues(st, *g, &[w.idx()])) {
@@ -3066,6 +3224,13 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                     if ws.iter().all(|g| radial(st, *g)) {
                         continue;
                     }
+                    let tk = if k == 0 { ed.t[0] } else { ed.t[1] };
+                    if carve && !tangent_end(st, &uses, *e, tk, &ws)? {
+                        let m = past_walls(st, &ws, v, leaving(st, *e, tk), &prof, sec, rad).ok_or(Error::new(Code::Unsupported, v, 4.0))?;
+                        cm[k] = min(m / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0])));
+                        *past = true;
+                        continue;
+                    }
                     if ws.len() != 1 {
                         return fail(Code::Unsupported, v, 4.0);
                     }
@@ -3073,10 +3238,9 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                     let wsur = st.f[ws[0].i()].s;
                     let (u, w, _) = eval::invert(&st.g, wsur, pv, None, [-1e9, 1e9, -1e9, 1e9]);
                     let sd = eval::surf(&st.g, wsur, u, w);
-                    let tk = if k == 0 { ed.t[0] } else { ed.t[1] };
                     let (Some(n), Some(dk)) = (unit(cross(sd.su, sd.sv), 1e-300), unit(eval::curve(&st.g, ed.c, tk).d1, 1e-300)) else { return fail(Code::Unsupported, v, 4.0) };
                     let c = abs(dot(n, dk));
-                    cm[k] = if tangent_end(st, &uses, *e, tk, n)? {
+                    cm[k] = if tangent_end(st, &uses, *e, tk, &ws)? {
                         0.0
                     } else {
                         let ext_ = 2.0 * (reach * sqrt(1.0 - c * c) / c + rad);
@@ -3085,54 +3249,137 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
                         }
                         min(ext_ / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0])))
                     };
-                    let inward = if k == 0 { ed.t[0] + 0.25 * (ed.t[1] - ed.t[0]) } else { ed.t[1] - 0.25 * (ed.t[1] - ed.t[0]) };
-                    side_trims.push((ws[0], eval::curve_pt(&st.g, ed.c, inward), pv));
+                    side_trims.push((ws[0], k));
                 }
             }
             let (m_ang, span) = if closed { (0.0, TAU) } else {
-                let m = if sec.convex { min(2.0 * rad / rho, 0.25 * (TAU - (ed.t[1] - ed.t[0]))) } else { 0.0 };
-                let (ms, me) = (if sm0 { 0.0 } else { m.max(cm[0]) }, if sm1 { 0.0 } else { m.max(cm[1]) });
+                let most = 0.25 * (TAU - (ed.t[1] - ed.t[0]));
+                let m = if sec.convex { min(2.0 * rad * if flush { 1.0 } else { more } / rho, most) } else { 0.0 };
+                // convex ends where the solid goes on: square to a wall there (or with none,
+                // the edge's own faces going on), else through the wall
+                let mut m = [m; 2];
+                for k in 0..2 {
+                    let v = ed.v[k];
+                    if !sec.convex || (if k == 0 { sm0 } else { sm1 }) || vcount.iter().any(|x| x.0 == v && x.1 > 1) {
+                        continue;
+                    }
+                    let tk = if k == 0 { ed.t[0] } else { ed.t[1] };
+                    let w = [-(sec.nout[0][0] + sec.nout[1][0]), -(sec.nout[0][1] + sec.nout[1][1])];
+                    let wl = sqrt(w[0] * w[0] + w[1] * w[1]).max(1e-300);
+                    let q = add(o3, add(scale(a3, sec.e[0] + 0.1 * rad * w[0] / wl), scale(b3, sec.e[1] + 0.1 * rad * w[1] / wl)));
+                    if flush && square_end(st, solid, v, leaving(st, *e, tk)) {
+                        m[k] = 0.0;
+                        continue;
+                    }
+                    let turn = tk - ed.t[0] + if k == 0 { -m[k] } else { m[k] } * 0.5;
+                    if crate::boolean::classify(st, solid, crate::xform::Tr::rotate(o3, f.z, turn).pt(q), st.tol.lin)? != 1 {
+                        continue;
+                    }
+                    let own: Vec<u32> = uses.iter().map(|u| u.f.idx()).collect();
+                    let walls: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|g| !own.contains(&g.idx()) && st.explore(*g, Kind::Vertex).iter().any(|x| x.idx() == v) && !continues(st, *g, &own)).collect();
+                    let along = leaving(st, *e, tk);
+                    if walls.is_empty() || walls.iter().any(|g| matches!(st.g.surfs[st.f[g.i()].s as usize], Surf::Plane { f: pf } if len(cross(pf.z, along)) <= 1e-9)) {
+                        m[k] = 0.0;
+                    } else if carve {
+                        m[k] = min(past_walls(st, &walls, v, along, &prof, sec, rad).ok_or(Error::new(Code::Unsupported, v, 2.0))? / rho, most);
+                        *past = true;
+                    } else if walls.len() == 1 {
+                        m[k] = min(past_walls(st, &walls, v, along, &prof, sec, rad).ok_or(Error::new(Code::Unsupported, v, 2.0))? / rho, most);
+                        side_trims.push((walls[0], k));
+                    } else {
+                        return fail(Code::Unsupported, v, 2.0);
+                    }
+                }
+                let (ms, me) = (if sm0 { 0.0 } else { m[0].max(cm[0]) }, if sm1 { 0.0 } else { m[1].max(cm[1]) });
                 (ms, ed.t[1] - ed.t[0] + ms + me)
             };
+            // a corner tighter than the blend: its section ends at the axis (past it the blends
+            // of the edges beside it go on, and meet)
+            let (prof, lines) = if closed { (prof.clone(), [lines[0], lines[1], lines[2], true]) } else { at_axis(&prof, lines) };
+            let lines = &lines[..prof.len()];
             let tr = crate::xform::Tr::rotate(o3, f.z, -m_ang);
             let face = profile_face(st, &prof, &lines, &|p: V2| tr.pt(add(add(o3, scale(a3, p[0])), scale(b3, p[1]))))?;
             let mut t = build::revolve(st, face, o3, f.z, span)?;
-            for (wf, keep, at) in side_trims {
-                let size = 2.0 * (rho + rad) + reach_all(&prof, sec);
-                let Some((sd, inside)) = side_of(st, wf, keep, at, size)? else { return fail(Code::Unsupported, ed.v[0], 4.0) };
-                t = crate::boolean::boolean(st, if inside { crate::boolean::Op::Common } else { crate::boolean::Op::Cut }, &[t, sd], 0.0)?;
+            for (wf, k) in side_trims {
+                let l = ed.t[1] - ed.t[0];
+                let past = if k == 0 { m_ang } else { span - l - m_ang };
+                let z = if past == 0.0 { l } else { min(0.5 * l, past + 2.0 * rad / rho) };
+                let from = if k == 0 { -m_ang } else { l - z };
+                let tr = crate::xform::Tr::rotate(o3, f.z, from);
+                let pf = profile_face(st, &prof, &lines, &|p: V2| tr.pt(add(add(o3, scale(a3, p[0])), scale(b3, p[1]))))?;
+                let end = build::revolve(st, pf, o3, f.z, z + past)?;
+                let (te, ti) = if k == 0 { (ed.t[0], ed.t[0] + 0.5 * z) } else { (ed.t[1], ed.t[1] - 0.5 * z) };
+                let (keep, at) = (eval::curve_pt(&st.g, ed.c, ti), eval::curve_pt(&st.g, ed.c, te));
+                t = trim_end(st, t, end, wf, keep, at, 2.0 * (rho + rad) + reach_all(&prof, sec))?;
             }
             t
+        }) };
+        // the middle of the section along the edge
+        let core: Vec<V3> = if sec.free { Vec::new() } else {
+            let (p, q) = (prof[1].0, prof[2].0);
+            let m = prof[1].1.unwrap_or([0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])]);
+            (1..8).map(|k| {
+                let t = (ed.t[1] - ed.t[0]) * 0.125 * k as f64;
+                let q = add(sec.origin, add(scale(sec.a, m[0]), scale(sec.b, m[1])));
+                match st.g.curves[ed.c as usize] {
+                    Curve::Line { d, .. } => madd(q, d, t),
+                    Curve::Conic { f, .. } => crate::xform::Tr::rotate(sec.origin, f.z, t).pt(q),
+                    _ => q,
+                }
+            }).collect()
         };
-        // the blend may meet only the faces at the edge's two ends (its own two, and the
-        // faces its tool passes through there): where the tool's section with the solid
-        // lies on any other face, the blend reaches other geometry (a wall thinner than
-        // its radius, a feature in its way) and would cut or fill it: not supported
-        {
-            let ends: Vec<S> = mass::face_uses(st, solid).into_iter().filter(|f| st.explore(*f, Kind::Vertex).iter().any(|x| ed.v.contains(&x.idx()))).collect();
-            let sect = crate::boolean::boolean(st, crate::boolean::Op::Section, &[solid, tool], 0.0);
-            if let Ok(sect) = sect {
-                let tol = st.tol.lin;
-                let mut infos: Vec<crate::boolean::FInfo> = Vec::new();
-                for &f in &ends {
-                    infos.push(crate::boolean::finfo(st, f, 0, tol)?);
-                }
-                for x in st.explore(sect, Kind::Edge) {
-                    let xd = st.e[x.i()];
-                    if xd.c == NONE {
-                        continue;
-                    }
-                    let m = eval::curve_pt(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1]));
-                    let on = infos.iter().any(|fi| {
-                        let (u, w, d) = eval::invert(&st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
-                        d <= tol + xd.tol && crate::boolean::in_face(st, fi, [u, w], m, tol + xd.tol) != 0
-                    });
-                    if !on {
-                        return fail(Code::Unsupported, e.0, 7.0);
-                    }
-                }
+        let mut past = false;
+        let mut tool = make(st, true, 1.0, &mut past);
+        if past {
+            tool = match tool { Ok(t) => reached(st, solid, *e, uses, sec.convex, false, &core, t), x => x };
+            if tool.is_err() {
+                tool = match make(st, false, 1.0, &mut false) { Ok(t) => reached(st, solid, *e, uses, sec.convex, false, &core, t), x => x };
             }
         }
+        // the blend meets as a rule only the faces at the edge's two ends (its own two, and
+        // the faces its tool passes through there); anything else has to be looked at
+        if let (false, false, Ok(tool)) = (crosses, past, tool) {
+            let tol = st.tol.lin;
+            let mut infos: Vec<crate::boolean::FInfo> = Vec::new();
+            for f in mass::face_uses(st, solid) {
+                if st.explore(f, Kind::Vertex).iter().any(|x| ed.v.contains(&x.idx())) {
+                    infos.push(crate::boolean::finfo(st, f, 0, tol)?);
+                }
+            }
+            if let Ok(sect) = crate::boolean::boolean(st, crate::boolean::Op::Section, &[solid, tool], 0.0) {
+                crosses = st.explore(sect, Kind::Edge).iter().any(|x| {
+                    let xd = st.e[x.i()];
+                    xd.c != NONE && {
+                        let m = eval::curve_pt(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1]));
+                        !infos.iter().any(|fi| {
+                            let (u, w, d) = eval::invert(&st.g, fi.s, m, None, [-1e9, 1e9, -1e9, 1e9]);
+                            d <= tol + xd.tol && crate::boolean::in_face(st, fi, [u, w], m, tol + xd.tol) != 0
+                        })
+                    }
+                });
+            }
+        }
+        if crosses && !past {
+            tool = match tool { Ok(t) => reached(st, solid, *e, uses, sec.convex, false, &core, t), x => x };
+        }
+        // something else may stand in the way past an end the solid seemed to stop at: gone
+        // through (a wall flush with one of the faces), or, where a plane square to the edge
+        // ends it, not gone into
+        let tool = match tool {
+            Err(x) if sec.convex && !sec.free => {
+                let mut found = None;
+                for more in [2.0, 4.0, 0.0] {
+                    if more > 0.0 || ed.v.iter().enumerate().any(|(k, v)| square_end(st, solid, *v, leaving(st, *e, ed.t[k]))) {
+                        found = make(st, true, more, &mut past).and_then(|t| reached(st, solid, *e, uses, true, more == 0.0, &core, t)).ok();
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                found.ok_or(x)?
+            }
+            x => x?,
+        };
         if sec.convex {
             cut_tools.push(tool);
             gen.push((ed.tag, cut_tools.len() - 1));
@@ -3154,6 +3401,29 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
             cut_tools.push(ct);
         }
         let _ = (k, uses);
+    }
+    // beside a corner tighter than the blend the two neighbours' tools overlap past the
+    // corner's axis: each ends at the plane half way round, where the other begins
+    for (e, uses, sec) in &info {
+        let ed = st.e[e.i()];
+        let prof = profile(sec, b, *e)?;
+        let Curve::Conic { f, .. } = st.g.curves[ed.c as usize] else { continue };
+        if sec.free || !sec.revolved || ed.v[0] == ed.v[1] || at_axis(&prof, [matches!(sec.tr[0], T2::L(..)), !matches!(b, Blend::Fillet(_)), matches!(sec.tr[1], T2::L(..))]).0.len() == prof.len() {
+            continue;
+        }
+        let _ = uses;
+        let n = unit(eval::curve(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1])).d1, 1e-300).unwrap_or(f.x);
+        for (o, _, _) in &info {
+            let od = st.e[o.i()];
+            let Some(k) = (0..2).find(|&k| o.idx() != e.idx() && od.v.contains(&ed.v[k])) else { continue };
+            let Some(&(t, i)) = gen.iter().find(|g| g.0 & 0x7fff_ffff == od.tag) else { continue };
+            let l = 4.0 * size;
+            let Some(fr) = Frame::new(sec.origin, if k == 0 { scale(n, -1.0) } else { n }, None) else { continue };
+            let at = add(sec.origin, scale(add(fr.x, fr.y()), -0.5 * l));
+            let hb = build::make_box(st, Frame { o: at, ..fr }, l, l, l)?;
+            let tools = if t & 0x8000_0000 != 0 { &mut fuse_tools } else { &mut cut_tools };
+            tools[i] = boolean(st, Op::Common, &[tools[i], hb], 0.0)?;
+        }
     }
     // outside corners of concave fills: the common part of the two extensions
     // the tools of a tangent chain as one solid each: consecutive tools meet on a shared
@@ -3294,6 +3564,98 @@ fn run(st: &mut Store, solid: S, edges: &[S], b: Blend, refs: &[S], rad: f64, fr
     Ok(cur)
 }
 
+/// The part of an edge's tool that belongs to it, where the tool meets more than the faces
+/// at the edge's ends. A hole or a pocket in the blend's way notches it, a face narrower
+/// than the blend is used up. What the tool finds across a gap (another wall, past the one
+/// the edge is on) is left alone: only the piece at the edge counts. Where something stands
+/// on one of the two faces inside the blend (a boss over the contact line; for a concave
+/// edge a hole in the floor), the blend ends at its walls, carried on down (up) into the
+/// blend: that needs a plane with walls square to it, anything else is not supported.
+fn reached(st: &mut Store, solid: S, e: S, uses: &[EUse; 2], convex: bool, flush: bool, core: &[V3], tool: S) -> R<S> {
+    let tol = st.tol.lin;
+    let ed = st.e[e.i()];
+    let mid = eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]));
+    let no = || fail(Code::Unsupported, e.0, 7.0);
+    let off = |st: &Store, u: &EUse, q: V3| eval::invert(&st.g, st.f[u.f.i()].s, q, None, [-1e9, 1e9, -1e9, 1e9]).2;
+    // (`core`: middles of the blend along the edge) somewhere away from its ends the blend
+    // itself must be there, not only its two borders on either side of a wall thinner than it
+    if !core.is_empty() {
+        let c = classify_all(st, solid, core, tol)?;
+        if !c.contains(&(if convex { 1 } else { 0 })) {
+            return no();
+        }
+    }
+    // the planes the tool ends in past the edge's ends (`flush`: or in a face that ends the
+    // solid there): each has a corner on both faces
+    let ends = ed.t.map(|t| eval::curve_pt(&st.g, ed.c, t));
+    let mut caps: Vec<Frame> = Vec::new();
+    for f in mass::face_uses(st, tool) {
+        let Surf::Plane { f: pf } = st.g.surfs[st.f[f.i()].s as usize] else { continue };
+        let vs = st.explore(f, Kind::Vertex);
+        let corner = |w: &S| { let p = st.v[w.i()].p; (0..2).all(|k| dist(ends[k], p) > 100.0 * tol || flush && square_end(st, solid, ed.v[k], leaving(st, e, ed.t[k]))) && uses.iter().all(|u| off(st, u, p) <= 10.0 * tol) };
+        if vs.iter().any(corner) && !uses.iter().any(|u| vs.iter().all(|w| off(st, u, st.v[w.i()].p) <= 10.0 * tol)) {
+            caps.push(pf);
+        }
+    }
+    let mut tool = tool;
+    for round in 0..2 {
+        let what = if convex { boolean(st, Op::Common, &[solid, tool], 0.0)? } else { boolean(st, Op::Cut, &[tool, solid], 0.0)? };
+        let all = st.explore(what, Kind::Solid);
+        // the solid the middle of the edge is on
+        let at_edge = |st: &Store, of: &[S]| of.iter().copied().find(|p| matches!(classify(st, *p, mid, 10.0 * tol), Ok(2)));
+        let Some(own) = at_edge(st, &all) else { return no() };
+        let bb = mass::bbox(st, own)?;
+        let size = dist([bb[0], bb[1], bb[2]], [bb[3], bb[4], bb[5]]);
+        let mut args = alloc::vec![tool];
+        let (mut bare, mut blunt) = (false, false);
+        for f in mass::face_uses(st, own) {
+            let fi = finfo(st, f, 0, tol)?;
+            let Some(&(_, uv)) = interior_uvs(&fi, false).first() else { continue };
+            let q = eval::surf(&st.g, fi.s, uv[0], uv[1]).p;
+            let Some(u) = uses.iter().find(|u| off(st, u, q) <= tol) else {
+                // the tool's end inside the material (the air, for a fill): it stopped short
+                blunt |= caps.iter().any(|c| abs(dot(sub(q, c.o), c.z)) <= tol) && classify(st, solid, q, tol)? != 2;
+                continue;
+            };
+            if classify(st, solid, q, tol)? == 2 {
+                continue;
+            }
+            // (what shows on a curved face may go with a plane's)
+            let Surf::Plane { f: pf } = st.g.surfs[st.f[u.f.i()].s as usize] else { bare = true; continue };
+            // from the face into the blend
+            let into = if u.f.rev() == convex { pf.z } else { scale(pf.z, -1.0) };
+            for x in st.explore(f, Kind::Edge) {
+                let xd = st.e[x.i()];
+                if xd.c != NONE {
+                    let m = eval::curve_pt(&st.g, xd.c, 0.5 * (xd.t[0] + xd.t[1]));
+                    if classify(st, solid, m, tol)? == 2 && classify(st, solid, madd(m, into, -1e-3 * size), tol)? != 2 {
+                        return no();
+                    }
+                }
+            }
+            args.push(build::extrude(st, f, scale(into, size))?);
+        }
+        if args.len() == 1 {
+            // all of the edge is to be blended
+            for k in 0..9 {
+                let p = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) * (0.02 + 0.12 * k as f64));
+                if bare || blunt || classify(st, own, p, 10.0 * tol)? != 2 {
+                    return no();
+                }
+            }
+            return Ok(if all.len() == 1 { tool } else { own });
+        }
+        if round == 0 {
+            // (carved, it can be in several pieces)
+            let t = boolean(st, Op::Cut, &args, 0.0)?;
+            let ts = st.explore(t, Kind::Solid);
+            let Some(t) = at_edge(st, &ts) else { return no() };
+            tool = t;
+        }
+    }
+    no()
+}
+
 /// Tools sharing an end cap (the same planar face, opposite sides: consecutive tools of a
 /// tangent chain) joined into one solid: both caps dropped, the other faces sewn.
 fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
@@ -3325,7 +3687,7 @@ fn merge_chains(st: &mut Store, mut tools: Vec<S>) -> R<Vec<S>> {
                     let Some((na, ca, aa)) = key_of(st, a) else { continue };
                     for &b in &fj {
                         let Some((nb, cb, ab)) = key_of(st, b) else { continue };
-                        if dot(na, nb) < -1.0 + 1e-12 && dist(ca, cb) <= 10.0 * tol && abs(aa - ab) <= 1e-9 * aa.max(1.0) {
+                        if dot(na, nb) < -1.0 + 1e-10 && dist(ca, cb) <= 10.0 * tol && abs(aa - ab) <= 1e-6 * aa.max(1.0) {
                             caps.push(a.idx());
                             caps.push(b.idx());
                         }
@@ -3359,6 +3721,57 @@ fn reach_all(prof: &[(V2, Option<V2>)], sec: &Sec) -> f64 {
     prof.iter().fold(0.0f64, |a, (p, _)| a.max(sqrt((p[0] - sec.e[0]) * (p[0] - sec.e[0]) + (p[1] - sec.e[1]) * (p[1] - sec.e[1]))))
 }
 
+/// A tool less what of its `end` piece lies past the wall there (the wall's surface goes on
+/// and can meet the tool again elsewhere: only the end is trimmed).
+fn trim_end(st: &mut Store, t: S, end: S, wall: S, keep: V3, at: V3, size: f64) -> R<S> {
+    let Some((sd, inside)) = side_of(st, wall, keep, at, size)? else { return fail(Code::Unsupported, wall.0, 4.0) };
+    let far = boolean(st, if inside { Op::Cut } else { Op::Common }, &[end, sd], 0.0)?;
+    if st.counts(far)[Kind::Solid as usize] == 0 { Ok(t) } else { boolean(st, Op::Cut, &[t, far], 0.0) }
+}
+
+/// A revolved section (edge point, contacts; first coordinate the distance from the axis)
+/// of which one contact lies past the axis, cut off there.
+fn at_axis(prof: &[(V2, Option<V2>)], lines: [bool; 3]) -> (Vec<(V2, Option<V2>)>, [bool; 4]) {
+    let (e, p, q) = (prof[0].0, prof[1].0, prof[2].0);
+    let all = [lines[0], lines[1], lines[2], true];
+    let far = if q[0] < 0.0 && p[0] > 0.0 { 2 } else if p[0] < 0.0 && q[0] > 0.0 { 1 } else { return (prof.to_vec(), all) };
+    let (near, over) = if far == 2 { (p, q) } else { (q, p) };
+    // (the side of the contact past the axis: straight, along a plane square to it)
+    if !lines[if far == 2 { 2 } else { 0 }] || abs(over[1] - e[1]) > 1e-9 {
+        return (prof.to_vec(), all);
+    }
+    let (x, mid) = match prof[1].1.filter(|_| !lines[1]) {
+        Some(m) => {
+            // the ball's circle through the contacts and the middle
+            let c = circle(near, m, over);
+            let r = n2(d2v(near, c));
+            let h = sqrt(max(0.0, r * r - c[0] * c[0]));
+            let y = if (c[1] + h - e[1]).abs() < (c[1] - h - e[1]).abs() { c[1] + h } else { c[1] - h };
+            let x = [0.0, y];
+            let d = u2(d2v([0.5 * near[0], 0.5 * (near[1] + y)], c));
+            (x, Some(v2(c, d, r)))
+        }
+        None => {
+            let t = near[0] / (near[0] - over[0]);
+            ([0.0, near[1] + t * (over[1] - near[1])], None)
+        }
+    };
+    let o = [0.0, e[1]];
+    if far == 2 {
+        (alloc::vec![(e, prof[0].1), (near, mid), (x, None), (o, None)], [lines[0], lines[1], true, true])
+    } else {
+        (alloc::vec![(e, None), (o, None), (x, mid), (near, prof[2].1)], [true, true, lines[1], lines[2]])
+    }
+}
+
+/// Centre of the circle through three points.
+fn circle(a: V2, b: V2, c: V2) -> V2 {
+    let (p, q) = (d2v(b, a), d2v(c, a));
+    let (l, m) = (0.5 * dt2(p, p), 0.5 * dt2(q, q));
+    let det = p[0] * q[1] - p[1] * q[0];
+    [a[0] + (l * q[1] - m * p[1]) / det, a[1] + (m * p[0] - l * q[0]) / det]
+}
+
 /// The side of a face's surface that holds `keep`, as a solid around `at` (reaching
 /// `size` from it): a half-space box for a plane, the primitive the surface bounds for a
 /// cylinder, cone, sphere or torus, with whether `keep` is inside it (else the tool keeps
@@ -3383,11 +3796,13 @@ fn side_of(st: &mut Store, face: S, keep: V3, at: V3, size: f64) -> R<Option<(S,
         Surf::Sphere { f, r } => build::sphere(st, f, r)?,
         Surf::Torus { f, big, r } => build::torus(st, f, big, r)?,
         Surf::Cone { f, r, a } => {
-            // axial height h has radius r + h tan(a); the frustum must stay clear of the apex
+            // axial height h has radius r + h tan(a); as far as the apex
             let (sa, ca) = sincos(a);
-            let (h0, h1) = (along(&f) - 2.0 * size, along(&f) + 2.0 * size);
-            let rad = |h: f64| r + h * sa / ca;
-            if !(rad(h0) > 0.0 && rad(h1) > 0.0) {
+            let (mut h0, mut h1) = (along(&f) - 2.0 * size, along(&f) + 2.0 * size);
+            let apex = -r * ca / sa;
+            if sa > 0.0 { h0 = max(h0, apex) } else { h1 = min(h1, apex) }
+            let rad = |h: f64| if h == apex { 0.0 } else { max(0.0, r + h * sa / ca) };
+            if !(h1 > h0) {
                 return Ok(None);
             }
             build::cone(st, Frame { o: madd(f.o, f.z, h0), x: f.x, z: f.z }, rad(h0), rad(h1), h1 - h0)?

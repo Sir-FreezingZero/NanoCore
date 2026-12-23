@@ -48,6 +48,19 @@ def ax2(o, a=(0, 0, 1)):
     return gp_Ax2(gp_Pnt(*o), gp_Dir(*a), gp_Dir(*perp(a)))
 
 
+def path(start, segs, closed):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_MakeVertex
+    from OCP.GC import GC_MakeArcOfCircle
+    v0 = BRepBuilderAPI_MakeVertex(gp_Pnt(*start)).Vertex()
+    w, v, a = BRepBuilderAPI_MakeWire(), v0, start
+    for i, g in enumerate(segs):
+        b = g[-1]
+        x = v0 if closed and i == len(segs) - 1 else BRepBuilderAPI_MakeVertex(gp_Pnt(*b)).Vertex()
+        w.Add((BRepBuilderAPI_MakeEdge(v, x) if g[0] == "l" else BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(gp_Pnt(*a), gp_Pnt(*g[1]), gp_Pnt(*b)).Value(), v, x)).Edge())
+        v, a = x, b
+    return w.Wire()
+
+
 def tool(t):
     if isinstance(t[0], list):
         return [s for x in t for s in tool(x)]
@@ -86,6 +99,16 @@ def tool(t):
             m.AddWire(p.Wire())
         m.Build()
         return [m.Shape()]
+    if k == "extrude":
+        return [BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(path(t[1], t[2], True)).Face(), gp_Vec(*t[3])).Shape()]
+    if k == "turn":
+        return [BRepPrimAPI_MakeRevol(BRepBuilderAPI_MakeFace(path(t[1], t[2], True)).Face(), gp_Ax1(gp_Pnt(*t[3]), gp_Dir(*t[4])), t[5]).Shape()]
+    if k == "sweep":
+        from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipe
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
+        from OCP.gp import gp_Circ
+        e = BRepBuilderAPI_MakeEdge(gp_Circ(ax2(t[3], t[2]), t[1])).Edge()
+        return [BRepOffsetAPI_MakePipe(path(t[3], t[4], False), BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(e).Wire()).Face()).Shape()]
     if k == "polar":
         base, out = tool(t[5]), []
         for i in range(t[1]):
@@ -147,8 +170,8 @@ def step(p, s):
         return ts[0] if len(ts) == 1 else bop(BRepAlgoAPI_Fuse, ts[0], ts[1:])
     if k in ("fuse", "cut", "common"):
         return bop({"fuse": BRepAlgoAPI_Fuse, "cut": BRepAlgoAPI_Cut, "common": BRepAlgoAPI_Common}[k], p, tool(s[1]))
-    if k in ("fillet", "chamfer", "hollow") and isinstance(s[1], dict) and s[1].get("optional") \
-            and not select(p, TopAbs_FACE if k == "hollow" else TopAbs_EDGE, s[1]):
+    if k in ("fillet", "chamfer", "hollow", "draft") and isinstance(s[1], dict) and s[1].get("optional") \
+            and not select(p, TopAbs_FACE if k in ("hollow", "draft") else TopAbs_EDGE, s[1]):
         return p  # an optional step whose selection is empty: skipped
     if k == "fillet":
         m = BRepFilletAPI_MakeFillet(p)
@@ -170,6 +193,14 @@ def step(p, s):
         m = BRepOffsetAPI_MakeThickSolid()
         m.MakeThickSolidByJoin(p, l, -s[2], 1e-7, BRepOffset_Skin, False, False, GeomAbs_Arc)
         return m.Shape()
+    if k == "draft":
+        from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
+        from OCP.gp import gp_Pln
+        d = BRepOffsetAPI_DraftAngle(p)
+        for f in select(p, TopAbs_FACE, s[1]):
+            d.Add(TopoDS.Face(f), gp_Dir(*s[3]), s[2], gp_Pln(gp_Pnt(*s[4]), gp_Dir(*s[3])))
+        d.Build()
+        return d.Shape()
     if k == "offset":
         m = BRepOffsetAPI_MakeOffsetShape()
         m.PerformByJoin(p, s[1], 1e-7, BRepOffset_Skin, False, False, GeomAbs_Arc)

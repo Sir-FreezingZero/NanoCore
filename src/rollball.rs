@@ -13,6 +13,7 @@
 //! loops take the contact edges in place of the chain) and the fillet faces inserted: no
 //! Boolean, so the tangential contacts never need intersecting.
 
+use crate::blend::{Blend, EUse};
 use crate::err::*;
 use crate::eval;
 use crate::fit;
@@ -54,6 +55,7 @@ enum Cond {
 #[derive(Clone, Copy)]
 struct Section {
     x: [f64; 4],
+    /// the ball's centre; for a chamfer the edge's point mirrored in it
     c: V3,
     q: [V3; 2],
 }
@@ -145,6 +147,20 @@ fn section(st: &Store, sides: &[Side; 2], r: f64, s: f64, cond: Cond, x0: [f64; 
     }
     let (_, c, q) = residual(st, sides, r, s, cond, &x)?;
     Some(Section { x, c, q })
+}
+
+/// A first guess of a ball's section at the edge point p (direction d, parameters x) from
+/// the tangent planes there.
+fn guess_ball(st: &Store, sides: &[Side; 2], r: f64, s: f64, p: V3, d: V3, x: [f64; 4]) -> Option<[f64; 4]> {
+    let (_, na) = point_normal(st, &sides[0], [x[0], x[1]])?;
+    let (_, nb) = point_normal(st, &sides[1], [x[2], x[3]])?;
+    let mut a = [[na[0], na[1], na[2], 0.0], [nb[0], nb[1], nb[2], 0.0], [d[0], d[1], d[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let mut b = [-s * r, -s * r, 0.0, 0.0];
+    let w = solve4(&mut a, &mut b)?;
+    let c = add(p, [w[0], w[1], w[2]]);
+    let (u1, v1, _) = eval::invert(&st.g, sides[0].s, madd(c, na, s * r), Some([x[0], x[1]]), [-1e9, 1e9, -1e9, 1e9]);
+    let (u2, v2, _) = eval::invert(&st.g, sides[1].s, madd(c, nb, s * r), Some([x[2], x[3]]), [-1e9, 1e9, -1e9, 1e9]);
+    Some(near([u1, v1, u2, v2], sides, x))
 }
 
 /// Unwrap periodic parameters next to a reference.
@@ -246,7 +262,8 @@ const ANG: f64 = 1e-6;
 /// `size`: the diagonal of the solid's box before the blend (the scale of tolerances; the
 /// box of a solid already carrying other chains' blend faces costs much more to find and
 /// is no better a scale).
-pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: [crate::blend::EUse; 2], size: f64) -> R<S> {
+pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], b: Blend, faces: [EUse; 2], size: f64) -> R<S> {
+    let (r, ball) = if let Blend::Fillet(r) = b { (r, true) } else { (0.0, false) };
     let unsup = |x: u32, i: f64| Error::new(Code::Unsupported, x, i);
     let size = 1.0 + size;
     let tol = 1e-7 * size;
@@ -321,7 +338,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         if open && (i == 0 || i == n) {
             let (na, _) = crate::blend::frame_at(st, &faces[0], e, t)?;
             let (nb, _) = crate::blend::frame_at(st, &faces[1], e, t)?;
-            if dot(na, nb) < 1.0 - 1e-9 {
+            if !ball || dot(na, nb) < 1.0 - 1e-9 {
                 return Err(unsup(v, 24.0));
             }
             vinfo.push((v, None));
@@ -355,22 +372,35 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         }
         Some(x)
     };
-    // a first guess from the tangent planes at the edge point
     let guess = |st: &Store, e: S, t: f64| -> Option<[f64; 4]> {
-        let x = uv_on(st, e, t)?;
         let ce = eval::curve(&st.g, st.e[e.i()].c, t);
-        let d = unit(ce.d1, 1e-300)?;
-        let (_, na) = point_normal(st, &sides[0], [x[0], x[1]])?;
-        let (_, nb) = point_normal(st, &sides[1], [x[2], x[3]])?;
-        let mut a = [[na[0], na[1], na[2], 0.0], [nb[0], nb[1], nb[2], 0.0], [d[0], d[1], d[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
-        let mut b = [-s * r, -s * r, 0.0, 0.0];
-        let w = solve4(&mut a, &mut b)?;
-        let c = add(ce.p, [w[0], w[1], w[2]]);
-        let (u1, v1, _) = eval::invert(&st.g, sides[0].s, madd(c, na, s * r), Some([x[0], x[1]]), [-1e9, 1e9, -1e9, 1e9]);
-        let (u2, v2, _) = eval::invert(&st.g, sides[1].s, madd(c, nb, s * r), Some([x[2], x[3]]), [-1e9, 1e9, -1e9, 1e9]);
-        Some(near([u1, v1, u2, v2], &sides, x))
+        guess_ball(st, &sides, r, s, ce.p, unit(ce.d1, 1e-300)?, uv_on(st, e, t)?)
     };
-    // vertex sections
+    // the chain as one parameter s (chain direction): edge i covers [sb[i], sb[i + 1]]
+    let mut sb = alloc::vec![0.0];
+    for &(e, _) in &ord {
+        let ed = st.e[e.i()];
+        sb.push(sb[sb.len() - 1] + abs(ed.t[1] - ed.t[0]));
+    }
+    let total = sb[n];
+    let at = |s_: f64| -> (S, f64) {
+        // a closed chain wraps into [0, total]
+        let x = if open { s_.clamp(0.0, total) } else { s_ - crate::math::floor(s_ / total) * total };
+        let i = (0..n).find(|&i| x <= sb[i + 1]).unwrap_or(n - 1);
+        let (e, f) = ord[i];
+        let ed = st.e[e.i()];
+        (e, if f { ed.t[0] + (x - sb[i]) } else { ed.t[1] - (x - sb[i]) })
+    };
+    // a chamfer's section there
+    let (ats, sbs) = (&at, &sb);
+    let flat = |st: &Store, s_: f64| -> Option<Section> {
+        let (e, t) = ats(s_);
+        let ce = eval::curve(&st.g, st.e[e.i()].c, t);
+        let m = March { st, sides, b, s, dir: 1.0, size };
+        m.at(&Spot { x: uv_on(st, e, t)?, p: ce.p, d: unit(ce.d1, 1e-300)? })
+    };
+    // vertex sections, and where along the chain they lie
+    let mut sstar: Vec<f64> = Vec::new();
     let mut vsec: Vec<Section> = Vec::new();
     for i in 0..nv {
         let (e, t) = vat(i);
@@ -399,34 +429,58 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                 Cond::Seam(k, o, q[1])
             }
         };
+        if !ball {
+            // on a seam: where the contact crosses it (secants)
+            let g = |x: f64| -> Option<(f64, Section)> {
+                let c = flat(st, x)?;
+                Some((if let Cond::Seam(k, o, m) = cond {
+                    // (parameters next to the seam's)
+                    let mut y = [c.x[2 * k], c.x[2 * k + 1]];
+                    for j in 0..2 {
+                        if sides[k].per[j] > 0.0 && m[1 - j] != 0.0 {
+                            y[j] += round((o[j] - y[j]) / sides[k].per[j]) * sides[k].per[j];
+                        }
+                    }
+                    (y[0] - o[0]) * m[1] - (y[1] - o[1]) * m[0]
+                } else { 0.0 }, c))
+            };
+            let (mut a, mut c) = (sbs[i], sbs[i] + 1e-3 * total);
+            let (mut ga, mut sc) = g(a).ok_or(unsup(e.0, 15.0))?;
+            if ga != 0.0 {
+                let (mut gc, mut sd) = g(c).ok_or(unsup(e.0, 15.0))?;
+                for _ in 0..40 {
+                    if abs(gc) < abs(ga) {
+                        core::mem::swap(&mut a, &mut c);
+                        core::mem::swap(&mut ga, &mut gc);
+                        core::mem::swap(&mut sc, &mut sd);
+                    }
+                    if abs(ga) <= 1e-13 || gc == ga {
+                        break;
+                    }
+                    c = a - (ga * (c - a) / (gc - ga)).clamp(-0.1 * total, 0.1 * total);
+                    (gc, sd) = g(c).ok_or(unsup(e.0, 15.0))?;
+                }
+                if abs(ga) > 1e-9 {
+                    return Err(unsup(e.0, 15.0));
+                }
+            }
+            let rf = uv_on(st, e, t).ok_or(unsup(e.0, 13.0))?;
+            vsec.push(Section { x: near(sc.x, &sides, rf), ..sc });
+            sstar.push(a);
+            continue;
+        }
         let x0 = guess(st, e, t).ok_or(unsup(e.0, 14.0))?;
         let sec = section(st, &sides, r, s, cond, x0, size).ok_or(unsup(e.0, 15.0))?;
         let rf = uv_on(st, e, t).ok_or(unsup(e.0, 13.0))?;
         vsec.push(Section { x: near(sec.x, &sides, rf), ..sec });
     }
-    // the chain as one parameter s (chain direction): edge i covers [sb[i], sb[i + 1]]
-    let mut sb = alloc::vec![0.0];
-    for &(e, _) in &ord {
-        let ed = st.e[e.i()];
-        sb.push(sb[sb.len() - 1] + abs(ed.t[1] - ed.t[0]));
-    }
-    let total = sb[n];
-    let at = |s_: f64| -> (S, f64) {
-        // a closed chain wraps into [0, total]
-        let x = if open { s_.clamp(0.0, total) } else { s_ - crate::math::floor(s_ / total) * total };
-        let i = (0..n).find(|&i| x <= sb[i + 1]).unwrap_or(n - 1);
-        let (e, f) = ord[i];
-        let ed = st.e[e.i()];
-        (e, if f { ed.t[0] + (x - sb[i]) } else { ed.t[1] - (x - sb[i]) })
-    };
     let cond_at = |st: &Store, s_: f64| {
         let (e, t) = at(s_);
         station_cond(st, e, t)
     };
     // where along the chain each vertex section lies (its centre in the normal plane):
     // a section held on a seam is not the one in the vertex's normal plane
-    let mut sstar: Vec<f64> = Vec::new();
-    for (i, sec) in vsec.iter().enumerate() {
+    for (i, sec) in vsec.iter().enumerate().filter(|_| ball) {
         let g = |x: f64| match cond_at(st, x) {
             Cond::Plane(p, d) => dot(sub(sec.c, p), d),
             _ => 0.0,
@@ -488,15 +542,18 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                     let (e, te) = at(sk);
                     let rf = uv_on(st, e, te).ok_or(unsup(e.0, 13.0))?;
                     let cnd = cond_at(st, sk);
-                    let sec = section(st, &sides, r, s, cnd, near(prev.x, &sides, rf), size)
-                        .or_else(|| guess(st, e, te).and_then(|g| section(st, &sides, r, s, cnd, g, size)))
-                        .ok_or(unsup(e.0, 16.0))?;
+                    let sec = if ball {
+                        section(st, &sides, r, s, cnd, near(prev.x, &sides, rf), size).or_else(|| guess(st, e, te).and_then(|g| section(st, &sides, r, s, cnd, g, size)))
+                    } else {
+                        flat(st, sk)
+                    };
+                    let sec = sec.ok_or(unsup(e.0, 16.0))?;
                     secs.push(Section { x: near(sec.x, &sides, prev.x), ..sec });
                 }
             }
             let tau: Vec<f64> = crate::math::spread(0.0, 1.0, m);
             let mark = st.g.surfs.len();
-            let sf = surface(&mut st.g, &tau, &secs)?;
+            let sf = skin(&mut st.g, ball, &tau, &secs)?;
             let mut err: f64 = 0.0;
             let mut ang: f64 = 0.0;
             mids = Vec::with_capacity(m);
@@ -506,7 +563,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                 // a singular start)
                 let (xa, xb) = (secs[k].x, near(secs[k + 1].x, &sides, secs[k].x));
                 let x0 = [0, 1, 2, 3].map(|j| 0.5 * (xa[j] + xb[j]));
-                let Some(sec) = section(st, &sides, r, s, cond_at(st, sm_), x0, size) else {
+                let Some(sec) = (if ball { section(st, &sides, r, s, cond_at(st, sm_), x0, size) } else { flat(st, sm_).map(|c| Section { x: near(c.x, &sides, x0), ..c }) }) else {
                     err = f64::INFINITY;
                     break;
                 };
@@ -517,11 +574,13 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
                     err = err.max(dist(e.p, q));
                     // tangency to the face there, as a distance at the radius: a blend is
                     // smooth with its faces (later work, an offset above all, relies on it)
-                    if let (Some(nf), Some(np)) = (point_normal(st, &sides[kk], [sec.x[2 * kk], sec.x[2 * kk + 1]]), unit(eval::normal(&e), 1e-300)) {
+                    if let (true, Some(nf), Some(np)) = (ball, point_normal(st, &sides[kk], [sec.x[2 * kk], sec.x[2 * kk + 1]]), unit(eval::normal(&e), 1e-300)) {
                         ang = ang.max(len(cross(nf.1, np)));
                     }
                 }
-                err = err.max(abs(dist(eval::point(&st.g, sf, um, 0.5), sec.c) - r));
+                if ball {
+                    err = err.max(abs(dist(eval::point(&st.g, sf, um, 0.5), sec.c) - r));
+                }
             }
             st.g.surfs.truncate(mark);
             if (err <= 10.0 * tol && ang <= ANG) || m >= 512 {
@@ -570,8 +629,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
             crate::pcurve::raise_vtol(st, va[i], tol);
             continue;
         }
-        let (p, w) = arc(sec).filter(|_| len(sub(sec.q[0], sec.q[1])) > tol).ok_or(unsup(vinfo[i].0, 18.0))?;
-        let c = st.g.bezier_curve(&p, Some(&[1.0, w, 1.0]))?;
+        let c = across(&mut st.g, ball, sec).filter(|_| len(sub(sec.q[0], sec.q[1])) > tol).ok_or(unsup(vinfo[i].0, 18.0))?;
         arcs.push(st.edge(c, 0.0, 1.0, va[i], vb[i], tol)?);
     }
     let mut c1s: Vec<S> = Vec::new();
@@ -581,7 +639,7 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         let strip = &strips[i];
         let m = strip.t.len() - 1;
         let tau: Vec<f64> = crate::math::spread(0.0, 1.0, m);
-        let sf = surface(&mut st.g, &tau, &strip.secs)?;
+        let sf = skin(&mut st.g, ball, &tau, &strip.secs)?;
         let (ia, ib) = (i, nxt(i));
         let mut cs = [S::NONE; 2];
         for k in 0..2 {
@@ -708,4 +766,409 @@ pub(crate) fn fillet_loop(st: &mut Store, solid: S, chain: &[S], r: f64, faces: 
         }
     }
     Ok(so)
+}
+
+// ------------------------------------------------------------------ tools
+
+/// The blend along one edge whose section changes, as a tool.
+struct March<'a> {
+    st: &'a Store,
+    sides: [Side; 2],
+    b: Blend,
+    /// 1 convex, -1 concave
+    s: f64,
+    /// makes n1 x n2 run along the edge
+    dir: f64,
+    size: f64,
+}
+
+/// A point of the edge (or of its continuation, where the two surfaces still meet).
+#[derive(Clone, Copy)]
+struct Spot {
+    x: [f64; 4],
+    p: V3,
+    d: V3,
+}
+
+impl March<'_> {
+    /// The two surfaces' common point in the plane through p normal to d.
+    fn spot(&self, p: V3, d: V3, x: [f64; 4]) -> Option<Spot> {
+        let q = section(self.st, &self.sides, 0.0, 1.0, Cond::Plane(p, d), x, self.size)?;
+        let (_, n1) = point_normal(self.st, &self.sides[0], [q.x[0], q.x[1]])?;
+        let (_, n2) = point_normal(self.st, &self.sides[1], [q.x[2], q.x[3]])?;
+        Some(Spot { x: near(q.x, &self.sides, x), p: q.c, d: scale(unit(cross(n1, n2), 1e-6)?, self.dir) })
+    }
+
+    /// On along the edge by h (one Runge-Kutta step, set back on both surfaces).
+    fn on(&self, a: Spot, h: f64) -> Option<Spot> {
+        let b = self.spot(madd(a.p, a.d, 0.5 * h), a.d, a.x)?;
+        let c = self.spot(madd(a.p, b.d, 0.5 * h), b.d, b.x)?;
+        let e = self.spot(madd(a.p, c.d, h), c.d, c.x)?;
+        let k = add(add(a.d, scale(add(b.d, c.d), 2.0)), e.d);
+        self.spot(madd(a.p, k, h / 6.0), e.d, e.x)
+    }
+
+    fn walk(&self, mut a: Spot, l: f64, n: usize) -> Option<Spot> {
+        for _ in 0..n {
+            a = self.on(a, l / n as f64)?;
+        }
+        Some(a)
+    }
+
+    /// The point of side k in the normal plane at a for which g is nil, from q0.
+    fn foot(&self, k: usize, a: &Spot, q0: V3, g: impl Fn(V3) -> f64) -> Option<(V2, V3)> {
+        let rf = [a.x[2 * k], a.x[2 * k + 1]];
+        let sf = self.sides[k].s;
+        let (u, v, _) = eval::invert(&self.st.g, sf, q0, Some(rf), [-1e9, 1e9, -1e9, 1e9]);
+        let mut x = [u, v];
+        for _ in 0..40 {
+            let e = eval::surf(&self.st.g, sf, x[0], x[1]);
+            let f = [dot(sub(e.p, a.p), a.d), g(e.p)];
+            let h = 1e-6 * self.size;
+            let gr = [0, 1, 2].map(|i| { let mut w = [0.0; 3]; w[i] = h; (g(add(e.p, w)) - g(sub(e.p, w))) / (2.0 * h) });
+            let (a11, a12, a21, a22) = (dot(e.su, a.d), dot(e.sv, a.d), dot(e.su, gr), dot(e.sv, gr));
+            let det = a11 * a22 - a12 * a21;
+            if abs(det) < 1e-300 {
+                return None;
+            }
+            let dx = [-(a22 * f[0] - a12 * f[1]) / det, -(a11 * f[1] - a21 * f[0]) / det];
+            x = [x[0] + dx[0], x[1] + dx[1]];
+            if len(madd(scale(e.su, dx[0]), e.sv, dx[1])) <= 1e-13 * self.size {
+                let q = eval::point(&self.st.g, sf, x[0], x[1]);
+                return (abs(g(q)) <= 1e-9 * self.size).then_some((x, q));
+            }
+        }
+        None
+    }
+
+    /// The blend's section at a point of the edge.
+    fn at(&self, a: &Spot) -> Option<Section> {
+        let x = match self.b {
+            Blend::Fillet(r) => {
+                let x0 = guess_ball(self.st, &self.sides, r, self.s, a.p, a.d, a.x)?;
+                let q = section(self.st, &self.sides, r, self.s, Cond::Plane(a.p, a.d), x0, self.size)?;
+                return Some(Section { x: near(q.x, &self.sides, a.x), ..q });
+            }
+            Blend::Chamfer(d1, d2) => [d1, d2],
+            Blend::ChamferAngle(d, _) => [d, d],
+        };
+        // the directions into the two faces
+        let (_, n1) = point_normal(self.st, &self.sides[0], [a.x[0], a.x[1]])?;
+        let (_, n2) = point_normal(self.st, &self.sides[1], [a.x[2], a.x[3]])?;
+        let w = [n2, n1].map(|n| scale(n, -self.s));
+        let n = [n1, n2];
+        let into = [0, 1].map(|k| unit(sub(w[k], scale(n[k], dot(w[k], n[k]))), 1e-300));
+        let (i1, i2) = (into[0]?, into[1]?);
+        let (y1, q1) = self.foot(0, a, madd(a.p, i1, x[0]), |q| dist(q, a.p) - x[0])?;
+        let (y2, q2) = if let Blend::ChamferAngle(d, t) = self.b {
+            // on the line from the first contact at the angle to the first face
+            let back = unit(sub(a.p, q1), 1e-300)?;
+            let up = unit(sub(scale(n1, -self.s), scale(back, -self.s * dot(n1, back))), 1e-300)?;
+            let m = sub(scale(up, cos(t)), scale(back, sin(t)));
+            let c = dot(i1, i2);
+            let l = d * sin(t) / sin(PI - t - acos(c.clamp(-1.0, 1.0)));
+            self.foot(1, a, madd(a.p, i2, l), |q| dot(sub(q, q1), m))?
+        } else {
+            self.foot(1, a, madd(a.p, i2, x[1]), |q| dist(q, a.p) - x[1])?
+        };
+        Some(Section { x: near([y1[0], y1[1], y2[0], y2[1]], &self.sides, a.x), c: sub(add(q1, q2), a.p), q: [q1, q2] })
+    }
+}
+
+/// The surface between the contacts of a chamfer's sections: straight across.
+fn ruled(g: &mut Geo, tau: &[f64], secs: &[Section]) -> R<u32> {
+    let row = |k: usize| -> Vec<f64> { secs.iter().flat_map(|x| x.q[k]).collect() };
+    let (kn, a) = interp(tau, &row(0), 3)?;
+    let (_, b) = interp(tau, &row(1), 3)?;
+    let n = a.len() / 3;
+    let cps: Vec<f64> = a.chunks(3).zip(b.chunks(3)).flat_map(|(a, b)| [a[0], a[1], a[2], b[0], b[1], b[2]]).collect();
+    g.nurbs(2, [(kn.len() - n - 1) as u32, 1], [n as u32, 2], &cps, None, &kn, &[0.0, 0.0, 1.0, 1.0])
+}
+
+/// The blend through its sections: a fillet's (`ball`) or a chamfer's.
+fn skin(g: &mut Geo, ball: bool, tau: &[f64], secs: &[Section]) -> R<u32> {
+    if ball { surface(g, tau, secs) } else { ruled(g, tau, secs) }
+}
+
+/// One section's own line: the ball's arc or a chamfer's straight one.
+fn across(g: &mut Geo, ball: bool, sec: &Section) -> Option<u32> {
+    if ball {
+        let (p, w) = arc(sec)?;
+        g.bezier_curve(&p, Some(&[1.0, w, 1.0])).ok()
+    } else {
+        g.bezier_curve(&sec.q, None).ok()
+    }
+}
+
+/// The tool of one edge whose section changes along it (two surfaces crossing in a free
+/// curve), or of its part `rng`: the solid between the two faces, going on past the edge's ends by `ext`, and the
+/// blend. Its sections are those of `fillet_loop`, or for a chamfer the points at its
+/// distances from the edge in the plane normal to it.
+pub(crate) fn tool(st: &mut Store, e: S, rng: [f64; 2], faces: &[EUse; 2], b: Blend, convex: bool, ext: [f64; 2], size: f64) -> R<S> {
+    let no = |i: f64| Error::new(Code::Unsupported, e.0, i);
+    let size = 1.0 + size;
+    let tol = st.tol.lin;
+    let sides = [0, 1].map(|k| {
+        let f = faces[k].f;
+        let s = st.f[f.i()].s;
+        Side { f, s, per: eval::periods(&st.g, s) }
+    });
+    let mut ed = st.e[e.i()];
+    ed.t = rng;
+    let fillet = matches!(b, Blend::Fillet(_));
+    // the edge's pcurves, and its parameters on both faces
+    let mut pcs = [NONE; 2];
+    for k in 0..2 {
+        let pc = st.pcurve(e, sides[k].s).ok_or(no(13.0))?;
+        pcs[k] = if faces[k].rev && pc[1] != NONE { pc[1] } else { pc[0] };
+    }
+    let uv = |st: &Store, t: f64| { let (a, b) = (eval::curve2_pt(&st.g, pcs[0], t), eval::curve2_pt(&st.g, pcs[1], t)); [a[0], a[1], b[0], b[1]] };
+    let ends = {
+        let mut m = March { st, sides, b, s: if convex { 1.0 } else { -1.0 }, dir: 1.0, size };
+        let mut out = [Spot { x: [0.0; 4], p: [0.0; 3], d: [0.0; 3] }; 2];
+        for k in 0..2 {
+            let c = eval::curve(&st.g, ed.c, ed.t[k]);
+            let d = unit(c.d1, 1e-300).ok_or(no(13.0))?;
+            let x = m.spot(c.p, d, uv(st, ed.t[k])).ok_or(no(24.0))?;
+            if k == 0 && dot(x.d, d) < 0.0 {
+                m.dir = -1.0;
+            }
+            out[k] = Spot { d, ..x };
+        }
+        (out, m.dir)
+    };
+    let (ends, dir) = ends;
+    // (the edge's length)
+    let mut l = 0.0;
+    for k in 0..256 {
+        let t = ed.t[0] + (ed.t[1] - ed.t[0]) * (k as f64 + 0.5) / 256.0;
+        l += len(eval::curve(&st.g, ed.c, t).d1) * (ed.t[1] - ed.t[0]) / 256.0;
+    }
+    let total = l + ext[0] + ext[1];
+    fn as_is<F: for<'a> Fn(&'a Store) -> March<'a>>(f: F) -> F {
+        f
+    }
+    let march = as_is(|st| March { st, sides, b, s: if convex { 1.0 } else { -1.0 }, dir, size });
+    // stations, doubled until the sections half way between are met
+    let mut n = 8usize;
+    let (spots, secs, sf) = loop {
+        let h = total / n as f64;
+        let found = (|| {
+            let m = march(st);
+            let mut a = m.walk(ends[0], -ext[0], if ext[0] > 0.0 { 8 } else { 0 })?;
+            let mut spots = alloc::vec![a];
+            let mut mids = Vec::new();
+            for _ in 0..n {
+                mids.push(m.at(&m.on(a, 0.5 * h)?)?);
+                a = m.on(a, h)?;
+                spots.push(a);
+            }
+            if ext[1] == 0.0 {
+                // (exactly the end: the next tool of a chain starts there)
+                spots[n] = Spot { x: near(ends[1].x, &sides, spots[n].x), ..ends[1] };
+            }
+            let mut secs: Vec<Section> = Vec::new();
+            for a in &spots {
+                secs.push(m.at(a)?);
+            }
+            Some((spots, secs, mids))
+        })();
+        let (spots, secs, mids) = found.ok_or(no(16.0))?;
+        let tau: Vec<f64> = crate::math::spread(0.0, 1.0, n);
+        let mark = st.g.surfs.len();
+        let sf = skin(&mut st.g, fillet, &tau, &secs)?;
+        let (mut err, mut ang) = (0.0f64, 0.0f64);
+        for (k, sec) in mids.iter().enumerate() {
+            let um = (k as f64 + 0.5) / n as f64;
+            for (j, v) in [0.0, 1.0].into_iter().enumerate() {
+                let q = eval::surf(&st.g, sf, um, v);
+                err = err.max(dist(q.p, sec.q[j]));
+                if let (true, Some(nf), Some(np)) = (fillet, point_normal(st, &sides[j], [sec.x[2 * j], sec.x[2 * j + 1]]), unit(eval::normal(&q), 1e-300)) {
+                    ang = ang.max(len(cross(nf.1, np)));
+                }
+            }
+        }
+        if err <= tol && ang <= ANG || n >= 256 {
+            if err > 1e-5 * size {
+                return Err(no(17.0));
+            }
+            break (spots, secs, sf);
+        }
+        st.g.surfs.truncate(mark);
+        n *= 2;
+    };
+    // an edge through points on side k (and side j)
+    let through = |st: &mut Store, x: &[[f64; 4]], p: &[V3], on: &[usize], v: [S; 2]| -> R<S> {
+        let m = p.len() - 1;
+        let tau: Vec<f64> = crate::math::spread(0.0, 1.0, m);
+        let c3 = curve(&mut st.g, &tau, p.as_flattened(), 3)?;
+        let mut et = tol;
+        let mut c2 = [NONE; 2];
+        for &k in on {
+            let q: Vec<f64> = x.iter().flat_map(|x| [x[2 * k], x[2 * k + 1]]).collect();
+            c2[k] = curve(&mut st.g, &tau, &q, 2)?;
+            for j in 0..4 * m {
+                let u = (j as f64 + 0.5) / (4 * m) as f64;
+                let q = eval::curve2_pt(&st.g, c2[k], u);
+                et = et.max(1.5 * dist(eval::point(&st.g, sides[k].s, q[0], q[1]), eval::curve_pt(&st.g, c3, u)));
+            }
+        }
+        let e = held(st, c3, [0.0, 1.0], v, et)?;
+        for v in v {
+            crate::pcurve::raise_vtol(st, v, et);
+        }
+        for &k in on {
+            st.add_pcurve(e, sides[k].s, [c2[k], NONE])?;
+        }
+        Ok(e)
+    };
+    // the contact edges
+    let mut qv = [[S::NONE; 2]; 2];
+    let mut cs = [S::NONE; 2];
+    let xs: Vec<[f64; 4]> = secs.iter().map(|x| x.x).collect();
+    for k in 0..2 {
+        qv[k] = [st.vertex(secs[0].q[k], tol)?, st.vertex(secs[n].q[k], tol)?];
+        let p: Vec<V3> = secs.iter().map(|x| x.q[k]).collect();
+        cs[k] = through(st, &xs, &p, &[k], qv[k])?;
+        let lp = st.g.line2([0.0, k as f64], [1.0, 0.0])?;
+        st.add_pcurve(cs[k], sf, [lp, NONE])?;
+    }
+    // the two ends: in the plane of the section, each with the point of the edge's line
+    // there, a cut across both faces and the section itself
+    let mut tip = [S::NONE; 2];
+    let mut caps = Vec::new();
+    let mut cuts = [[S::NONE; 2]; 2];
+    let mut arcs = [S::NONE; 2];
+    let mut line: [Vec<Spot>; 2] = [Vec::new(), Vec::new()];
+    let mut t = ed.t;
+    for i in 0..2 {
+        let (a, sec) = if i == 0 { (spots[0], secs[0]) } else { (spots[n], secs[n]) };
+        let nz = unit(cross(sub(sec.q[0], sec.c), sub(sec.q[1], sec.c)), 1e-300).ok_or(no(18.0))?;
+        let nz = if dot(nz, a.d) < 0.0 { scale(nz, -1.0) } else { nz };
+        let end = march(st).spot(sec.q[0], nz, a.x).ok_or(no(18.0))?;
+        tip[i] = st.vertex(end.p, tol)?;
+        // how far past the edge's end (along it)
+        let out = if i == 0 { -1.0 } else { 1.0 };
+        let mut far = ext[i];
+        for _ in 0..8 {
+            let w = march(st).walk(ends[i], out * far, 8).ok_or(no(18.0))?;
+            let c = dot(w.d, nz);
+            if abs(c) < 0.05 {
+                return Err(no(18.0));
+            }
+            far += out * dot(sub(end.p, w.p), nz) / c;
+        }
+        if far > 10.0 * tol {
+            let mut w = ends[i];
+            line[i].push(w);
+            for _ in 0..16 {
+                w = march(st).on(w, out * far / 16.0).ok_or(no(18.0))?;
+                line[i].push(w);
+            }
+            line[i][16] = Spot { x: near(end.x, &sides, w.x), ..end };
+        } else {
+            t[i] = eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], end.p).0;
+        }
+        for k in 0..2 {
+            let (x0, x1) = ([end.x[2 * k], end.x[2 * k + 1]], [sec.x[2 * k], sec.x[2 * k + 1]]);
+            let mut x = Vec::new();
+            let mut p = Vec::new();
+            for j in 0..13 {
+                let f = j as f64 / 12.0;
+                let mut u = [x0[0] + (x1[0] - x0[0]) * f, x0[1] + (x1[1] - x0[1]) * f];
+                for _ in 0..if j % 12 == 0 { 0 } else { 20 } {
+                    let q = eval::surf(&st.g, sides[k].s, u[0], u[1]);
+                    let (g, a, b) = (dot(sub(q.p, sec.q[0]), nz), dot(q.su, nz), dot(q.sv, nz));
+                    // (the shortest way back into the plane)
+                    let w = unit(sub(nz, scale(unit(cross(q.su, q.sv), 1e-300).unwrap_or(nz), dot(nz, unit(cross(q.su, q.sv), 1e-300).unwrap_or(nz)))), 1e-12).ok_or(no(18.0))?;
+                    let (e, f, h) = (dot(q.su, q.su), dot(q.su, q.sv), dot(q.sv, q.sv));
+                    let det = e * h - f * f;
+                    let (c, d) = (dot(q.su, w), dot(q.sv, w));
+                    let du = [(h * c - f * d) / det, (e * d - f * c) / det];
+                    let l = -g / (a * du[0] + b * du[1]);
+                    u = [u[0] + l * du[0], u[1] + l * du[1]];
+                }
+                let q = eval::point(&st.g, sides[k].s, u[0], u[1]);
+                let mut y = [0.0; 4];
+                y[2 * k] = u[0];
+                y[2 * k + 1] = u[1];
+                x.push(y);
+                p.push(q);
+            }
+            cuts[i][k] = through(st, &x, &p, &[k], [tip[i], qv[k][i]])?;
+        }
+        let c = across(&mut st.g, fillet, &sec).ok_or(no(18.0))?;
+        arcs[i] = held(st, c, [0.0, 1.0], [qv[0][i], qv[1][i]], tol)?;
+        let lp = st.g.line2([i as f64, 0.0], [0.0, 1.0])?;
+        st.add_pcurve(arcs[i], sf, [lp, NONE])?;
+        caps.push(Frame::new(sec.q[0], nz, Some(sub(sec.q[1], sec.q[0]))).ok_or(no(18.0))?);
+    }
+    // the edge itself between its ends' continuations
+    let mut along = Vec::new();
+    let v: Vec<S> = (0..2).map(|i| if line[i].is_empty() { Ok(tip[i]) } else { st.vertex(ends[i].p, tol) }).collect::<R<_>>()?;
+    if !(t[1] > t[0]) {
+        return Err(no(18.0));
+    }
+    for i in 0..2 {
+        if i == 1 {
+            let m = held(st, ed.c, t, [v[0], v[1]], ed.tol.max(tol))?;
+            for k in 0..2 {
+                st.add_pcurve(m, sides[k].s, [pcs[k], NONE])?;
+            }
+            along.push(m);
+        }
+        if !line[i].is_empty() {
+            let x: Vec<[f64; 4]> = line[i].iter().map(|x| x.x).collect();
+            let p: Vec<V3> = line[i].iter().map(|x| x.p).collect();
+            let c = through(st, &x, &p, &[0, 1], [v[i], tip[i]])?;
+            along.push(if i == 0 { c.flip() } else { c });
+        }
+    }
+    let mut fs = Vec::new();
+    for k in 0..2 {
+        let mut w = along.clone();
+        w.extend_from_slice(&[cuts[1][k], cs[k].flip(), cuts[0][k].flip()]);
+        fs.push(patch(st, sides[k].s, &w, tol)?);
+    }
+    fs.push(patch(st, sf, &[cs[0], arcs[1], cs[1].flip(), arcs[0].flip()], tol)?);
+    for i in 0..2 {
+        let w = [cuts[i][0], arcs[i], cuts[i][1].flip()];
+        let s = st.g.plane(caps[i])?;
+        for x in w {
+            let c2 = crate::pcurve::compute(st, x.fwd(), s)?;
+            st.add_pcurve(x.fwd(), s, [c2, NONE])?;
+        }
+        fs.push(patch(st, s, &w, tol)?);
+    }
+    crate::build::orient_faces(st, &mut fs);
+    let mut sh = st.shell(&fs)?;
+    if mass::volume(st, sh)? < 0.0 {
+        let fl: Vec<S> = fs.iter().map(|f| f.flip()).collect();
+        sh = st.shell(&fl)?;
+    }
+    let so = st.solid(&[sh])?;
+    let rep = st.check(so);
+    if rep.ok() { Ok(so) } else { Err(rep.first.unwrap_or(no(19.0))) }
+}
+
+/// An edge whose vertices' tolerances take in how far its curve ends from them.
+fn held(st: &mut Store, c: u32, t: [f64; 2], v: [S; 2], tol: f64) -> R<S> {
+    for k in 0..2 {
+        let d = dist(eval::curve_pt(&st.g, c, t[k]), st.v[v[k].i()].p);
+        crate::pcurve::raise_vtol(st, v[k], tol.max(1.01 * d));
+    }
+    st.edge(c, t[0], t[1], v[0], v[1], tol)
+}
+
+/// A face of one loop, whichever way round it is given.
+fn patch(st: &mut Store, s: u32, es: &[S], tol: f64) -> R<S> {
+    let w = st.wire(es)?;
+    let f = st.face(s, &[w], tol)?;
+    let l = mass::uv_loops(st, f, 2)?;
+    if crate::valid::area2(&l[0]) > 0.0 {
+        return Ok(f);
+    }
+    let r: Vec<S> = es.iter().rev().map(|e| e.flip()).collect();
+    let w = st.wire(&r)?;
+    st.face(s, &[w], tol)
 }

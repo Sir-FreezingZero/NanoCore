@@ -143,8 +143,18 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
     for i in 0..n {
         let (a, fa, fb) = (ts[i], hs[i], hs[i + 1]);
         if fa == 0.0 {
-            // an exact zero sample: tangential if the neighbours agree in sign
-            out.push((a, i > 0 && hs[i - 1] * hs[i + 1] > 0.0));
+            // an exact zero sample: a contact if h has the same sign close by on both sides;
+            // else a crossing, and another may follow before a neighbouring sample
+            let d = 1e-6 * (ts[i + 1] - a);
+            let r = h(a + d);
+            let l = if i > 0 { h(a - d) } else { -r };
+            out.push((a, l * r > 0.0));
+            if r * fb < 0.0 {
+                out.push((bracket(h, a + d, ts[i + 1], r, fb, eps), false));
+            }
+            if i > 0 && l * hs[i - 1] < 0.0 {
+                out.push((bracket(h, ts[i - 1], a - d, hs[i - 1], l, eps), false));
+            }
             continue;
         }
         if fa * fb < 0.0 {
@@ -244,6 +254,11 @@ pub fn roots(h: &mut dyn FnMut(f64) -> f64, t0: f64, t1: f64, n: usize, tol: f64
     }
     if hs[n] == 0.0 {
         out.push((ts[n], false));
+        let d = 1e-6 * (ts[n] - ts[n - 1]);
+        let l = h(ts[n] - d);
+        if l * hs[n - 1] < 0.0 {
+            out.push((bracket(h, ts[n - 1], ts[n] - d, hs[n - 1], l, eps), false));
+        }
     }
     crate::math::sort_by(&mut out, |x, y| x.0 < y.0);
     // a root found twice (on a sample boundary) or a tangent root next to a crossing
