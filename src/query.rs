@@ -59,6 +59,17 @@ impl Ent {
             }
         }
     }
+    /// Second derivatives in its parameters: 00, 01, 11.
+    fn bend(&self, st: &Store, x: &[f64; 2]) -> [V3; 3] {
+        match *self {
+            Ent::P(_) => [[0.0; 3]; 3],
+            Ent::C(c, _) => [eval::curve(&st.g, c, x[0]).d2, [0.0; 3], [0.0; 3]],
+            Ent::F(s, _) => {
+                let e = eval::surf(&st.g, s, x[0], x[1]);
+                [e.suu, e.suv, e.svv]
+            }
+        }
+    }
     fn clamp(&self, x: &mut [f64; 2]) {
         match *self {
             Ent::C(_, r) => x[0] = clamp(x[0], r[0], r[1]),
@@ -94,7 +105,9 @@ impl Ent {
     }
 }
 
-/// Gauss-Newton (damped) on the parameters of a and b for the closest points.
+/// The closest points of a and b from the parameters given: Newton's method on half the squared
+/// distance, damped. (Without the second derivatives, Gauss-Newton, it stalls where the distance
+/// comes near a radius of curvature; it stands in where they lead uphill.)
 fn refine(st: &Store, a: Ent, b: Ent, xa: &mut [f64; 2], xb: &mut [f64; 2]) -> f64 {
     let (ka, kb) = (a.k(), b.k());
     let n = ka + kb;
@@ -103,6 +116,7 @@ fn refine(st: &Store, a: Ent, b: Ent, xa: &mut [f64; 2], xb: &mut [f64; 2]) -> f
         return cur;
     }
     let mut lam = 1e-9;
+    let mut newton = true;
     for _ in 0..100 {
         let (p, da) = a.at(st, xa);
         let (q, db) = b.at(st, xb);
@@ -122,6 +136,16 @@ fn refine(st: &Store, a: Ent, b: Ent, xa: &mut [f64; 2], xb: &mut [f64; 2]) -> f
             }
             m[i][i] += lam * m[i][i].max(1e-30);
             m[i][4] = -dot(j[i], r);
+        }
+        if newton {
+            for (e, x, at, k, sign) in [(a, &*xa, 0, ka, 1.0), (b, &*xb, ka, kb, -1.0)] {
+                let h = e.bend(st, x).map(|h| sign * dot(h, r));
+                for i in 0..k {
+                    for l in 0..k {
+                        m[at + i][at + l] += h[i + l];
+                    }
+                }
+            }
         }
         for c in 0..n {
             let mut pv = c;
@@ -164,7 +188,10 @@ fn refine(st: &Store, a: Ent, b: Ent, xa: &mut [f64; 2], xb: &mut [f64; 2]) -> f
             if step < 1e-15 * (1.0 + abs(xa[0]) + abs(xb[0])) || gain < 1e-16 * (1.0 + d) {
                 break;
             }
+        } else if newton && lam < 1e-3 {
+            newton = false;
         } else {
+            newton = true;
             lam *= 10.0;
             if lam > 1e8 {
                 break;
@@ -329,7 +356,7 @@ pub fn distance(st: &Store, a: S, b: S) -> R<Near> {
     Ok(best)
 }
 
-/// Closest point of shape s to point p (distance, point, sub-shape).
+/// Closest point of shape s to point p: distance d, the point pa on s and its sub-shape sa.
 pub fn closest(st: &mut Store, s: S, p: V3) -> R<Near> {
     let m = st.mark();
     let v = st.vertex(p, 0.0)?;

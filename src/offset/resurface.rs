@@ -274,6 +274,16 @@ pub(super) fn edge_kind(st: &Store, e: S, uses: &[EUse]) -> u8 {
     kind
 }
 
+/// Whether the solid fills more than a right angle (but less than a flat one) at edge e.
+pub(super) fn obtuse(st: &Store, e: S, uses: &[EUse]) -> bool {
+    let ed = st.e[e.i()];
+    edge_kind(st, e, uses) == 1
+        && (0..3).any(|i| {
+            let t = ed.t[0] + (ed.t[1] - ed.t[0]) * (0.25 + 0.25 * i as f64);
+            matches!((side(st, e, &uses[0], t), side(st, e, &uses[1], t)), (Some((a, _)), Some((b, _))) if dot(a, b) > 1e-9)
+        })
+}
+
 /// Largest angle (as |n1 x n2|) between the two faces' normals along edge e, None where
 /// they face apart (a fold) or cannot be evaluated.
 fn kink(st: &Store, e: S, uses: &[EUse]) -> Option<f64> {

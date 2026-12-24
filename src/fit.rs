@@ -253,14 +253,32 @@ pub fn max_err(kn: &[f64], p: usize, c: &[f64], dim: usize, t: &[f64], pts: &[f6
 
 /// Smallest least-squares spline within `tol` of the points (control points grow by
 /// half until the error is met; at worst the interpolant). Returns (knots, cps, error).
+/// Between the points, where nothing holds it and it can swing out unseen, it must stay with
+/// the interpolant.
 pub fn approximate(t: &[f64], pts: &[f64], dim: usize, p: usize, tol: f64) -> R<(Vec<f64>, Vec<f64>, f64)> {
     let m = t.len();
     let mut n = (p + 1).min(m);
+    let mut between: Option<(Vec<f64>, Vec<f64>)> = None;
     loop {
         let (kn, c) = lsq(t, pts, dim, p, n)?;
-        let e = max_err(&kn, p.min(n - 1).max(1), &c, dim, t, pts);
-        if e <= tol || n >= m {
+        let q = p.min(n - 1).max(1);
+        let e = max_err(&kn, q, &c, dim, t, pts);
+        if n >= m {
             return Ok((kn, c, e));
+        }
+        if e <= tol {
+            if between.is_none() {
+                let (ki, ci) = interpolate(t, pts, dim, p)?;
+                let at: Vec<f64> = t.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+                let mut on = alloc::vec![0.0; at.len() * dim];
+                for (x, o) in at.iter().zip(on.chunks_mut(dim)) {
+                    value(&ki, p.min(m - 1).max(1), &ci, dim, *x, o);
+                }
+                between = Some((at, on));
+            }
+            if between.as_ref().is_some_and(|(at, on)| max_err(&kn, q, &c, dim, at, on) <= 4.0 * tol) {
+                return Ok((kn, c, e));
+            }
         }
         n = (n + (n / 2).max(1)).min(m);
     }

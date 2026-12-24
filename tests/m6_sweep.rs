@@ -169,12 +169,10 @@ fn lofts() {
             fails.push("sheet".into());
         }
     }
-    // errors: one section, mismatched edge counts (square vs triangle)
-    let tri = polygon(&mut st, &[[0.0; 3], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]], true).unwrap();
+    // error: one section
     let sq = square(&mut st, [0.0; 3], 1.0);
     let e1 = loft(&mut st, &[sq], true, true).unwrap_err();
-    let e2 = loft(&mut st, &[sq, tri], true, true).unwrap_err();
-    println!("errors: single section {:?}, square/triangle {:?}", e1.code(), e2.code());
+    println!("error: single section {:?}", e1.code());
     // determinism
     let mk = || {
         let mut s2 = Store::new();
@@ -337,3 +335,94 @@ fn export_results_for_occt() {
     std::fs::write(format!("{dir}/values.json"), format!("{{{}}}", vals.join(",\n"))).unwrap();
 }
 
+
+/// A pipe and a bar round a corner: straight up to it and on from it, the outside filled by
+/// the section turned about the corner (OCCT: 4505.58 and 3228.41 for the first two).
+#[test]
+fn round_corners() {
+    let path = [[0.0, 0.0, 0.0], [0.0, 0.0, 50.0], [40.0, 0.0, 50.0]];
+    let mut st = Store::new();
+    let spine = polygon(&mut st, &path, false).unwrap();
+    let pipe = disk(&mut st, path[0], [0.0, 0.0, 1.0], 4.0);
+    let v = {
+        let s = sweep(&mut st, pipe, spine, Mode::Frenet).unwrap();
+        assert!(st.check(s).ok());
+        mass::volume(&st, s).unwrap()
+    };
+    // the two cylinders share an elbow (half of two crossing cylinders' common part, less
+    // the parts past the corner) and a quarter ball is added on the outside
+    assert!((v - 4505.58).abs() < 0.02, "{v}");
+    let w = square(&mut st, path[0], 6.0);
+    let bar = planar_face(&mut st, &[w]).unwrap();
+    let s = sweep(&mut st, bar, spine, Mode::Frenet).unwrap();
+    // 6 x 6 bars that share 3 x 3 x 6, and a quarter disk of radius 3
+    let want = 36.0 * 90.0 - 54.0 + std::f64::consts::PI * 9.0 / 4.0 * 6.0;
+    let v = mass::volume(&st, s).unwrap();
+    assert!(st.check(s).ok() && (v - want).abs() < 1e-9 * want, "{v} {want}");
+    // corners both ways, one after the other, in space
+    let path = [[0.0, 0.0, 0.0], [0.0, 0.0, 50.0], [40.0, 0.0, 50.0], [40.0, 30.0, 50.0], [60.0, 50.0, 30.0]];
+    let spine = polygon(&mut st, &path, false).unwrap();
+    for f in [pipe, bar] {
+        let s = sweep(&mut st, f, spine, Mode::Frenet).unwrap();
+        assert!(st.check(s).ok() && st.explore(s, Kind::Solid).len() == 1);
+        // the elbow at the last, slanting corner is there: just past it, on the outside
+        let out = unit([-1.0, 1.0, 1.0], 0.0).unwrap();
+        let c = nano_kernel::boolean::classify(&st, s, madd([40.0, 30.0, 50.0], out, 2.0), 1e-7).unwrap();
+        assert_eq!(c, 1);
+    }
+}
+
+/// A flat spine that turns both ways: the section keeps upright, V = A L.
+#[test]
+fn flat_spine_with_an_inflection() {
+    let mut st = Store::new();
+    let pts: Vec<V3> = (0..=24).map(|i| i as f64 / 24.0).map(|t| [15.0 * (t * TAU).sin(), 0.0, 60.0 * t]).collect();
+    let c = fit::interp_curve(&mut st.g, &pts, 3).unwrap();
+    let e = curve_edge(&mut st, c);
+    let d = nano_kernel::eval::curve(&st.g, c, nano_kernel::eval::curve_domain(&st.g, c)[0]).d1;
+    let f = disk(&mut st, pts[0], unit(d, 0.0).unwrap(), 2.0);
+    let s = sweep(&mut st, f, e, Mode::Frenet).unwrap();
+    let (v, want) = (mass::volume(&st, s).unwrap(), std::f64::consts::PI * 4.0 * curve_len(&st, c));
+    assert!(st.check(s).ok() && (v - want).abs() < 1e-6 * want, "{v} {want}");
+}
+
+/// Sections with different numbers of edges: divided at each other's vertices.
+#[test]
+fn loft_of_unlike_sections() {
+    let mut st = Store::new();
+    let six: Vec<V3> = (0..6).map(|i| i as f64 * TAU / 6.0).map(|a| [12.0 * a.cos(), 12.0 * a.sin(), 0.0]).collect();
+    let six = polygon(&mut st, &six, true).unwrap();
+    let four = square(&mut st, [0.0, 0.0, 30.0], 10.0);
+    for ruled in [true, false] {
+        let s = loft(&mut st, &[six, four], ruled, true).unwrap();
+        let v = mass::volume(&st, s).unwrap();
+        // (OCCT, dividing the same way: 6702.0)
+        assert!(st.check(s).ok() && (v - 6702.0).abs() < 0.05 * 6702.0, "{v}");
+        eprintln!("six to four: {v} faces {}", st.explore(s, Kind::Face).len());
+    }
+    // a circle in two arcs to a square: as a whole circle
+    let v = [[6.0, 0.0, 30.0], [-6.0, 0.0, 30.0]].map(|p| st.vertex(p, 0.0).unwrap());
+    let e = [arc3(&mut st, v[0], [0.0, 6.0, 30.0], v[1]).unwrap(), arc3(&mut st, v[1], [0.0, -6.0, 30.0], v[0]).unwrap()];
+    let two = st.wire(&e).unwrap();
+    let whole = circle(&mut st, [0.0, 0.0, 30.0], [0.0, 0.0, 1.0], 6.0);
+    let base = square(&mut st, [0.0; 3], 20.0);
+    let v = [two, whole].map(|w| {
+        let s = loft(&mut st, &[base, w], false, true).unwrap();
+        assert!(st.check(s).ok() && st.explore(s, Kind::Face).len() == 6);
+        mass::volume(&st, s).unwrap()
+    });
+    assert!((v[0] - v[1]).abs() < 1e-9 * v[1], "{v:?}");
+}
+
+/// A curve fitted to points stays with them in between, too (it swung out by 8 near the end).
+#[test]
+fn fitted_curve_between_its_points() {
+    let mut st = Store::new();
+    let at = |t: f64| [40.0 - 40.0 * t, 10.0 + 6.0 * (6.0 * t).sin(), 0.0];
+    for n in 10..60 {
+        let pts: Vec<V3> = (0..=n).map(|i| at(i as f64 / n as f64)).collect();
+        let (c, e) = fit::approx_curve(&mut st.g, &pts, 3, 1e-3).unwrap();
+        let far = (0..=600).map(|i| nano_kernel::eval::curve(&st.g, c, i as f64 / 600.0).p).map(|p| (p[1] - at((40.0 - p[0]) / 40.0)[1]).abs()).fold(0.0, f64::max);
+        assert!(e <= 1e-3 && far < if n < 20 { 0.6 } else { 0.01 }, "{n}: {e} {far}");
+    }
+}

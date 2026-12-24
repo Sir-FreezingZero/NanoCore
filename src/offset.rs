@@ -159,23 +159,76 @@ fn hollow_raw(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<
         st.chk(*f, Some(Kind::Face))?;
     }
     let mark = st.mark();
-    let r = hollow_resurfaced(st, solid, removed, t, join);
-    if r.is_err() && t > 0.0 && join == Join::Arc && !cfg!(feature = "debug") {
-        // the offset changes the topology (a face, or a whole thin feature, vanishes from
-        // the inner body): the same wall from its definition
-        let _ = st.rollback(mark);
-        let r2 = (|| {
-            let (solid, um) = crate::heal::unify_map(st, solid)?;
-            let rm = after_merge(removed, &um);
-            hollow_slabs(st, solid, &rm, t)
-        })();
-        if r2.is_ok() {
-            return r2;
-        }
-        let _ = st.rollback(mark);
-        return r;
+    let first = hollow_resurfaced(st, solid, removed, t, join);
+    if first.is_ok() {
+        return first;
     }
-    rollback(st, mark, r)
+    // the offset changes the topology: a face, or a whole thin feature, vanishes from the
+    // other body
+    st.rollback(mark)?;
+    let (solid, um) = crate::heal::unify_map(st, solid)?;
+    let rm = after_merge(removed, &um);
+    let start = st.mark();
+    // the same wall from the solid without its small roundings, else from its definition
+    for (simpler, by_slabs) in [(true, false), (true, true), (false, true)] {
+        if by_slabs && (t < 0.0 || join != Join::Arc) {
+            continue;
+        }
+        let r = (|| {
+            let (base, open) = if simpler { without_vanishing(st, solid, &rm, t)? } else { (solid, rm.clone()) };
+            let other = if by_slabs { cavity_by_slabs(st, base, &open, t)? } else { other_side(st, base, &open, t, join)? };
+            let args = if t > 0.0 { [solid, other] } else { [other, solid] };
+            let r = boolean::boolean(st, Op::Cut, &args, 0.0)?;
+            valid_or(st, r)
+        })();
+        if r.is_ok() {
+            return r;
+        }
+        st.rollback(start)?;
+    }
+    st.rollback(mark)?;
+    first
+}
+
+/// The solid without the roundings that an offset by t makes vanish: faces curved about the
+/// side it moves to, no wider than t. A solid with its edges rounded by r is what a ball of
+/// radius r reaches inside the sharp one, so moved in by r or more both leave the same body
+/// (and the same with inside and outside exchanged). Also the opened faces' numbers there.
+fn without_vanishing(st: &mut Store, solid: S, open: &[u32], t: f64) -> R<(S, Vec<u32>)> {
+    let faces = mass::face_uses(st, solid);
+    let mark = st.mark();
+    let mut gone: Vec<S> = Vec::new();
+    for f in &faces {
+        let d = if f.rev() { t } else { -t };
+        if !open.contains(&f.idx()) && matches!(offset_surf(st, st.f[f.i()].s, d), Err(e) if e.code() == Code::Degenerate) {
+            gone.push(*f);
+        }
+    }
+    st.rollback(mark)?;
+    if gone.is_empty() {
+        return fail(Code::Unsupported, solid.0, t);
+    }
+    // a point inside every opened face finds the face again
+    let tol = st.tol.lin;
+    let mut at: Vec<(V3, S)> = Vec::new();
+    for &o in open {
+        let Some(&f) = faces.iter().find(|f| f.idx() == o) else { continue };
+        let fi = boolean::finfo(st, f, 0, tol)?;
+        let q = boolean::inner_point(&fi).ok_or(Error::new(Code::Geometry, o, 0.0))?;
+        at.push((eval::point(&st.g, fi.s, q[0], q[1]), f));
+    }
+    let base = crate::defeature::remove_faces(st, solid, &gone)?;
+    let mut now: Vec<u32> = Vec::new();
+    for f in mass::face_uses(st, base) {
+        let fi = boolean::finfo(st, f, 0, tol)?;
+        for (p, _) in &at {
+            let (q, d) = st.g.nearest(fi.s, *p, None);
+            if d <= 10.0 * tol && boolean::in_face(st, &fi, q, *p, tol) != 0 {
+                now.push(f.idx());
+            }
+        }
+    }
+    if now.len() != at.len() { fail(Code::Topology, base.0, now.len() as f64) } else { Ok((base, now)) }
 }
 
 /// The faces' numbers after `unify_map`, which gave the pairs (old, new).
@@ -183,42 +236,44 @@ fn after_merge(faces: &[S], merged: &[(u32, S)]) -> Vec<u32> {
     faces.iter().map(|f| merged.iter().find(|x| x.0 == f.idx()).map_or(f.idx(), |x| x.1.idx())).collect()
 }
 
+/// The other side of a wall of thickness t: faces moved by -t; removed faces stay, so the two
+/// bodies meet there (coplanar faces, which the Boolean opens; moving them can turn short
+/// edges inside out, and would move the rim). Same topology as the solid.
+fn other_side(st: &mut Store, solid: S, rm: &[u32], t: f64, join: Join) -> R<S> {
+    let mut prm = alloc::vec![t, (join == Join::Arc) as u8 as f64];
+    for f in rm {
+        prm.push(*f as f64);
+    }
+    let op = st.op_begin(51, &bytes(&prm), &[solid]);
+    let dist_of = |f: u32| if rm.contains(&f) { 0.0 } else { -t };
+    let (other, gap) = offset_faces(st, solid, &dist_of, op, join)?;
+    st.op_end(op, other);
+    #[cfg(feature = "debug")]
+    unsafe {
+        LAST_INNER = other.0;
+    }
+    let other = valid_or(st, other)?;
+    let other = if gap.is_empty() { other } else { gap_fill(st, other, &gap, abs(t))? };
+    #[cfg(feature = "debug")]
+    unsafe {
+        LAST_INNER = other.0;
+    }
+    Ok(other)
+}
+
 /// Hollow by offsetting the faces (same topology).
 fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join) -> R<S> {
-    {
-        let (solid, um) = crate::heal::unify_map(st, solid)?;
-        let rm = after_merge(removed, &um);
-        let mut prm = alloc::vec![t, (join == Join::Arc) as u8 as f64];
-        for f in &rm {
-            prm.push(*f as f64);
+    let (solid, um) = crate::heal::unify_map(st, solid)?;
+    let rm = after_merge(removed, &um);
+    let other = other_side(st, solid, &rm, t, join)?;
+    if t > 0.0 {
+        if let Some(r) = hollow_direct(st, solid, other, &rm)? {
+            return Ok(r);
         }
-        let op = st.op_begin(51, &bytes(&prm), &[solid]);
-        // the other side of the wall: faces moved by -t; removed faces stay, so the two
-        // bodies meet there (coplanar faces, which the Boolean opens; moving them can turn
-        // short edges inside out, and would move the rim)
-        let dist_of = |f: u32| if rm.contains(&f) { 0.0 } else { -t };
-        let (other, gap) = offset_faces(st, solid, &dist_of, op, join)?;
-        st.op_end(op, other);
-        #[cfg(feature = "debug")]
-        unsafe {
-            LAST_INNER = other.0;
-        }
-        let other = valid_or(st, other)?;
-        let other = if gap.is_empty() { other } else { gap_fill(st, other, &gap, abs(t))? };
-        #[cfg(feature = "debug")]
-        unsafe {
-            LAST_INNER = other.0;
-        }
-        if t > 0.0 {
-            if let Some(r) = hollow_direct(st, solid, other, &rm)? {
-                return Ok(r);
-            }
-            boolean::boolean(st, Op::Cut, &[solid, other], 0.0)
-        } else {
-            // outward walls: the grown body minus the original, opened at the removed faces
-            let grown_cut = boolean::boolean(st, Op::Cut, &[other, solid], 0.0)?;
-            Ok(grown_cut)
-        }
+        boolean::boolean(st, Op::Cut, &[solid, other], 0.0)
+    } else {
+        // outward walls: the grown body minus the original, opened at the removed faces
+        boolean::boolean(st, Op::Cut, &[other, solid], 0.0)
     }
 }
 
@@ -320,23 +375,131 @@ fn hollow_direct(st: &mut Store, solid: S, inner: S, removed: &[u32]) -> R<Optio
     Ok(Some(out))
 }
 
-/// Hollow (t > 0, rounded joins) from its definition: the wall is the solid's points
-/// within t of its faces other than the removed ones. The cavity is the solid less, for
+/// The cavity (t > 0, rounded joins) from its definition: the wall is the solid's points
+/// within t of its faces other than the removed ones, so the cavity is the solid less, for
 /// every such face, its inward slab (the face thickened by t: points whose nearest point
 /// is inside the face), and, for every concave edge between two such faces, the tube of
 /// radius t about it with balls at its ends (points whose nearest point is on the edge:
 /// the rounded joins). Any topology: thin features, faces that vanish.
-fn hollow_slabs(st: &mut Store, solid: S, removed: &[u32], t: f64) -> R<S> {
+///
+/// A slab ends square to its face, so beside a leaning wall (one that makes an obtuse angle
+/// with the opening) it would stop short of the opening. There the wall is run on through
+/// it: a flat one or a cone by a `skirt`, any other by taking the walls from the solid grown by t at
+/// the opened faces, which is not possible where a face leaves the opening smoothly.
+fn cavity_by_slabs(st: &mut Store, solid: S, removed: &[u32], t: f64) -> R<S> {
     let faces = mass::face_uses(st, solid);
-    let mut cutters: Vec<S> = Vec::new();
+    let adj = adjacency(st, &faces);
+    let mark = st.mark();
+    let mut leaning = Vec::new();
+    let first = (|| {
+        let mut skirts = Vec::new();
+        for (e, us) in &adj.e {
+            let e = S::new(Kind::Edge, *e);
+            let [a, b] = us[..] else { continue };
+            if removed.contains(&a.f) != removed.contains(&b.f) && obtuse(st, e, us) {
+                leaning.push(e);
+                skirts.push(if removed.contains(&a.f) { skirt(st, &adj, e, &b, &a, t)? } else { skirt(st, &adj, e, &a, &b, t)? });
+            }
+        }
+        slabs(st, solid, removed, t, (solid, removed), &leaning, skirts)
+    })();
+    if first.is_ok() || leaning.is_empty() {
+        return first;
+    }
+    st.rollback(mark)?;
+    let r = grown_slabs(st, solid, removed, t, &leaning);
+    if r.is_ok() { r } else { first }
+}
+
+/// The slab of thickness t of what the face `wall` would be past its edge e with the flat
+/// opening, as far as the slab reaches into the solid there: of a flat wall with a straight
+/// edge, or a cone cut square to its axis. A flat one follows at its ends the face's own
+/// next edges, continued.
+fn skirt(st: &mut Store, adj: &Adj, e: S, wall: &EUse, opening: &EUse, t: f64) -> R<S> {
+    let ed = st.e[e.i()];
+    let of = |f: u32| st.g.surfs[st.f[f as usize].s as usize];
+    let (Some((n, into)), Some((m, _))) = (side(st, e, wall, ed.t[0]), side(st, e, opening, ed.t[0])) else {
+        return fail(Code::Unsupported, e.0, t);
+    };
+    let up = scale(into, -1.0);
+    let high = t * dot(n, m) / cross_len(&n, &m);
+    match (st.g.curves[ed.c as usize], of(wall.f), of(opening.f)) {
+        (Curve::Line { .. }, Surf::Plane { .. }, Surf::Plane { .. }) => {}
+        (Curve::Conic { f, a, b }, Surf::Cone { f: cone, .. }, Surf::Plane { .. }) if abs(a - b) <= 1e-12 * a && cross_len(&f.z, &cone.z) < 1e-9 => {
+            // its profile at the edge's start, turned about the axis
+            let p = eval::curve_pt(&st.g, ed.c, ed.t[0]);
+            let q = madd(p, up, high);
+            let pts = [p, q, madd(q, n, -t), madd(p, n, -t)];
+            let rad = toward(&f.o, &p).ok_or(Error::new(Code::Degenerate, e.0, a))?;
+            if pts.iter().any(|x| dot(sub(*x, f.o), rad) < st.tol.lin) {
+                return fail(Code::Unsupported, e.0, a);
+            }
+            let outline = crate::build::polygon(st, &pts, true)?;
+            let face = planar_face(st, &[outline])?;
+            return crate::build::revolve(st, face, f.o, f.z, ed.t[1] - ed.t[0]);
+        }
+        _ => return fail(Code::Unsupported, e.0, t),
+    }
+    let end = ed.v.map(|v| st.v[v as usize].p);
+    // how far each end moves along the edge for every step up
+    let along = unit(sub(end[1], end[0]), 1e-300).ok_or(Error::new(Code::Degenerate, e.0, 0.0))?;
+    let lean = [0, 1].map(|k| {
+        let next = adj.e.iter().find(|(x, us)| {
+            *x != e.idx() && us.iter().any(|u| u.f == wall.f) && us.iter().all(|u| u.f != opening.f) && st.e[*x as usize].v.contains(&ed.v[k])
+        });
+        let Some((x, _)) = next else { return 0.0 };
+        let x = st.e[*x as usize];
+        let at_end = x.v[1] == ed.v[k];
+        let d = eval::curve(&st.g, x.c, x.t[at_end as usize]).d1;
+        let d = scale(d, if at_end { 1.0 } else { -1.0 });
+        let rise = dot(d, up);
+        if rise > 0.1 * len(d) { dot(d, along) / rise } else { 0.0 }
+    });
+    // (the ends may meet on the way up)
+    let wide = dist(end[0], end[1]);
+    let top = wide + high * (lean[1] - lean[0]);
+    let mut pts = alloc::vec![end[0], end[1]];
+    if top > 1e-3 * wide {
+        pts.push(add(end[1], add(scale(up, high), scale(along, high * lean[1]))));
+        pts.push(add(end[0], add(scale(up, high), scale(along, high * lean[0]))));
+    } else {
+        let h = wide / (lean[0] - lean[1]);
+        pts.push(add(end[0], add(scale(up, h), scale(along, h * lean[0]))));
+    }
+    let outline = crate::build::polygon(st, &pts, true)?;
+    let face = planar_face(st, &[outline])?;
+    crate::build::extrude(st, face, scale(n, -t))
+}
+
+/// `slabs` from the solid grown by t at its opened faces.
+fn grown_slabs(st: &mut Store, solid: S, removed: &[u32], t: f64, leaning: &[S]) -> R<S> {
+    let op = st.op_begin(51, &bytes(&[t]), &[solid]);
+    let (g, _) = offset_faces(st, solid, &|f| if removed.contains(&f) { t } else { 0.0 }, op, Join::Intersection)?;
+    st.op_end(op, g);
+    let g = valid_or(st, g)?;
+    // (the same faces in the same order)
+    let (a, b) = (mass::face_uses(st, solid), mass::face_uses(st, g));
+    let open: Vec<u32> = a.iter().zip(&b).filter(|x| removed.contains(&x.0.idx())).map(|x| x.1.idx()).collect();
+    slabs(st, g, &open, t, (solid, removed), leaning, Vec::new())
+}
+
+/// The cutting of `cavity_by_slabs`; `own` is the solid itself, and its opened
+/// faces, where `solid` is it grown, `leaning` as for `carve`; `cutters`: what else to cut away.
+fn slabs(st: &mut Store, solid: S, removed: &[u32], t: f64, own: (S, &[u32]), leaning: &[S], mut cutters: Vec<S>) -> R<S> {
+    let faces = mass::face_uses(st, solid);
     for f in &faces {
         if removed.contains(&f.idx()) {
             continue;
         }
-        cutters.push(thicken_raw(st, *f, -t)?);
+        cutters.push(match st.g.surfs[st.f[f.i()].s as usize] {
+            Surf::Plane { f: p } => crate::build::extrude(st, f.fwd(), scale(p.z, if f.rev() { t } else { -t }))?,
+            _ => thicken_raw(st, *f, -t)?,
+        });
     }
     let adj = adjacency(st, &faces);
-    let mut balls: Vec<u32> = Vec::new();
+    let mut concave: Vec<(S, &Vec<EUse>)> = Vec::new();
+    // the concave edges at every vertex, by their direction away from it
+    let mut ends: Vec<(u32, V3)> = Vec::new();
     for (e, us) in &adj.e {
         if us.len() != 2 || us.iter().any(|u| removed.contains(&u.f)) {
             continue;
@@ -346,36 +509,154 @@ fn hollow_slabs(st: &mut Store, solid: S, removed: &[u32], t: f64) -> R<S> {
             continue;
         }
         let ed = st.e[*e as usize];
-        cutters.push(tube(st, ed.c, ed.t[0], ed.t[1], t)?);
-        for v in ed.v {
-            if !balls.contains(&v) {
-                balls.push(v);
+        concave.push((es, us));
+        for k in 0..2 {
+            let d = eval::curve(&st.g, ed.c, ed.t[k]).d1;
+            ends.push((ed.v[k], unit(if k == 0 { d } else { scale(d, -1.0) }, 1e-300).unwrap_or([0.0; 3])));
+        }
+    }
+    // a ball where concave edges meet at an angle: past the end of a single one, or where
+    // two go on in each other, no point has the vertex as its nearest
+    let (mut needed, mut others): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+    for &(v, d) in &ends {
+        let mut rest = ends.iter().filter(|x| x.0 == v && x.1 != d);
+        let bent = rest.clone().count() > 1 || rest.any(|x| dot(x.1, d) > -1.0 + 1e-9);
+        let list = if bent { &mut needed } else { &mut others };
+        if !list.contains(&v) {
+            list.push(v);
+        }
+    }
+    let ball = |st: &mut Store, v: u32| crate::build::sphere(st, Frame { o: st.v[v as usize].p, ..Frame::WORLD }, t);
+    if own.0 == solid {
+        needed.append(&mut others);
+    }
+    // What is left depends neither on the order of the cuts nor on how much of a tube the
+    // slabs beside it take away already, but on the way there two cutters can only just
+    // touch: then the other way round. Last with the vertices passed over, in case one was
+    // needed.
+    let mark = st.mark();
+    let mut first = None;
+    for (whole, backwards, all) in [(false, false, false), (true, true, false), (false, true, false), (true, false, true), (false, false, true)] {
+        let r = (|| {
+            let mut order: Vec<S> = Vec::new();
+            for &v in others.iter().filter(|_| all) {
+                order.push(ball(st, v)?);
+            }
+            order.extend_from_slice(&cutters);
+            for &(e, us) in &concave {
+                let ed = st.e[e.i()];
+                let wedge = if whole { None } else { slice(st, e, us, t) };
+                order.push(wedge.unwrap_or_else(|| tube(st, ed.c, ed.t[0], ed.t[1], t))?);
+            }
+            for &v in &needed {
+                order.push(ball(st, v)?);
+            }
+            if backwards {
+                order.reverse();
+            }
+            carve(st, solid, &order, own, t, leaning)
+        })();
+        if r.is_ok() {
+            return r;
+        }
+        first = first.or(Some(r));
+        st.rollback(mark)?;
+    }
+    first.unwrap_or(fail(Code::Geometry, solid.0, t))
+}
+
+/// What the cutters, one after the other, leave of the solid. Its faces inside `own` must
+/// lie t away from the walls there, but for those about the rim of an opening: there the
+/// wall may end square or round, but at the `leaning` edges not nearer than t.
+fn carve(st: &mut Store, solid: S, cutters: &[S], (own, removed): (S, &[u32]), t: f64, leaning: &[S]) -> R<S> {
+    let mut cav = solid;
+    for &c in cutters {
+        cav = boolean::boolean(st, Op::Cut, &[cav, c], 0.0)?;
+    }
+    let cav = valid_or(st, cav)?;
+    let walls = only(&mass::face_uses(st, own), &|f| !removed.contains(&f.idx()));
+    let wall = st.shell(&walls)?;
+    let open = only(&mass::face_uses(st, own), &|f| removed.contains(&f.idx()));
+    let faces = mass::face_uses(st, cav);
+    if faces.is_empty() {
+        return fail(Code::Geometry, solid.0, 0.0);
+    }
+    for f in faces {
+        let fi = boolean::finfo(st, f, 0, st.tol.lin)?;
+        let Some(q) = boolean::inner_point(&fi) else { continue };
+        let p = eval::point(&st.g, fi.s, q[0], q[1]);
+        let near = crate::query::closest(st, wall, p)?;
+        // (outside, the solid's surface only shows where the cavity breaks through a wall)
+        let out = boolean::classify_all(st, own, &[p], st.tol.lin)?[0] != 1;
+        if abs(near.d - t) <= 1e-3 * t || out && near.d > 10.0 * st.tol.lin {
+            continue;
+        }
+        let mut on = |all: &[S]| -> R<bool> {
+            for &o in all {
+                if crate::query::closest(st, o, near.pa)?.d <= 10.0 * st.tol.lin {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        if !on(&open)? || (near.d < t && on(leaning)?) {
+            return fail(Code::Geometry, f.0, near.d);
+        }
+    }
+    Ok(cav)
+}
+
+/// What the slabs of the two faces at concave edge e leave out: the slice of the tube of
+/// radius r about it between them. None where the faces do not keep their angles along the
+/// edge (or it is no line or circle), or the slice would reach past the circle's axis.
+fn slice(st: &mut Store, e: S, us: &[EUse], r: f64) -> Option<R<S>> {
+    let ed = st.e[e.i()];
+    // the directions into the solid at the start, and the frame they are given in, which
+    // goes along the edge
+    let (mut dirs, mut frame) = ([[0.0; 3]; 2], [[0.0; 3]; 2]);
+    let mut first = [[0.0; 2]; 2];
+    for (k, x) in [0.0, 0.31, 0.67, 1.0].into_iter().enumerate() {
+        let t = ed.t[0] + (ed.t[1] - ed.t[0]) * x;
+        let p = eval::curve_pt(&st.g, ed.c, t);
+        let (rad, ax) = match st.g.curves[ed.c as usize] {
+            Curve::Line { d, .. } => {
+                let f = Frame::new(p, d, None)?;
+                (f.x, cross(f.z, f.x))
+            }
+            Curve::Conic { f, a, b } if abs(a - b) <= 1e-12 * a => (toward(&f.o, &p)?, f.z),
+            _ => return None,
+        };
+        for i in 0..2 {
+            let n = side(st, e, &us[i], t)?.0;
+            let q = [-dot(n, rad), -dot(n, ax)];
+            if k == 0 {
+                first[i] = q;
+                dirs[i] = add(scale(rad, q[0]), scale(ax, q[1]));
+                frame = [rad, ax];
+            } else if abs(q[0] - first[i][0]) + abs(q[1] - first[i][1]) > 1e-9 {
+                return None;
             }
         }
     }
-    for v in balls {
-        let p = st.v[v as usize].p;
-        cutters.push(crate::build::sphere(st, Frame { o: p, ..Frame::WORLD }, t)?);
+    let mid = unit(add(dirs[0], dirs[1]), 1e-6)?;
+    if let Curve::Conic { a, .. } = st.g.curves[ed.c as usize] {
+        if [dirs[0], dirs[1], mid].iter().any(|d| a + r * dot(*d, frame[0]) < -1e-12 * a) {
+            return None;
+        }
     }
-    // (the cavity does not depend on the order of the cuts, but an order can pass through
-    // a shape where two cutters only just touch: then the other way round)
-    let mark = st.mark();
-    let first = carve(st, solid, &cutters);
-    if first.is_ok() {
-        return first;
-    }
-    st.rollback(mark)?;
-    cutters.reverse();
-    carve(st, solid, &cutters).or(first)
-}
-
-/// The solid less what is left of it after the cutters, one after the other.
-fn carve(st: &mut Store, solid: S, cutters: &[S]) -> R<S> {
-    let mut cav = solid;
-    for c in cutters {
-        cav = boolean::boolean(st, Op::Cut, &[cav, *c], 0.0)?;
-    }
-    boolean::boolean(st, Op::Cut, &[solid, cav], 0.0)
+    let make = |st: &mut Store| {
+        let p0 = eval::curve_pt(&st.g, ed.c, ed.t[0]);
+        let v = [p0, madd(p0, dirs[0], r), madd(p0, dirs[1], r)].map(|p| st.vertex(p, 0.0));
+        let (o, a, b) = (v[0]?, v[1]?, v[2]?);
+        let w = [crate::build::line_edge(st, o, a)?, crate::build::arc3(st, a, madd(p0, mid, r), b)?, crate::build::line_edge(st, b, o)?];
+        let w = st.wire(&w)?;
+        let face = planar_face(st, &[w])?;
+        match st.g.curves[ed.c as usize] {
+            Curve::Conic { f, .. } => crate::build::revolve(st, face, f.o, f.z, ed.t[1] - ed.t[0]),
+            _ => crate::build::extrude(st, face, sub(eval::curve_pt(&st.g, ed.c, ed.t[1]), p0)),
+        }
+    };
+    Some(make(st))
 }
 
 /// The solid tube of radius r about curve c over [t0, t1] (no end caps): a cylinder for
@@ -396,7 +677,19 @@ fn tube(st: &mut Store, c: u32, t0: f64, t1: f64, r: f64) -> R<S> {
             // a disk about the arc's start, in the plane of the circle's axis, revolved
             let rad = toward(&f.o, &p0.p).ok_or(degenerate(0.0))?;
             let df = Frame::new(p0.p, along?, Some(rad)).ok_or(degenerate(0.0))?;
-            let disk = crate::build::disk(st, df, r, madd(p0.p, rad, r))?;
+            // (a tube wider than its arc goes as far as the axis: beyond it no point has the
+            // arc nearest)
+            let disk = if r < a {
+                crate::build::disk(st, df, r, madd(p0.p, rad, r))?
+            } else {
+                let h = sqrt(r * r - a * a);
+                let ends = [-h, h].map(|h| st.vertex(madd(f.o, f.z, h), 0.0));
+                let (lo, hi) = (ends[0]?, ends[1]?);
+                let round = crate::build::arc3(st, lo, madd(p0.p, rad, r), hi)?;
+                let axis = crate::build::line_edge(st, hi, lo)?;
+                let w = st.wire(&[round, axis])?;
+                planar_face(st, &[w])?
+            };
             crate::build::revolve(st, disk, f.o, f.z, t1 - t0)
         }
         _ => {

@@ -6,14 +6,19 @@
 //! * Loft (ThruSections): the user's sections; ruled = degree 1 between neighbours (one
 //!   face per span), smooth = one cubic interpolation through all sections. Sections are
 //!   aligned (start vertex and direction) and a single closed conic is split to match a
-//!   section with several edges (circle to square).
+//!   section with several edges (circle to square). Other closed sections with different
+//!   numbers of edges are divided at each other's vertices, by length round the loop.
 //! * Sweep (pipe): sections are exact images of the profile under the moving frame of the
 //!   spine (fixed orientation, Frenet, or guided by a curve with scaling), placed at
 //!   stations that are doubled until the interpolated control net is within the
 //!   approximation tolerance of the exact sweep at every mid-station. One face per
 //!   (profile edge, spine edge). A straight spine (fixed or Frenet) is an exact
-//!   extrusion and a circular one (Frenet) an exact revolution.
+//!   extrusion and a circular one (Frenet) an exact revolution. A flat spine's frame keeps
+//!   the plane's normal, so it does not turn over where the curve changes its sense. At a
+//!   corner a face is swept up to it and on from it, and the gap on the outside is filled
+//!   by the outer half of the section, turned about the corner (round corners).
 
+use crate::boolean::{boolean, Op};
 use crate::build::{self, bytes, oriented_shell, planar_face};
 use crate::err::{fail, Code, Error, R, NONE};
 use crate::eval;
@@ -21,8 +26,10 @@ use crate::fit::{self, Hc};
 use crate::geom::{Curve, Surf};
 use crate::isect;
 use crate::lineage::H;
+use crate::mass;
 use crate::math::*;
 use crate::topo::{backwards, Kind, Store, S};
+use crate::xform::Tr;
 use alloc::vec::Vec;
 
 /// A wire's edges in the order and sense it runs through them.
@@ -299,6 +306,85 @@ pub fn loft(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     rollback(st, mark, r)
 }
 
+/// The curve of a wire that is one whole circle or ellipse, in however many arcs.
+fn circle_of(st: &Store, w: S) -> Option<u32> {
+    let curve = |e: &S| st.e[e.i()].c;
+    let c = curve(st.kids(w).first()?);
+    let Curve::Conic { f, a, b } = *st.g.curves.get(c as usize)? else { return None };
+    let near = 1e-9 * a;
+    let same = |e: &S| {
+        matches!(st.g.curves.get(curve(e) as usize), Some(Curve::Conic { f: g, a: p, b: q })
+            if dist(f.o, g.o) <= near && abs(p - a) <= near && abs(q - b) <= near && cross_len(&f.z, &g.z) <= 1e-9
+                && (abs(a - b) <= near || cross_len(&f.x, &g.x) <= 1e-9))
+    };
+    st.kids(w).iter().all(same).then_some(c)
+}
+
+/// Closed sections with different numbers of edges get the same: each is divided where the
+/// others have vertices, as far round the loop. They are taken from the vertex, and in the
+/// direction, that lies most like the start of the section with the most edges.
+fn divide_alike(secs: &mut [Vec<Hc>], tags: &mut [Vec<u32>]) -> R<()> {
+    let model = (0..secs.len()).fold(0, |m, i| if secs[i].len() > secs[m].len() { i } else { m });
+    // directions from the middle at a few places round the loop, by length
+    let lengths = |s: &[Hc]| {
+        let of = |h: &Hc| (0..16).map(|i| dist(h.point(i as f64 / 16.0), h.point((i + 1) as f64 / 16.0))).sum::<f64>();
+        let l: Vec<f64> = s.iter().map(of).collect();
+        let total: f64 = l.iter().sum();
+        let mut at = 0.0;
+        // where every edge ends, 0..1
+        l.iter().map(|x| { at += x / total; at }).collect::<Vec<f64>>()
+    };
+    let around = |s: &[Hc]| {
+        let (ends, c) = (lengths(s), centroid(s));
+        (0..24).map(|i| {
+            let x = i as f64 / 24.0;
+            let j = ends.iter().position(|e| *e > x).unwrap_or(s.len() - 1);
+            let from = if j == 0 { 0.0 } else { ends[j - 1] };
+            unit(sub(s[j].point((x - from) / (ends[j] - from)), c), 1e-300).unwrap_or([0.0; 3])
+        }).collect::<Vec<V3>>()
+    };
+    let want = around(&secs[model]);
+    for i in (0..secs.len()).filter(|&i| i != model) {
+        let mut best = (f64::MAX, secs[i].clone(), tags[i].clone());
+        for back in [false, true] {
+            let (mut s, mut t) = (secs[i].clone(), tags[i].clone());
+            if back {
+                s = s.iter().rev().map(|h| h.rev()).collect();
+                t.reverse();
+            }
+            for _ in 0..s.len() {
+                let off: f64 = around(&s).iter().zip(&want).map(|(a, b)| dist(*a, *b)).sum();
+                if off < best.0 - 1e-9 {
+                    best = (off, s.clone(), t.clone());
+                }
+                s.rotate_left(1);
+                t.rotate_left(1);
+            }
+        }
+        (secs[i], tags[i]) = (best.1, best.2);
+    }
+    let own: Vec<Vec<f64>> = secs.iter().map(|s| lengths(s)).collect();
+    let mut cuts: Vec<f64> = own.iter().flatten().copied().collect();
+    crate::math::sort_by(&mut cuts, |a, b| a < b);
+    cuts.dedup_by(|a, b| abs(*a - *b) < 1e-6);
+    for (i, ends) in own.iter().enumerate() {
+        let (mut s, mut t) = (Vec::new(), Vec::new());
+        let mut from = 0.0;
+        for (j, &end) in ends.iter().enumerate() {
+            let mut at = 0.0;
+            let inside = cuts.iter().filter(|c| **c > from + 1e-6 && **c < end - 1e-6).map(|c| (c - from) / (end - from));
+            for x in inside.chain([1.0]) {
+                s.push(secs[i][j].trim(at, x)?);
+                t.push(tags[i][j]);
+                at = x;
+            }
+            from = end;
+        }
+        (secs[i], tags[i]) = (s, t);
+    }
+    Ok(())
+}
+
 fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     let tol = st.tol.lin * 10.0;
     let mut secs = Vec::new();
@@ -313,7 +399,11 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
     if secs.iter().any(|s| closed(s, tol) != cl) {
         return fail(Code::InvalidArg, NONE, 1.0);
     }
-    // split single closed conics to the edge count of a reference section
+    if cl && secs.iter().enumerate().any(|(i, s)| s.len() < k && !matches!(circle_of(st, wires[i]), Some(_))) {
+        divide_alike(&mut secs, &mut tags)?;
+    }
+    let k = secs.iter().map(|s| s.len()).max().unwrap();
+    // split closed conics (in however many arcs) to the edge count of a reference section
     let ri = secs.iter().position(|s| s.len() == k).unwrap();
     let rv = starts(&secs[ri]);
     let rc = centroid(&secs[ri]);
@@ -321,12 +411,9 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
         if secs[i].len() == k {
             continue;
         }
-        let e = st.kids(w)[0];
-        let ed = st.e[e.i()];
-        let Curve::Conic { f, a, b } = st.g.curves[ed.c as usize] else { return fail(Code::Unsupported, w.0, 2.0) };
-        if secs[i].len() != 1 || !cl {
-            return fail(Code::Unsupported, w.0, 3.0);
-        }
+        let Some(c) = circle_of(st, w).filter(|_| cl) else { return fail(Code::Unsupported, w.0, 3.0) };
+        let Curve::Conic { f, a, b } = st.g.curves[c as usize] else { return fail(Code::Unsupported, w.0, 2.0) };
+        let tag = tags[i][0];
         let y = f.y();
         let mut th: Vec<f64> = rv.iter().map(|p| { let d = sub(*p, rc); atan2(dot(d, y) / b, dot(d, f.x) / a) }).collect();
         let mut tot = 0.0;
@@ -344,9 +431,9 @@ fn loft_run(st: &mut Store, wires: &[S], ruled: bool, solid: bool) -> R<S> {
         th.push(th[0] + sg * TAU);
         secs[i].clear();
         for j in 0..k {
-            secs[i].push(fit::to_hc(&st.g, ed.c, th[j], th[j + 1])?);
+            secs[i].push(fit::to_hc(&st.g, c, th[j], th[j + 1])?);
         }
-        tags[i] = alloc::vec![ed.tag; k];
+        tags[i] = alloc::vec![tag; k];
     }
     if secs.iter().any(|s| s.len() != k) {
         return fail(Code::Unsupported, NONE, 4.0);
@@ -458,6 +545,23 @@ struct Framer {
     guide: Vec<(u32, f64, f64)>,
     gprev: (usize, f64),
     r0: f64,
+    /// normal of the plane the spine lies in
+    flat: Option<V3>,
+}
+
+/// Normal of the plane a spine lies in, if it is flat and not straight.
+fn plane_of(st: &Store, sp: &Spine) -> Option<V3> {
+    let p0 = sp.eval(st, 0, 0.0).0;
+    let at: Vec<(V3, V3)> = (0..sp.es.len()).flat_map(|e| crate::math::spread(0.0, 1.0, 16).into_iter().map(move |x| (e, x))).map(|(e, x)| sp.eval(st, e, x)).map(|q| (sub(q.0, p0), q.1)).collect();
+    let far = at.iter().fold(0.0, |m, q| max(m, len(q.0)));
+    let t0 = unit(at[0].1, 1e-300)?;
+    let mut n = [0.0; 3];
+    for q in &at {
+        let c = cross(t0, unit(q.1, 1e-300)?);
+        n = if len(c) > len(n) { c } else { n };
+    }
+    let n = unit(n, 1e-6)?;
+    at.iter().all(|q| abs(dot(q.0, n)) <= 1e-9 * far && abs(dot(q.1, n)) <= 1e-9 * len(q.1)).then_some(n)
 }
 
 fn frenet(p1: V3, p2: V3) -> Option<[V3; 3]> {
@@ -468,8 +572,9 @@ fn frenet(p1: V3, p2: V3) -> Option<[V3; 3]> {
 
 impl Framer {
     fn new(st: &Store, sp: &Spine, mode: Mode) -> R<Framer> {
-        let mut fr = Framer { mode, corr: Vec::new(), guide: Vec::new(), gprev: (0, f64::NAN), r0: 0.0 };
+        let mut fr = Framer { mode, corr: Vec::new(), guide: Vec::new(), gprev: (0, f64::NAN), r0: 0.0, flat: None };
         match mode {
+            Mode::Frenet if plane_of(st, sp).is_some() => fr.flat = plane_of(st, sp),
             Mode::Frenet => {
                 // initial normal: Frenet normal of the first curved edge (carried back over
                 // leading straight edges), else any perpendicular
@@ -519,6 +624,10 @@ impl Framer {
         let t = unit(p1, 1e-300).ok_or(Error::new(Code::Degenerate, NONE, 25.0))?;
         match self.mode {
             Mode::Fixed => Ok(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0)),
+            Mode::Frenet if self.flat.is_some() => {
+                let b = self.flat.unwrap();
+                Ok(([t, cross(b, t), b], 1.0))
+            }
             Mode::Frenet => {
                 let (c, s, cn) = self.corr[e];
                 if sp.line(st, e) {
@@ -590,6 +699,71 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
     if sp.es.is_empty() {
         return fail(Code::Degenerate, spine.0, 0.0);
     }
+    if prof.kind() == Kind::Face && mode == Mode::Frenet {
+        let turns = |i: &usize| {
+            let (a, b) = (unit(sp.eval(st, i - 1, 1.0).1, 1e-300), unit(sp.eval(st, *i, 0.0).1, 1e-300));
+            matches!((a, b), (Some(a), Some(b)) if dist(a, b) > SMOOTH)
+        };
+        let corners: Vec<usize> = (1..sp.es.len()).filter(turns).collect();
+        if !corners.is_empty() {
+            return round_corners(st, prof, sp, &corners);
+        }
+    }
+    sweep_smooth(st, prof, spine, sp, mode)
+}
+
+/// Directions of neighbouring spine edges this far apart (radians) still go on smoothly.
+const SMOOTH: f64 = 0.01;
+
+/// A face along a spine that has corners (at the starts of these edges).
+fn round_corners(st: &mut Store, prof: S, sp: Spine, corners: &[usize]) -> R<S> {
+    let op = st.op_begin(4, &bytes(&[prof.0 as f64, 3.0]), &[prof]);
+    let mut parts: Vec<S> = Vec::new();
+    let (mut face, mut from) = (prof, 0);
+    for &to in corners.iter().chain([&sp.es.len()]) {
+        let run = Spine { es: sp.es[from..to].to_vec() };
+        let last = run.es.len() - 1;
+        let mut fr = Framer::new(st, &run, Mode::Frenet)?;
+        let (a, b) = (fr.frame(st, &run, 0, 0.0)?, fr.frame(st, &run, last, 1.0)?);
+        let (pa, pb) = (run.eval(st, 0, 0.0).0, run.eval(st, last, 1.0).0);
+        parts.push(sweep_smooth(st, face, NO_SPINE, run, Mode::Frenet)?);
+        if to < sp.es.len() {
+            // the section at the corner, square to the spine there, and square to it after
+            let end = crate::xform::shape(st, face, &Tr::between(&a.0, pa, &b.0, pb))?;
+            let (t1, t2) = (b.0[0], unit(sp.eval(st, to, 0.0).1, 1e-300).unwrap_or(b.0[0]));
+            let ax = unit(cross(t1, t2), 1e-9).ok_or(Error::new(Code::Degenerate, prof.0, 30.0))?;
+            let ang = atan2(dot(cross(t1, t2), ax), dot(t1, t2));
+            // its half on the outside: away from where the spine turns to
+            let bx = mass::bbox(st, end)?;
+            let size = 2.0 * (dist([bx[0], bx[1], bx[2]], [bx[3], bx[4], bx[5]]) + dist(pb, [bx[0], bx[1], bx[2]]));
+            let out = cross(t1, ax);
+            let o = madd(madd(pb, ax, -size), t1, size);
+            let half = build::make_box(st, Frame { o, x: ax, z: out }, 2.0 * size, 2.0 * size, size)?;
+            // (cut from a slab under the section: its faces in the section's plane)
+            let slab = build::extrude(st, end, scale(t1, -0.1 * size))?;
+            let outer = boolean(st, Op::Common, &[slab, half], 0.0)?;
+            for f in st.explore(outer, Kind::Face) {
+                if matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { f: p } if cross_len(&p.z, &t1) < 1e-9 && abs(dot(sub(p.o, pb), t1)) < 10.0 * st.tol.lin) {
+                    parts.push(build::revolve(st, f, pb, ax, ang)?);
+                }
+            }
+            face = crate::xform::shape(st, end, &Tr::rotate(pb, ax, ang))?;
+        }
+        from = to;
+    }
+    let mut all = parts[0];
+    for p in &parts[1..] {
+        all = boolean(st, Op::Fuse, &[all, *p], 0.0)?;
+    }
+    let all = crate::heal::unify(st, all)?;
+    st.op_end(op, all);
+    Ok(all)
+}
+
+/// Stands for the spine where only a stretch of it is swept.
+const NO_SPINE: S = S(NONE);
+
+fn sweep_smooth(st: &mut Store, prof: S, spine: S, sp: Spine, mode: Mode) -> R<S> {
     // exact fast paths for a face swept along one line (fixed/Frenet) or arc (Frenet)
     if prof.kind() == Kind::Face && sp.es.len() == 1 {
         let (c, a, b) = sp.es[0];
@@ -725,7 +899,7 @@ fn sweep_run(st: &mut Store, prof: S, spine: S, mode: Mode) -> R<S> {
     let mut prm = alloc::vec![match mode { Mode::Fixed => 0.0, Mode::Frenet => 1.0, Mode::Guide(g) => 2.0 + g.0 as f64 }];
     prm.push(prof.0 as f64);
     prm.push(spine.0 as f64);
-    let op = st.op_begin(4, &bytes(&prm), &[prof, spine]);
+    let op = if spine == NO_SPINE { st.op_begin(4, &bytes(&prm), &[prof]) } else { st.op_begin(4, &bytes(&prm), &[prof, spine]) };
     let mut faces = Vec::new();
     let mut caps: [Vec<Vec<S>>; 2] = [Vec::new(), Vec::new()];
     let mut secs_per_loop: Vec<Vec<Vec<Hc>>> = alloc::vec![Vec::new(); loops.len()];

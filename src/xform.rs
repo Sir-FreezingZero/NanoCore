@@ -39,6 +39,12 @@ impl Tr {
         let r = Tr { m, t: [0.0; 3] };
         Tr { m, t: sub(o, r.dir(o)) }
     }
+    /// The move that takes frame a (rows, right-handed) at p to frame b at q.
+    pub fn between(a: &[V3; 3], p: V3, b: &[V3; 3], q: V3) -> Tr {
+        let m = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| b[k][i] * a[k][j]).sum()));
+        let r = Tr { m, t: [0.0; 3] };
+        Tr { m, t: sub(q, r.dir(p)) }
+    }
     /// Uniform scale by `k` about point c.
     pub fn scale(c: V3, k: f64) -> Tr {
         let m = [[k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, k]];

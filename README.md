@@ -2,7 +2,7 @@
 
 A B-rep (boundary representation) CAD kernel written from scratch in Rust and compiled to
 WebAssembly. The whole package, `nano.wasm` plus a small JavaScript module with TypeScript
-declarations, is **777 KB** (406 KB gzipped). It runs in any browser or in Node, with no
+declarations, is **800 KB** (419 KB gzipped). It runs in any browser or in Node, with no
 dependencies, and does the modelling work a CAD app needs: solids, Booleans, fillets and
 chamfers, shells, offsets, drafts, lofts, sweeps, sketch offsets and corner rounding, exact
 mass properties, distance and ray queries, history, meshing for display, and STEP, STL,
@@ -62,7 +62,7 @@ Walk-through: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Every call:
 
 | Area | Operations |
 |---|---|
-| Solids | box, cylinder, cone, sphere, torus; extrude, revolve; loft (ruled or smooth); sweep (Frenet, fixed, or following a guide curve) |
+| Solids | box, cylinder, cone, sphere, torus; extrude, revolve; loft (ruled or smooth, sections of different edge counts); sweep (Frenet, fixed, or following a guide curve; round corners) |
 | Booleans | fuse, cut, common (one or many tools, optional fuzzy tolerance); section; split; general fuse; point classification |
 | Blends | constant fillets (rolling ball, including free-form surfaces); variable fillets; chamfers by two distances or distance and angle |
 | Offsets | shell (hollow, open at chosen faces); offset solid (arc or sharp joins); thicken a face or shell; draft |

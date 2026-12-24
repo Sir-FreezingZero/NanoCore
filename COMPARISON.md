@@ -265,6 +265,14 @@ OCCT's corner patch is smooth and Nano's has a crease (OCCT's is the better one)
 
 Shells opened at a face, same parts: Nano builds 26 of 84 on set 3, OCCT none.
 
+**In NanoCAD** (24 December 2026): 43 small models, one for each kind of feature, built by both
+kernels. 42 have the same volume, exact and as drawn; a loft from a hexagon to a square pairs
+its sides differently (0.3%). Along bends Nano sweeps the curve itself (a bent pipe has 4 faces),
+where replicad's OCCT build is given short lines (96 faces). The three example models rebuild
+5 to 11 times faster (gear: 0.45 s against 5.0 s, both on a busy two-core machine). On random
+shells, seven disagreements were decided by random points: Nano right in all seven.
+
+
 On 300 random parts with all their finishing steps: both right 100, only Nano 44, only
 OCCT 13, different 3, neither 140 (mostly selections in which one edge is impossible).
 

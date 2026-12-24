@@ -704,7 +704,13 @@ fn merge(st: &mut Store, faces: &[S], keys: &[u64], grp: &[usize]) -> R<Option<S
     for lp in &loops {
         lift_missing(st, lp, s, per)?;
     }
+    meet_ends(st, &mut loops, s, per)?;
     let loops = join_uv(st, loops, s, per);
+    // (a chain that still goes round the period without coming back bounds nothing)
+    let eps = 1e-6 * per[0].max(per[1]).max(1.0);
+    if loops.iter().any(|l| matches!(winding(st, l, s), Some(w) if abs(w[0]) > eps || abs(w[1]) > eps)) {
+        return Ok(None);
+    }
     for lp in loops {
         let mut a = 0.0;
         let mut prev: Option<V2> = None;
@@ -800,6 +806,49 @@ fn second_image(st: &mut Store, e: S, s: u32, per: [f64; 2], faces: impl Iterato
 fn uv_end(st: &Store, e: S, s: u32, end: bool) -> Option<V2> {
     let c2 = used_pcurve(st.pcurve(e, s)?, e.rev());
     Some(eval::curve2_pt(&st.g, c2, st.e[e.i()].t[(end != e.rev()) as usize]))
+}
+
+/// How far apart in (u, v) a chain of edges ends and starts.
+fn winding(st: &Store, l: &[S], s: u32) -> Option<V2> {
+    let (a, b) = (uv_end(st, l[0], s, false)?, uv_end(st, *l.last()?, s, true)?);
+    Some([b[0] - a[0], b[1] - a[1]])
+}
+
+/// Chains that go once round a period (a rim, and the other rim with the seam up to it) can
+/// only be joined where one ends and the other starts: a rim that starts at another of its
+/// vertices is made to start at the one where the seam ends, there in (u, v).
+fn meet_ends(st: &mut Store, loops: &mut [Vec<S>], s: u32, per: [f64; 2]) -> R<()> {
+    let eps = 1e-6 * per[0].max(per[1]).max(1.0);
+    let open = |st: &Store, l: &[S]| winding(st, l, s).filter(|w| abs(w[0]) > eps || abs(w[1]) > eps);
+    for i in 0..loops.len() {
+        if open(st, &loops[i]).is_none() {
+            continue;
+        }
+        let last = *loops[i].last().unwrap();
+        let (v, Some(end)) = (st.ends(last)[1], uv_end(st, last, s, true)) else { continue };
+        for j in 0..loops.len() {
+            let Some(w) = open(st, &loops[j]) else { continue };
+            // (a seam's two images belong to its two sides)
+            let single = loops[j].iter().all(|e| matches!(st.pcurve(*e, s), Some([_, NONE])));
+            let Some(k) = loops[j].iter().position(|e| st.ends(*e)[0] == v) else { continue };
+            if i == j || k == 0 || !single {
+                continue;
+            }
+            // what came before the vertex now comes last, once round further on
+            let Some(from) = uv_end(st, loops[j][k], s, false) else { continue };
+            let to = whole_periods(per, from, end);
+            for (n, &e) in loops[j].iter().enumerate() {
+                let by = if n < k { [to[0] + w[0], to[1] + w[1]] } else { to };
+                if by != [0.0, 0.0] {
+                    let c = st.pcurve(e, s).unwrap()[0];
+                    let c = crate::pcurve::shifted(&mut st.g, c, by)?;
+                    st.set_pcurve(e, s, [c, NONE]);
+                }
+            }
+            loops[j].rotate_left(k);
+        }
+    }
+    Ok(())
 }
 
 /// Loops chained by vertex that are open in (u, v) (on a periodic surface a chain closes

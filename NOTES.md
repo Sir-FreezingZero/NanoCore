@@ -2219,3 +2219,42 @@ NanoCAD can run Open Cascade and this kernel side by side; what differed at once
 - **`unify` joins edges too** (`heal/edges.rs`): pieces of one line or circle with nothing else
   at the vertex between them. Only in the public call; the kernel's own uses are as before.
 - `edgeInfo().type`, `faceType()`: what kind of curve or surface.
+
+### Shells: walls as thick as asked for, or an error
+
+Random points against the definition of the wall (within t of a kept face) showed that shells
+could come out valid with walls too thin, and that others failed needlessly. `offset.rs` now:
+
+- **Roundings no larger than the wall** are taken away first (`without_vanishing`): a solid
+  rounded by r and moved in by r or more leaves the same body as the sharp one.
+- **From the definition** (`cavity_by_slabs`): slabs, and at concave edges the wedge between
+  them (`slice`) or the whole tube, in both orders: they give the same body, but on the way two
+  cutters can only just touch.
+- **Leaning walls** at the opening: a slab ends square to its face and would stop short. A
+  `skirt` runs a flat wall, or a cone (countersinks), on past the opening; other curved walls
+  need the solid grown at the opening (`grown_slabs`), which not every solid allows.
+- **`carve` checks the cavity**: valid, and every face of it t away from the walls. About the
+  rim of the opening there is a choice (under a boss on the opened face the wall may end square
+  or round), so there only leaning walls are held to t.
+
+18 of 2,540 recorded parts changed: eight more build, three are refused: c1_11 and f24_149 are
+all wall (nothing to hollow; they used to come back unchanged), f24_108 opens beside a sphere.
+Still weak: walls to the outside about blended pockets; hard parts take 5 to 25 s.
+
+### Also found through NanoCAD
+
+- **`closest` / `distance`** stopped up to 0.01 short at a surface's radius of curvature:
+  `refine` is a full Newton step now (second derivatives).
+- **`unify` made a face with its outline in two parts** (the hub of the example gear): two half
+  cylinders whose rims start at different corners. The exact volume was right, the picture
+  closed over. `meet_ends` starts the rim where the seam ends; a merge whose chains stay open
+  is refused. Lesson: compare the mesh's volume with the exact one, too.
+- **`approximateCurve`** met its tolerance at the points and swung out by 8 mm between two of
+  them. It must now stay with the interpolant half-way between points.
+- **Sweeps:** corners in the spine (round, as OCCT's), and flat spines that turn both ways.
+- **Lofts** of closed sections with different numbers of edges: divided at each other's
+  vertices, by length; a circle in several arcs counts as one circle.
+- `explore(face)` lists faces without their sense; the connector walks `children` for it.
+
+Every feature of NanoCAD on both kernels (43 small models, volume exact and meshed): 42 agree;
+a loft from a hexagon to a square pairs its sides differently (0.3%).

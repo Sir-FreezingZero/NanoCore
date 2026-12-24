@@ -236,7 +236,9 @@ export class Kernel {
   project(shape: Shape, profile: Shape, dir: Vec3): Shape;
   /** profile as for extrude; angle in radians, default a full turn; the axis lies in the profile's plane */
   revolve(profile: Shape, origin: Vec3, axis: Vec3, angle?: number): Shape;
+  /** closed wires may have different numbers of edges */
   loft(wires: Shape[], options?: { ruled?: boolean; solid?: boolean }): Shape;
+  /** a face goes round corners of the spine, too (round corners; 'frenet', the default) */
   sweep(profile: Shape, spine: Shape, options?: { mode?: SweepMode }): Shape;
 
   // ---- queries
