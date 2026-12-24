@@ -12,6 +12,8 @@ const ERRORS = ['Ok', 'InvalidArg', 'InvalidHandle', 'WrongKind', 'Degenerate', 
   'SelfIntersect', 'NoIntersection', 'Tolerance', 'OutOfMemory', 'Unsupported', 'NotConverged', 'Parse',
   'Topology', 'Geometry', 'Orientation', 'Internal', 'Limit'];
 const KINDS = ['vertex', 'edge', 'wire', 'face', 'shell', 'solid', 'compound'];
+const CURVES = ['line', 'circle', 'ellipse', 'spline'];
+const SURFACES = ['plane', 'cylinder', 'cone', 'sphere', 'torus', 'spline', 'extrusion', 'revolution', 'offset'];
 const NONE = 0xffffffff;
 const PLURAL = ['vertices', 'edges', 'wires', 'faces', 'shells', 'solids', 'compounds'];
 
@@ -151,8 +153,9 @@ export class Kernel {
   children(s) { const n = this.x.nk_children(s) >>> 0; if (n === NONE) throw this._err(); return this._out(n); }
   _info(s, n) { this._st(this.x.nk_info(s)); return this._out(n, Float64Array); }
   vertexPoint(v) { return this._info(v, 3); }
-  edgeInfo(e) { const [c, t0, t1, tol] = this._info(e, 4); return { curve: c < 0 ? null : c, range: [t0, t1], tolerance: tol }; }
+  edgeInfo(e) { const [c, t0, t1, tol, kind] = this._info(e, 5); return { curve: c < 0 ? null : c, range: [t0, t1], tolerance: tol, type: c < 0 ? null : CURVES[kind] }; }
   faceSurface(f) { return this._info(f, 1)[0]; }
+  faceType(f) { return SURFACES[this._info(f, 3)[2]]; }
   surfaceEval(s, u, v) { this._st(this.x.nk_surf_eval(s, u, v)); const o = this._out(12, Float64Array); return { point: o.slice(0, 3), du: o.slice(3, 6), dv: o.slice(6, 9), normal: o.slice(9, 12) }; }
   curveEval(c, t) { this._st(this.x.nk_curve_eval(c, t)); const o = this._out(9, Float64Array); return { point: o.slice(0, 3), d1: o.slice(3, 6), d2: o.slice(6, 9) }; }
 

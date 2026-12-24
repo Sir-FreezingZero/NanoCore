@@ -33,7 +33,7 @@ fn shapes(st: &mut Store) -> Vec<(String, S)> {
     }).collect();
     out.push(("smooth loft".into(), nano_kernel::sweep::loft(st, &ws, false, true).unwrap()));
     for m in ["external/pythonocc__splinecage.stp", "external/occt__screw.step", "synthetic/sweep_pipe.step"] {
-        let txt = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), m)).unwrap();
+        let Ok(txt) = std::fs::read(format!("{}/tests/models/{}", env!("CARGO_MANIFEST_DIR"), m)) else { continue }; // (not in the public repository)
         out.push((m.into(), nano_kernel::step::read::import(st, &txt).unwrap()));
     }
     out

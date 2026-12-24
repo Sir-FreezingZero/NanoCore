@@ -21,7 +21,9 @@ use crate::math::*;
 use crate::topo::{backwards, used_pcurve, Edge, IdMap, Kind, Store, S};
 use alloc::vec::Vec;
 
+mod edges;
 mod sew;
+pub use edges::join_edges;
 use sew::sew_faces;
 
 fn raise(st: &mut Store, v: u32, d: f64) {
@@ -581,9 +583,14 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
             let [sa, sb] = [a, b].map(|k| st.f[faces[k].i()].s);
             let pick = only.map_or(true, |o| o.contains(&sa) || o.contains(&sb));
             // not across a seam (two pcurves on the one surface): the merged loop would
-            // jump a period in the parameter plane
+            // jump a period in the parameter plane. Two faces that meet along a second edge
+            // as well close round the surface together: there one seam is what is needed
             let ev = (keys[i] >> 32) as u32;
-            let seam = if sa == sb { st.pcurve(S::new(Kind::Edge, ev), sa).is_some_and(|pc| pc[1] != NONE) } else { on_seam(st, ev, sa) || on_seam(st, ev, sb) };
+            let round = || keys.windows(2).filter(|w| w[0] >> 32 == w[1] >> 32 && w[0] as u32 == a as u32 && w[1] as u32 == b as u32).count() > 1;
+            let seam = if sa == sb { st.pcurve(S::new(Kind::Edge, ev), sa).is_some_and(|pc| pc[1] != NONE) } else {
+                let on = [on_seam(st, ev, sa), on_seam(st, ev, sb)];
+                on == [true; 2] || (on != [false; 2] && !round())
+            };
             if pick && !seam && same(st, faces[a], faces[b]) {
                 let (ra, rb) = (root(&mut par, a), root(&mut par, b));
                 par[ra] = rb;
@@ -660,6 +667,12 @@ fn merge(st: &mut Store, faces: &[S], keys: &[u64], grp: &[usize]) -> R<Option<S
             }
         }
     }
+    let per = eval::periods(&st.g, s);
+    for &e in &hs {
+        if hs.contains(&e.xor(true)) {
+            second_image(st, e, s, per, grp.iter().map(|&k| faces[k]))?;
+        }
+    }
     let mut used = alloc::vec![false; hs.len()];
     let mut loops: Vec<Vec<S>> = Vec::new();
     for st0 in 0..hs.len() {
@@ -688,7 +701,6 @@ fn merge(st: &mut Store, faces: &[S], keys: &[u64], grp: &[usize]) -> R<Option<S
     }
     // pcurves on the reference surface; outer loop = largest signed uv area
     let mut ws: Vec<(f64, S)> = Vec::new();
-    let per = eval::periods(&st.g, s);
     for lp in &loops {
         lift_missing(st, lp, s, per)?;
     }
@@ -732,12 +744,55 @@ fn merge(st: &mut Store, faces: &[S], keys: &[u64], grp: &[usize]) -> R<Option<S
         // (and only if it covers what its pieces did: a merged boundary that went
         // wrong in (u, v) would still pass the topological check)
         Ok(nf) if st.check(nf).ok() && {
-            let area = |st: &Store, f: S| mass::props(st, f).map_or(f64::NAN, |m| m.area);
-            let (a, b) = (area(st, nf), grp.iter().map(|&k| area(st, faces[k])).sum::<f64>());
-            abs(a - b) <= 1e-7 * b
+            // its area, and the centre of it (times the area)
+            let of = |f: S| mass::props(st, f.fwd()).map_or([f64::NAN; 4], |m| [m.area, m.area * m.area_center[0], m.area * m.area_center[1], m.area * m.area_center[2]]);
+            let (a, b) = (of(nf), grp.iter().map(|&k| of(faces[k])).fold([0.0; 4], |s, x| core::array::from_fn(|i| s[i] + x[i])));
+            let far = max(max(abs(b[1]), abs(b[2])), max(abs(b[3]), b[0]));
+            abs(a[0] - b[0]) <= 1e-7 * b[0] && (1..4).all(|i| abs(a[i] - b[i]) <= 1e-6 * far)
         } => Some(nf),
         _ => None,
     })
+}
+
+/// Edge e becomes the seam of a face put together on surface s from `faces`: the face goes
+/// up one side of it and down the other, a period apart in (u, v). Only the face that was on
+/// s before has given it an image there; the other use gets one across that face.
+fn second_image(st: &mut Store, e: S, s: u32, per: [f64; 2], faces: impl Iterator<Item = S>) -> R<()> {
+    let Some([c, NONE]) = st.pcurve(e, s) else { return Ok(()) };
+    let mid = |st: &Store, x: S, c: u32| {
+        let t = st.e[x.i()].t;
+        eval::curve2_pt(&st.g, c, 0.5 * (t[0] + t[1]))
+    };
+    let mut on: Vec<(S, Vec<S>)> = Vec::new();
+    for f in faces.filter(|f| st.f[f.i()].s == s) {
+        let mut uses: Vec<S> = Vec::new();
+        st.each_use(f, &mut |x| uses.push(x));
+        if let Some(&own) = uses.iter().find(|x| x.idx() == e.idx()) {
+            on.push((own, uses));
+        }
+    }
+    // (where both faces were on s the one image serves them both, side by side)
+    if let [(own, uses)] = &on[..] {
+        // the face's middle, seen from the edge
+        let (q, mut m, mut n) = (mid(st, e, c), [0.0; 2], 0.0);
+        for x in uses.iter().filter(|x| x.idx() != e.idx()) {
+            if let Some(pc) = st.pcurve(*x, s) {
+                let p = mid(st, *x, used_pcurve(pc, x.rev()));
+                m = [m[0] + p[0] - q[0], m[1] + p[1] - q[1]];
+                n += 1.0;
+            }
+        }
+        // across the period whose boundary the edge runs along
+        let k = (per[0] == 0.0 || (per[1] > 0.0 && abs(m[1]) / per[1] > abs(m[0]) / per[0])) as usize;
+        if n == 0.0 || per[k] == 0.0 {
+            return Ok(());
+        }
+        let mut by = [0.0; 2];
+        by[k] = if m[k] > 0.0 { per[k] } else { -per[k] };
+        let c2 = crate::pcurve::shifted(&mut st.g, c, by)?;
+        st.set_pcurve(e, s, if own.rev() { [c2, c] } else { [c, c2] });
+    }
+    Ok(())
 }
 
 /// The (u, v) where a loop's use of an edge ends (or starts), on its pcurve on surface s as the

@@ -679,11 +679,23 @@ pub extern "C" fn nk_info(s: u32) -> u32 {
         }
         crate::topo::Kind::Edge => {
             let e = &st.e[x.i()];
-            alloc::vec![if e.c == NONE { -1.0 } else { e.c as f64 }, e.t[0], e.t[1], e.tol]
+            // the last value: 0 line, 1 circle, 2 ellipse, 3 spline (JS: CURVES)
+            let kind = match st.g.curves.get(e.c as usize) {
+                Some(crate::geom::Curve::Line { .. }) => 0.0,
+                Some(crate::geom::Curve::Conic { a, b, .. }) => if a == b { 1.0 } else { 2.0 },
+                _ => 3.0,
+            };
+            alloc::vec![if e.c == NONE { -1.0 } else { e.c as f64 }, e.t[0], e.t[1], e.tol, kind]
         }
         crate::topo::Kind::Face => {
             let f = &st.f[x.i()];
-            alloc::vec![f.s as f64, f.tol]
+            // the last value: 0 plane, 1 cylinder, ... (JS: SURFACES)
+            use crate::geom::Surf::*;
+            let kind = match st.g.surfs[f.s as usize] {
+                Plane { .. } => 0.0, Cyl { .. } => 1.0, Cone { .. } => 2.0, Sphere { .. } => 3.0, Torus { .. } => 4.0,
+                Nurbs(_) => 5.0, Extrusion { .. } => 6.0, Revolution { .. } => 7.0, Offset { .. } => 8.0,
+            };
+            alloc::vec![f.s as f64, f.tol, kind]
         }
         _ => alloc::vec![],
     };
@@ -964,7 +976,7 @@ pub extern "C" fn nk_offset(kind: u32, s: u32, n: u32, d: f64, join: u32) -> u32
             o::draft(st, S(s), &fs, [p[0], p[1], p[2]], [p[3], p[4], p[5]], d)
         }
         5 => crate::defeature::remove_faces(st, S(s), &buf_refs(n as usize)),
-        _ => crate::heal::unify(st, S(s)),
+        _ => crate::heal::unify(st, S(s)).and_then(|u| crate::heal::join_edges(st, u)),
     }))
 }
 /// Face filling the closed run of n edges (or one wire): the buffer holds np points to pass

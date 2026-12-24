@@ -153,7 +153,7 @@ fn hollow_and_thicken() {
     let r = hollow(&mut st, bx, &two, 1.0, Join::Arc);
     check(&st, "box hollow t 1, top and side open", r, 1000.0 - 9.0 * 8.0 * 9.0, Some(10), 1e-12, &mut fails);
     let r = hollow(&mut st, bx, &top, -1.0, Join::Intersection);
-    check(&st, "box outward walls t 1, top open", r, 12.0 * 12.0 * 10.0 - 900.0, None, 1e-12, &mut fails);
+    check(&st, "box outward walls t 1, top open (the rim level with the opening, as OCCT's)", r, 12.0 * 12.0 * 11.0 - 1000.0, None, 1e-12, &mut fails);
     let cy = cylinder(&mut st, at([0.0; 3]), 5.0, 10.0).unwrap();
     let top = faces_where(&st, cy, &|c, _| (c[2] - 10.0).abs() < 1e-9);
     let r = hollow(&mut st, cy, &top, 1.0, Join::Arc);

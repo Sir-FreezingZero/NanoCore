@@ -2204,3 +2204,18 @@ the remaining open meshes (56 sides in the battery handle, 15 in MINI-minda-hold
 
 Known weakness seen on the way: the end faces of a rolling-ball tool are splines through 13
 points whatever their shape, up to 0.17 mm off on a face nearly along the end (c777_75).
+
+## NanoCAD on this kernel (24 December 2026)
+
+NanoCAD can run Open Cascade and this kernel side by side; what differed at once:
+
+- **Outward `hollow`** ended its walls one thickness below the opening: the opening's own
+  plane was moved too. It stays now (`dist_of`), as in OCCT. The old test had the wrong value.
+- **Two halves of a bore** did not become one face in `unify`: the edge that becomes the seam
+  needs a second image, a period away (`second_image`). Only where the other face had none on
+  that surface: given to an edge both faces used, it broke the neighbour (29 defeaturings
+  valid with wrong volumes; the count of valid ones did not show it). Merged faces are now
+  also checked for the centre of their area.
+- **`unify` joins edges too** (`heal/edges.rs`): pieces of one line or circle with nothing else
+  at the vertex between them. Only in the public call; the kernel's own uses are as before.
+- `edgeInfo().type`, `faceType()`: what kind of curve or surface.

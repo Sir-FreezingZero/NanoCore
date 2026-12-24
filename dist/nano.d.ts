@@ -127,7 +127,12 @@ export interface BooleanOptions {
 
 export interface SurfacePoint { point: Float64Array; du: Float64Array; dv: Float64Array; normal: Float64Array }
 export interface CurvePoint { point: Float64Array; d1: Float64Array; d2: Float64Array }
-export interface EdgeInfo { curve: GeomId | null; range: [number, number]; tolerance: number }
+export interface EdgeInfo {
+  curve: GeomId | null; range: [number, number]; tolerance: number;
+  /** null for an edge without a curve (the tip of a cone) */
+  type: 'line' | 'circle' | 'ellipse' | 'spline' | null;
+}
+export type SurfaceType = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus' | 'spline' | 'extrusion' | 'revolution' | 'offset';
 
 export interface NurbsCurveDef { degree: number; points: Vec3[]; weights?: number[]; knots: number[] }
 export interface NurbsCurve2Def { degree: number; points: Vec2[]; weights?: number[]; knots: number[] }
@@ -246,6 +251,7 @@ export class Kernel {
   vertexPoint(v: Shape): Float64Array;
   edgeInfo(e: Shape): EdgeInfo;
   faceSurface(f: Shape): GeomId;
+  faceType(f: Shape): SurfaceType;
   surfaceEval(surface: GeomId, u: number, v: number): SurfacePoint;
   curveEval(curve: GeomId, t: number): CurvePoint;
   massProperties(s: Shape): MassProperties;

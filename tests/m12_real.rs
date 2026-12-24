@@ -42,7 +42,7 @@ fn slanted_extrusion_cut() {
 /// An assembly in metres: its parts' places are in metres as well. (They were read as mm.)
 #[test]
 fn placements_in_the_files_unit() {
-    let path = format!("{}/tests/models/external/pythonocc__as1-oc-214.stp", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/tests/models/external/freecad__as1-ac-214.stp", env!("CARGO_MANIFEST_DIR"));
     let mm = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
     let m = mm.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.METRE.)").replace("SI_UNIT ( .MILLI., .METRE. )", "SI_UNIT($,.METRE.)");
     assert_ne!(mm, m);

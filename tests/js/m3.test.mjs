@@ -1,6 +1,6 @@
 // Milestone 3 end-to-end test on the shipped package: STEP import of every regular model
 // in the test set against OCCT references (tolerance-aware), export and re-import.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { init } from '../../dist/nano.js';
 
 let fails = 0;
@@ -12,6 +12,7 @@ const LARGE = ['KR600', 'RC_Buggy'];  // tracked separately (NOTES.md)
 let n = 0, tImp = 0;
 for (const [name, r] of Object.entries(ref)) {
   if (LARGE.some(p => name.includes(p))) continue;
+  if (!existsSync(new URL(`../models/${name}`, import.meta.url))) continue;  // (not in the public repository)
   const bytes = readFileSync(new URL(`../models/${name}`, import.meta.url));
   k.reset();
   const t0 = performance.now();

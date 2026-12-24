@@ -2,3 +2,6 @@
 /dist/*.names.wasm
 /tools/node_modules
 __pycache__/
+/tests/models/external/pythonocc__*
+/tests/models/regress/kr600_*
+/tests/models/regress/rc_*

@@ -13,6 +13,15 @@ fn import(name: &str) -> (Store, S) {
     (st, s)
 }
 
+/// The faces come from models without a licence and are not in the public repository.
+fn here(name: &str) -> bool {
+    let is = std::path::Path::new(&format!("tests/models/regress/{name}")).exists();
+    if !is {
+        println!("{name}: not here, skipped");
+    }
+    is
+}
+
 #[test]
 fn regress_faces() {
     // sphere band between two caps: 4 pi R^2 - 2 (2 pi R h)
@@ -36,6 +45,9 @@ fn regress_faces() {
     ];
     let mut bad = Vec::new();
     for (name, area, what) in cases {
+        if !here(name) {
+            continue;
+        }
         let (st, s) = import(name);
         let r = valid::check(&st, s);
         let a = mass::props(&st, s).map(|m| m.area).unwrap_or(f64::NAN);
@@ -44,6 +56,10 @@ fn regress_faces() {
         if !r.ok() || rel.map_or(false, |x| x > 1e-8) {
             bad.push((name, r.first));
         }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+    if !here("rc_thread.step") || !here("rc_shared_seam.step") {
+        return;
     }
     // the thread face: its edges' pcurves stay on the surface (one turn off was 18 mm)
     let (st, s) = import("rc_thread.step");
@@ -63,5 +79,4 @@ fn regress_faces() {
     let most = uses.values().copied().max().unwrap_or(0);
     println!("rc_shared_seam.step most uses of one edge: {most}");
     assert!(most <= 2);
-    assert!(bad.is_empty(), "{bad:?}");
 }

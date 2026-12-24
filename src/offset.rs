@@ -193,11 +193,10 @@ fn hollow_resurfaced(st: &mut Store, solid: S, removed: &[S], t: f64, join: Join
             prm.push(*f as f64);
         }
         let op = st.op_begin(51, &bytes(&prm), &[solid]);
-        // the other side of the wall: faces moved by -t; removed faces stay (t > 0), so the
-        // cavity meets the solid there (coplanar faces, which the Boolean opens; moving
-        // them by +t can turn short edges inside out); for outward walls (t < 0) they move
-        // by t so the outer body passes through them
-        let dist_of = |f: u32| if rm.contains(&f) { if t > 0.0 { 0.0 } else { t } } else { -t };
+        // the other side of the wall: faces moved by -t; removed faces stay, so the two
+        // bodies meet there (coplanar faces, which the Boolean opens; moving them can turn
+        // short edges inside out, and would move the rim)
+        let dist_of = |f: u32| if rm.contains(&f) { 0.0 } else { -t };
         let (other, gap) = offset_faces(st, solid, &dist_of, op, join)?;
         st.op_end(op, other);
         #[cfg(feature = "debug")]
