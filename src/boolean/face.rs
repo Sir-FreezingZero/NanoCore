@@ -153,8 +153,10 @@ fn exact_side(st: &Store, fi: &FInfo, uv: V2, p: V3) -> Option<bool> {
         }))
     };
     // (nearer where both probes fall on one side: by a corner they can leave the face)
-    for r in [1e-2, 3e-3, 1e-3] {
-        let k = r * diag / l3;
+    // (and on a small face never so far that a step leaves it across the other side)
+    let most = (0..2).map(|k| 0.25 * (fi.uvb[2 * k + 1] - fi.uvb[2 * k]) / abs(l[k]).max(1e-300)).fold(f64::INFINITY, f64::min);
+    for r in [1.0, 0.3, 0.1] {
+        let k = r * most.min(1e-2 * diag / l3);
         let pl = probe(k);
         if pl != probe(-k) {
             return Some((side > 0.0) == pl);

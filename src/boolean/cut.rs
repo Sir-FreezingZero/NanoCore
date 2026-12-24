@@ -130,6 +130,7 @@ impl Pipeline<'_> {
     /// Cuts the branches found by `face_face` into pieces (after the edges are cut, so a
     /// piece along an edge is that edge's piece).
     pub(super) fn cut_sections(&mut self) -> R<()> {
+        self.join_hits();
         for section in core::mem::take(&mut self.pending) {
             let mut branch = section.branch;
             let mut cuts = self.vertices_on(&section);
@@ -143,6 +144,64 @@ impl Pipeline<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Puts every vertex where an edge of one face of a section passes the other face on
+    /// the section's branches: it is where they enter or leave the face. The edge runs off
+    /// its own faces by up to its tolerance, and where it or the two faces meet at a small
+    /// angle the branches run by at a multiple of that (`band_surf_surf`, `band_curve_surf`):
+    /// a vertex on none of them belongs to the nearest within it, and covers the gap from
+    /// then on.
+    fn join_hits(&mut self) {
+        let mut pending = core::mem::take(&mut self.pending);
+        // (the branches of two faces follow one another)
+        for group in pending.chunk_by_mut(|x, y| x.faces == y.faces) {
+            let [a, b] = group[0].faces;
+            for (slot, v) in self.hits_between(a, b) {
+                let (p, reach) = (self.st.v[v as usize].p, 10.0 * self.tol + self.st.v[v as usize].tol);
+                let g = &self.st.g;
+                let places: Vec<(f64, f64)> = group.iter().map(|x| eval::project_curve(g, x.branch.c, x.branch.t[0], x.branch.t[1], p)).collect();
+                let nearest = places.iter().fold(f64::INFINITY, |m, x| m.min(x.1));
+                let mut within = reach;
+                if nearest > reach {
+                    let on = [a, b].map(|x| { let s = self.faces[x].s; let (uv, d) = g.nearest(s, p, None); ((s, uv), d) });
+                    let off = on[0].1 + on[1].1;
+                    let e = self.st.e[self.edges[slot as usize].0.i()];
+                    let t = eval::project_curve(g, e.c, e.t[0], e.t[1], p).0;
+                    // (of the two faces, the edge passes the one it is less along)
+                    let through = on.iter().map(|x| isect::band_curve_surf(g, e.c, t, x.0 .0, x.0 .1, off)).fold(f64::INFINITY, f64::min);
+                    let by = isect::band_surf_surf(g, on[0].0, on[1].0, off) + through;
+                    // (only for an edge really off its faces: on exact ones the branches pass
+                    // through it. Beyond a hundred times that the faces run along each other,
+                    // and the point says nothing)
+                    if off <= self.tol || nearest > reach + 2.0 * by.min(50.0 * off) {
+                        continue;
+                    }
+                    within = nearest;
+                    crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), nearest * 1.01);
+                }
+                for (section, (t, d)) in group.iter_mut().zip(places) {
+                    if d <= within {
+                        section.crossings.push((t, v));
+                    }
+                }
+            }
+        }
+        self.pending = pending;
+    }
+
+    /// Where an edge of either face passes the other: (edge slot, vertex), each vertex once.
+    pub(super) fn hits_between(&self, a: usize, b: usize) -> Vec<(u32, u32)> {
+        let [ea, eb] = [a, b].map(|x| self.st.explore(self.faces[x].f, Kind::Edge));
+        let mut out = Vec::new();
+        for &(slot, face, v) in &self.hits {
+            let e = self.edges[slot as usize].0;
+            let edges = if face as usize == b { &ea } else if face as usize == a { &eb } else { continue };
+            if holds(edges, e) && !out.iter().any(|x: &(u32, u32)| x.1 == v) {
+                out.push((slot, v));
+            }
+        }
+        out
     }
 
     /// The vertices a branch passes: (parameter, vertex).
@@ -161,15 +220,6 @@ impl Pipeline<'_> {
             let (t, d) = eval::project_curve(&self.st.g, br.c, br.t[0], br.t[1], p);
             (d <= reach(v)).then_some((t, v))
         };
-        // where an edge of either face passes the other
-        let [ea, eb] = [a, b].map(|x| self.st.explore(self.faces[x].f, Kind::Edge));
-        for &(slot, face, v) in &self.hits {
-            let e = self.edges[slot as usize].0;
-            let edges = if face as usize == b { &ea } else if face as usize == a { &eb } else { continue };
-            if holds(edges, e) {
-                out.extend(on_branch(self.st.v[v as usize].p, v));
-            }
-        }
         // any other vertex on the branch inside both faces (crossings of imprinted edges,
         // tangential contacts) cuts it too
         for &(p, v) in &self.pool {
@@ -284,8 +334,10 @@ impl Pipeline<'_> {
                 let tol = if matches!(self.st.g.curves[br.c as usize], Curve::Nurbs(_)) { isect::deviation(&self.st.g, br.c, t, sa, sb) * 1.5 } else { 0.0 };
                 let ends = v.map(|v| S::new(Kind::Vertex, v));
                 let e = self.st.edge(br.c, t[0], t[1], ends[0], ends[1], tol)?;
-                for v in ends {
-                    crate::pcurve::raise_vtol(self.st, v, tol);
+                for k in 0..2 {
+                    // (a vertex that was there already can be a little off the branch)
+                    let off = dist(eval::curve_pt(&self.st.g, br.c, t[k]), self.st.v[v[k] as usize].p);
+                    crate::pcurve::raise_vtol(self.st, ends[k], max(tol, off * 1.01));
                 }
                 let id = self.new_piece(e, v, NONE);
                 if self.op != NONE {
@@ -295,6 +347,10 @@ impl Pipeline<'_> {
                     }
                 }
                 self.sections.push(id);
+                let normals = faces.map(|x| self.st.g.normal_near(self.faces[x].s, middle.p).unwrap_or([0.0; 3]));
+                if len(cross(normals[0], normals[1])) > 0.01 {
+                    self.crossings.push(e.idx());
+                }
                 id
             }
         };

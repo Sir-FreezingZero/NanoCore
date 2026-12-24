@@ -260,14 +260,16 @@ impl Tracer {
         // the distance from the last sample past the tolerance is, however far apart the
         // samples are)
         let jumped = |d: f64| before.is_none() || (d > 10.0 * off && d > self.tol);
-        if d > LOOSE * (1.0 + len(p)) && jumped(d) {
-            let mut confirmed = false;
-            if let Some(b) = before {
+        if d > LOOSE * (1.0 + len(p)) {
+            let mut confirmed = before.is_some();
+            if let Some(b) = before.filter(|_| jumped(d)) {
                 (uv, d, confirmed) = self.followed(g, uv, d, b, t, p, &jumped);
             }
-            if let Some([du, dv]) = self.domain.filter(|_| !confirmed && d > LOOSE * (1.0 + len(p)) && jumped(d)) {
-                let r = eval::project_surf_n(g, self.s, [du[0], du[1], dv[0], dv[1]], p, 1024);
-                if r.2 < d {
+            if let Some([du, dv]) = self.domain.filter(|_| d > LOOSE * (1.0 + len(p))) {
+                // (a quick look in any case: from a point where a side of the surface shrinks
+                // to nothing, whose parameter says little, all can be stuck in one corner)
+                let r = eval::project_surf_n(g, self.s, [du[0], du[1], dv[0], dv[1]], p, if confirmed || !jumped(d) { 12 } else { 1024 });
+                if r.2 < 0.99 * d {
                     (uv, d) = ([r.0, r.1], r.2);
                 }
             }
@@ -280,8 +282,8 @@ impl Tracer {
 
     /// The curve is a path on the surface: followed from the last sample in steps short
     /// enough for each seed to hold. The third result is whether that came to where the
-    /// projection was: the curve lies off the surface there, no turn was skipped, and no
-    /// search can do better.
+    /// projection was: the curve lies off the surface there, no turn was skipped, and a dense
+    /// search would hardly do better.
     fn followed(&self, g: &Geo, mut uv: V2, mut d: f64, before: Sample, t: f64, p: V3, jumped: &impl Fn(f64) -> bool) -> (V2, f64, bool) {
         for steps in [16usize, 128] {
             let mut w = before.uv;
@@ -440,8 +442,8 @@ pub fn follow(st: &mut Store, e: S, s: u32, c2: u32) -> R<Option<u32>> {
     let image = Image::new(&st.g, s, c2);
     let ends = ed.t.map(|t| eval::curve_pt(&st.g, ed.c, t));
     let start = image.parameter(&st.g, ends[0]);
-    let stop = if ed.v[0] == ed.v[1] { image.closed_end(&st.g, start, eval::curve_pt(&st.g, ed.c, 0.5 * (ed.t[0] + ed.t[1]))) } else { None };
-    let stop = stop.unwrap_or_else(|| image.parameter(&st.g, ends[1]));
+    let third = eval::curve_pt(&st.g, ed.c, ed.t[0] + (ed.t[1] - ed.t[0]) / 3.0);
+    let stop = image.end(&st.g, start, (ed.v[0] != ed.v[1]).then_some(ends[1]), third);
     let limits = [image.domain[0].min(start.min(stop)), image.domain[1].max(start.max(stop))];
     let mut n = 24usize;
     let mut best = Best(None);
@@ -541,14 +543,24 @@ impl Image {
         self.nearest(g, p, best.0, self.domain)
     }
 
-    /// Where a closed edge that starts at parameter `start` ends: a full period (or the whole
-    /// domain) on or back, whichever passes the point half way along the edge.
-    fn closed_end(&self, g: &Geo, start: f64, middle: V3) -> Option<f64> {
+    /// Where an edge that starts at parameter `start` ends: at the point given, or back where
+    /// it started (None). On a closed surface or a closed 2D curve several parameters are that
+    /// point, a turn apart: the one is taken on the way to which a point a third of the way
+    /// along the edge is passed (half way round a circle is the same place either way).
+    fn end(&self, g: &Geo, start: f64, last: Option<V3>, third: V3) -> f64 {
         let turn = match g.curves2[self.c2 as usize] {
-            Curve2::Line { d, .. } => (0..2).find(|&k| self.period[k] > 0.0 && abs(d[k]) > 1e-9).map(|k| self.period[k] / abs(d[k]))?,
-            _ => self.domain[1] - self.domain[0],
+            Curve2::Line { d, .. } => (0..2).find(|&k| self.period[k] > 0.0 && abs(d[k]) > 1e-9).map(|k| self.period[k] / abs(d[k])),
+            _ => last.is_none().then(|| self.domain[1] - self.domain[0]),
         };
-        let off = |way: f64| dist(self.point(g, self.nearest(g, middle, start + 0.5 * way, [start - 2.0 * turn, start + 2.0 * turn])), middle);
-        (turn > 0.0).then(|| if off(turn) <= off(-turn) { start + turn } else { start - turn })
+        let one = last.map(|p| self.parameter(g, p));
+        let Some(turn) = turn.filter(|t| *t > 0.0) else { return one.unwrap_or(start) };
+        // (looked for in the first half of the way: in the other one it is passed going back)
+        let off = |to: f64| {
+            let at = |part: f64| start + part * (to - start);
+            dist(self.point(g, self.nearest(g, third, at(1.0 / 3.0), [at(0.1).min(at(0.5)), at(0.1).max(at(0.5))])), third)
+        };
+        let ways = [0.0, 1.0, -1.0].map(|n| one.unwrap_or(start) + n * turn);
+        // (no edge goes round more than once)
+        ways.into_iter().filter(|to| abs(to - start) > 1e-6 * turn && abs(to - start) < 1.000001 * turn).map(|to| (to, off(to))).fold((start, f64::INFINITY), |a, b| if b.1 < a.1 { b } else { a }).0
     }
 }

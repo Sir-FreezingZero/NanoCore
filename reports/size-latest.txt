@@ -1,54 +1,54 @@
-Nano Kernel size report: latest  (2026-12-23T17:42:29)
+Nano Kernel size report: latest  (2026-12-24T00:59:32)
 Command: tools/size.py latest   (runs tools/build.sh: cargo --profile wasm -Oz LTO panic=immediate-abort, wasm-opt -Oz, terser)
 
 Shipped files (uncompressed bytes):
-  dist/nano.wasm     740,354   gzip -9:  389,526
-  dist/nano.js        15,554   gzip -9:    5,021
-  TOTAL              755,908   gzip -9:  394,547
-  Hard limit 1,000,000: headroom 244,092 bytes (24.4%)
-  Target     900,000: headroom 144,092 bytes
+  dist/nano.wasm     755,716   gzip -9:  398,070
+  dist/nano.js        15,602   gzip -9:    5,041
+  TOTAL              771,318   gzip -9:  403,111
+  Hard limit 1,000,000: headroom 228,682 bytes (22.9%)
+  Target     900,000: headroom 128,682 bytes
   Add-on (not in the core): dist/nanodraw.js 7,712   gzip -9: 3,487
 
-wasm sections: code 722,723, data 9,418, function 3,418, type 1,740, global 1,715, export 935, elem 380, table 9, memory 5, datacount 3
+wasm sections: code 737,723, data 9,658, function 3,490, type 1,769, global 1,728, export 935, elem 388, table 9, memory 5, datacount 3
 
 Per-module budget (estimated shipped bytes; see tools/size.py docstring):
   module            used    budget   use%
-  js_glue         15,554    25,000  62.2%
-  runtime         91,337    30,000 304.5%  OVER
-  math             7,314     8,000  91.4%
-  core_types         688     3,000  22.9%
-  topo            24,195    30,000  80.7%
-  lineage          4,185    20,000  20.9%
-  api             14,184    20,000  70.9%
-  geom            50,671    95,000  53.3%
-  build           30,329    60,000  50.5%
-  isect           48,594    90,000  54.0%
-  bool            53,329    95,000  56.1%
-  blend          131,443    70,000 187.8%  OVER
-  offset          64,196    75,000  85.6%
-  heal            25,487    45,000  56.6%
-  mesh            27,470    35,000  78.5%
-  query           36,199    45,000  80.4%
-  step           107,720   125,000  86.2%
-  io              23,013    25,000  92.1%
+  js_glue         15,602    25,000  62.4%
+  runtime         91,710    30,000 305.7%  OVER
+  math             7,296     8,000  91.2%
+  core_types         686     3,000  22.9%
+  topo            24,226    30,000  80.8%
+  lineage          4,175    20,000  20.9%
+  api             14,149    20,000  70.7%
+  geom            52,705    95,000  55.5%
+  build           30,256    60,000  50.4%
+  isect           50,367    90,000  56.0%
+  bool            56,644    95,000  59.6%
+  blend          131,108    70,000 187.3%  OVER
+  offset          64,035    75,000  85.4%
+  heal            25,434    45,000  56.5%
+  mesh            27,412    35,000  78.3%
+  query           37,062    45,000  82.4%
+  step           115,496   125,000  92.4%
+  io              22,955    25,000  91.8%
   reserve              0     4,000   0.0%
-  sum            755,908   900,000
+  sum            771,318   900,000
 
 twiggy top (shipped code with names, after inlining):
  Shallow Bytes │ Shallow % │ Item
 ───────────────┼───────────┼────────────────────────────────────────────────────────────
-        157112 ┊    15.12% ┊ "function names" subsection
-         47048 ┊     4.53% ┊ nano_kernel[fc223c7c32f6194b]::blend::in_place::direct
-         35001 ┊     3.37% ┊ nano_kernel[fc223c7c32f6194b]::boolean::boolean_skip
-         25843 ┊     2.49% ┊ <nano_kernel[fc223c7c32f6194b]::step::read::Reader>::face_d
-         25130 ┊     2.42% ┊ nk_io
-         23751 ┊     2.29% ┊ nk_offset
-         16535 ┊     1.59% ┊ nano_kernel[fc223c7c32f6194b]::blend::free_form
-         16008 ┊     1.54% ┊ nano_kernel[fc223c7c32f6194b]::mesh::tessellate
-         15152 ┊     1.46% ┊ nano_kernel[fc223c7c32f6194b]::blend::tools::run
-         14734 ┊     1.42% ┊ nano_kernel[fc223c7c32f6194b]::offset::resurface::resurface
-         14138 ┊     1.36% ┊ nano_kernel[fc223c7c32f6194b]::isect::surf_surf_at
-         13665 ┊     1.32% ┊ nk_query
-        635017 ┊    61.11% ┊ ... and 2008 more.
-       1039134 ┊   100.00% ┊ Σ [2020 Total Rows]
+        160507 ┊    15.10% ┊ "function names" subsection
+         47048 ┊     4.43% ┊ nano_kernel[fc223c7c32f6194b]::blend::in_place::direct
+         37186 ┊     3.50% ┊ nano_kernel[fc223c7c32f6194b]::boolean::boolean_skip
+         25862 ┊     2.43% ┊ <nano_kernel[fc223c7c32f6194b]::step::read::Reader>::face_d
+         25130 ┊     2.36% ┊ nk_io
+         23752 ┊     2.23% ┊ nk_offset
+         16535 ┊     1.56% ┊ nano_kernel[fc223c7c32f6194b]::blend::free_form
+         16023 ┊     1.51% ┊ nano_kernel[fc223c7c32f6194b]::mesh::tessellate
+         15428 ┊     1.45% ┊ <nano_kernel[fc223c7c32f6194b]::step::read::Reader>::shell
+         15152 ┊     1.43% ┊ nano_kernel[fc223c7c32f6194b]::blend::tools::run
+         14734 ┊     1.39% ┊ nano_kernel[fc223c7c32f6194b]::offset::resurface::resurface
+         14138 ┊     1.33% ┊ nano_kernel[fc223c7c32f6194b]::isect::surf_surf_at
+        651658 ┊    61.29% ┊ ... and 2041 more.
+       1063153 ┊   100.00% ┊ Σ [2053 Total Rows]
 

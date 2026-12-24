@@ -204,7 +204,8 @@ pub fn parse_num(s: &[u8]) -> Option<(f64, usize)> {
 /// Shortest of 15 or 17 significant digits that parses back to the same value, in
 /// STEP real syntax (always with a decimal point).
 pub fn fmt_num(x: f64, out: &mut Vec<u8>) {
-    if x == 0.0 || !x.is_finite() {
+    // (so small a number is none; its powers of ten would overflow)
+    if x.abs() < 1e-280 || !x.is_finite() {
         out.extend_from_slice(b"0.");
         return;
     }
@@ -215,6 +216,7 @@ pub fn fmt_num(x: f64, out: &mut Vec<u8>) {
     for &nd in &[15i32, 17] {
         let mut e = crate::math::floor(crate::math::ln(a) / core::f64::consts::LN_10) as i32;
         let mut m;
+        let mut raised = false;
         loop {
             let sc = nd - 1 - e;
             let v = if sc >= 0 { a * pow10(sc) } else { a / pow10(-sc) };
@@ -222,6 +224,12 @@ pub fn fmt_num(x: f64, out: &mut Vec<u8>) {
             let lo = P10[(nd - 1) as usize] as u64;
             if m >= lo * 10 {
                 e += 1;
+                raised = true;
+            } else if m < lo && raised {
+                // a hair below a power of ten: rounded up to it at one scale and down at the
+                // next, it is that power
+                m = lo;
+                break;
             } else if m < lo {
                 e -= 1;
             } else {
@@ -523,6 +531,22 @@ impl<'a> P21<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every number is written, those next to powers of ten as well, and read back the same or
+    /// the next one to it.
+    #[test]
+    fn numbers_by_powers_of_ten() {
+        for k in -40..40 {
+            let p: f64 = std::format!("1e{k}").parse().unwrap();
+            for d in -40i64..40 {
+                let x = f64::from_bits((p.to_bits() as i64 + d) as u64);
+                let mut out = Vec::new();
+                fmt_num(x, &mut out);
+                let y: f64 = std::str::from_utf8(&out).unwrap().replace(".E", ".0E").parse().unwrap();
+                assert!((y.to_bits() as i64 - x.to_bits() as i64).abs() <= 2, "{x:e} {y:e}");
+            }
+        }
+    }
     #[test]
     fn numbers_round_trip() {
         for s in ["1.", "-0.5", "1.E-05", "12345.678901234", "6.02214076E+23", "2.2250738585072014E-308", "0.1", "3.141592653589793"] {

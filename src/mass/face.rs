@@ -48,6 +48,12 @@ pub fn face(st: &Store, f: S, origin: V3, sum: &mut Acc, fast: bool) -> R<()> {
     // each boundary point then costs the short direction's spans, not the long one's)
     let spans = |k: &[f64]| k.windows(2).filter(|x| x[1] > x[0]).count();
     let along = (!fast && spans(&knots[1]) < spans(&knots[0])) as usize;
+    // (a face of a closed B-spline can lie a turn off its domain, and its joints with it)
+    let period = eval::periods(g, s);
+    let knots = [0, 1].map(|k| {
+        let turns: &[f64] = if period[k] > 0.0 { &[-1.0, 0.0, 1.0] } else { &[0.0] };
+        turns.iter().flat_map(|n| knots[k].iter().map(move |x| x + n * period[k])).collect::<Vec<f64>>()
+    });
     let turn = matches!(surface, Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Revolution { .. });
     let first = uses.first().map_or(0.0, |u| eval::curve2_pt(g, u.c2, u.t0)[along]);
     // integrands on a plane are polynomials of degree <= 4 per direction: along a line pcurve

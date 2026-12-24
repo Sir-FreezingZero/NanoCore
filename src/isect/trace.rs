@@ -448,6 +448,8 @@ impl<'g> Tracer<'g> {
         let Some((k, border)) = side else { return a };
         let mut z = a;
         z[k] = border;
+        // (as near as the numbers allow: the steps never quite vanish, so what counts is
+        // whether the point ends up on the contour)
         for _ in 0..30 {
             let l = self.at(z);
             let slope = l.grad[1 - k];
@@ -457,9 +459,9 @@ impl<'g> Tracer<'g> {
             let step = l.f / slope;
             z[1 - k] -= step;
             if abs(step) <= 1e-15 * (1.0 + abs(z[1 - k])) {
-                return if self.in_box(z) && self.cells_apart(z, a) < 0.5 { z } else { a };
+                break;
             }
         }
-        a
+        if abs(self.at(z).f) <= 1e-3 * self.tol && self.in_box(z) && self.cells_apart(z, a) < 0.5 { z } else { a }
     }
 }

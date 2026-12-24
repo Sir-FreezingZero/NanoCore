@@ -57,6 +57,10 @@ pub struct Reader<'a, 'b> {
     lone: Vec<S>,
     /// faces read with their sense flag the other way
     unsaid: Vec<u32>,
+    /// whether the face last read had a loop whose own edges contradict one another
+    doubtful: bool,
+    /// faces whose loops run the other way than their edges were taken to say
+    backwards: Vec<u32>,
     /// placement the geometry being read is put in as it is read (points, directions and
     /// lengths): an assembly's parts are built where they go, not built and copied
     tr: Tr,
@@ -71,6 +75,9 @@ pub struct Reader<'a, 'b> {
     weld: IdMap,
     /// edge index -> number of oriented uses in the current shell
     euse: IdMap,
+    /// faces that cannot be read are left out and counted, not refused with the whole file
+    leave_out: bool,
+    left_out: u32,
 }
 
 fn perr(id: u32) -> Error {
@@ -79,7 +86,7 @@ fn perr(id: u32) -> Error {
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, turned: None, unsaid: Vec::new(), lone: Vec::new(), tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, weld: IdMap::new(16), euse: IdMap::new(16) }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, turned: None, unsaid: Vec::new(), doubtful: false, backwards: Vec::new(), lone: Vec::new(), tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, weld: IdMap::new(16), euse: IdMap::new(16), leave_out: false, left_out: 0 }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -246,42 +253,53 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 self.st.g.conic(f, s1, s2)?
             }
-            b"SURFACE_CURVE" | b"SEAM_CURVE" | b"BOUNDED_SURFACE_CURVE" | b"TRIMMED_CURVE" => self.curve(p.rf(&a[1]))?,
+            x if on_surfaces(x) || x == b"TRIMMED_CURVE" => self.curve(p.rf(&a[1]))?,
             _ => self.bspline_curve(id)?,
         };
         self.cache.insert(id, c);
         Ok(c)
     }
 
+    /// The knots of a B-spline whose entity gives none: n control points of degree d in one
+    /// direction, spaced as the kind of its entity says.
+    fn implied_knots(&self, e: &crate::step::p21::Ent, n: usize, d: f64) -> Vec<f64> {
+        let d = (d as usize).max(1);
+        let is = |x: &[&[u8]]| x.iter().any(|x| self.p.is(e, x));
+        if is(&[b"UNIFORM_CURVE", b"UNIFORM_SURFACE"]) {
+            return (0..n + d + 1).map(|i| i as f64 - d as f64).collect();
+        }
+        // (evenly spaced, but the end knots repeated; a Bezier's inner knots repeat too, one
+        // piece after another)
+        let each = if is(&[b"QUASI_UNIFORM_CURVE", b"QUASI_UNIFORM_SURFACE"]) { 1 } else { d };
+        let last = n.saturating_sub(1 + d).div_ceil(each) + 1;
+        (0..n + d + 1).map(|i| if i <= d { 0 } else { ((i - d - 1) / each + 1).min(last) } as f64).collect()
+    }
+
     /// Degree, control points, knots and weights of a B-spline curve entity, simple or
-    /// rational complex (2D or 3D).
+    /// complex (2D or 3D).
     fn bspline_curve_data(&self, id: u32) -> R<Option<(f64, &'a V, Vec<f64>, Option<Vec<f64>>)>> {
         let (e, p) = (self.ent(id)?, self.p);
-        Ok(if let Some(b) = p.part(e, b"B_SPLINE_CURVE_WITH_KNOTS").filter(|_| e.name.1 > 0) {
-            Some((p.num(&b[1]), &b[2], self.knots(&b[6], &b[7]), None))
-        } else if let Some(bc) = p.part(e, b"B_SPLINE_CURVE") {
-            let w = p.part(e, b"RATIONAL_B_SPLINE_CURVE").map(|r| self.nums(&r[0]));
-            let kn = match p.part(e, b"B_SPLINE_CURVE_WITH_KNOTS") {
+        if e.name.1 > 0 {
+            // (a simple one: its name comes first)
+            let b = p.args(e);
+            return Ok(match p.name(e) {
+                b"B_SPLINE_CURVE_WITH_KNOTS" => Some((p.num(&b[1]), &b[2], self.knots(&b[6], &b[7]), None)),
+                b"QUASI_UNIFORM_CURVE" | b"UNIFORM_CURVE" | b"BEZIER_CURVE" => Some((p.num(&b[1]), &b[2], self.implied_knots(e, self.list(&b[2]).len(), p.num(&b[1])), None)),
+                _ => None,
+            });
+        }
+        Ok(p.part(e, b"B_SPLINE_CURVE").map(|b| {
+            let knots = match p.part(e, b"B_SPLINE_CURVE_WITH_KNOTS") {
                 Some(k) => self.knots(&k[0], &k[1]),
-                None => crate::geom::bezier_knots(self.list(&bc[1]).len()),
+                None => self.implied_knots(e, self.list(&b[1]).len(), p.num(&b[0])),
             };
-            Some((p.num(&bc[0]), &bc[1], kn, w))
-        } else {
-            None
-        })
+            (p.num(&b[0]), &b[1], knots, p.part(e, b"RATIONAL_B_SPLINE_CURVE").map(|r| self.nums(&r[0])))
+        }))
     }
 
     fn bspline_curve(&mut self, id: u32) -> R<u32> {
-        let e = self.ent(id)?;
         let p = self.p;
-        let (deg, cps, kn, w) = if let Some(b) = self.bspline_curve_data(id)? {
-            b
-        } else if let Some(b) = p.part(e, b"BEZIER_CURVE") {
-            let n = self.list(&b[2]).len();
-            (p.num(&b[1]), &b[2], crate::geom::bezier_knots(n), None)
-        } else {
-            return fail(Code::Unsupported, id, 1.0);
-        };
+        let Some((deg, cps, kn, w)) = self.bspline_curve_data(id)? else { return fail(Code::Unsupported, id, 1.0) };
         let mut pts = Vec::new();
         for r in self.list(cps) {
             let q = self.pt(p.rf(r))?;
@@ -346,22 +364,23 @@ impl<'a, 'b> Reader<'a, 'b> {
     fn bspline_surface(&mut self, id: u32) -> R<u32> {
         let e = self.ent(id)?;
         let p = self.p;
-        let (du, dv, net, ku, kv, w): (f64, f64, &V, Vec<f64>, Vec<f64>, Option<Vec<f64>>) =
-            if let Some(b) = p.part(e, b"B_SPLINE_SURFACE_WITH_KNOTS").filter(|_| e.name.1 > 0) {
-                (p.num(&b[1]), p.num(&b[2]), &b[3], self.knots(&b[8], &b[10]), self.knots(&b[9], &b[11]), None)
-            } else if let Some(bs) = p.part(e, b"B_SPLINE_SURFACE") {
-                let w = p.part(e, b"RATIONAL_B_SPLINE_SURFACE").map(|r| self.list(&r[0]).iter().flat_map(|row| self.nums(row)).collect());
-                let (ku, kv) = match p.part(e, b"B_SPLINE_SURFACE_WITH_KNOTS") {
-                    Some(k) => (self.knots(&k[0], &k[2]), self.knots(&k[1], &k[3])),
-                    None => {
-                        let rows = self.list(&bs[2]);
-                        (crate::geom::bezier_knots(rows.len()), crate::geom::bezier_knots(self.list(&rows[0]).len()))
-                    }
-                };
-                (p.num(&bs[0]), p.num(&bs[1]), &bs[2], ku, kv, w)
-            } else {
-                return fail(Code::Unsupported, id, 2.0);
-            };
+        // (a simple entity's name comes first)
+        let simple = (e.name.1 > 0) as usize;
+        let known = [&b"B_SPLINE_SURFACE_WITH_KNOTS"[..], b"QUASI_UNIFORM_SURFACE", b"UNIFORM_SURFACE", b"BEZIER_SURFACE"];
+        let head = if simple == 1 { known.contains(&p.name(e)).then(|| p.args(e)) } else { p.part(e, b"B_SPLINE_SURFACE") };
+        let Some(b) = head else { return fail(Code::Unsupported, id, 2.0) };
+        let (du, dv, net) = (p.num(&b[simple]), p.num(&b[simple + 1]), &b[simple + 2]);
+        let w: Option<Vec<f64>> = p.part(e, b"RATIONAL_B_SPLINE_SURFACE").map(|r| self.list(&r[0]).iter().flat_map(|row| self.nums(row)).collect());
+        let (ku, kv) = match p.part(e, b"B_SPLINE_SURFACE_WITH_KNOTS") {
+            Some(k) => {
+                let k = &k[8 * simple..];
+                (self.knots(&k[0], &k[2]), self.knots(&k[1], &k[3]))
+            }
+            None => {
+                let rows = self.list(net);
+                (self.implied_knots(e, rows.len(), du), self.implied_knots(e, rows.first().map_or(0, |r| self.list(r).len()), dv))
+            }
+        };
         let rows = self.list(net);
         let nu = rows.len();
         let nv = rows.first().map(|r| self.list(r).len()).unwrap_or(0);
@@ -388,7 +407,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// is; None for any other curve.
     fn open_conic(&mut self, id: u32, p0: V3, p1: V3) -> R<Option<u32>> {
         let mut id = id;
-        while matches!(self.nm(id), b"SURFACE_CURVE" | b"SEAM_CURVE" | b"BOUNDED_SURFACE_CURVE" | b"TRIMMED_CURVE") {
+        while on_surfaces(self.nm(id)) || self.nm(id) == b"TRIMMED_CURVE" {
             id = self.p.rf(&self.args(id)?[1]);
         }
         let hyp = match self.nm(id) {
@@ -513,9 +532,25 @@ impl<'a, 'b> Reader<'a, 'b> {
                     None => c,
                 }
             }
+            // a line given from a point far away (some systems do, by a hundred metres) is
+            // only known here to the digits its direction was written with: the edge's ends
+            // say better where it runs
+            Curve::Line { o, d } if dist(o, p0) > 1e3 * max(1.0, dist(p0, p1)) => match unit(sub(p1, p0), 1e-6) {
+                Some(x) if abs(dot(x, d)) > 1.0 - 1e-9 => self.st.g.line(p0, if dot(x, d) > 0.0 { x } else { scale(x, -1.0) })?,
+                _ => c,
+            },
             _ => c,
         };
         let mut t0 = self.param(c, p0);
+        // a closed spline need not start at the vertex of its edge
+        let mut c = c;
+        if v0 == v1 && self.period(c) > 0.0 {
+            let start = eval::curve_domain(&self.st.g, c)[0];
+            let off = |rd: &Self, t: f64| dist(eval::curve_pt(&rd.st.g, c, t), p0);
+            if off(self, start) > max(self.st.tol.eff(self.st.v[v0.i()].tol), 2.0 * off(self, t0)) {
+                c = self.st.g.restarted(c, t0)?.unwrap_or(c);
+            }
+        }
         let mut t1 = self.param(c, p1);
         let per = self.period(c);
         let closed = v0 == v1;
@@ -557,9 +592,9 @@ impl<'a, 'b> Reader<'a, 'b> {
         self.raise_vtol(v0, d0);
         self.raise_vtol(v1, d1);
         let e = self.st.edge(c, t0, t1, v0, v1, 0.0).map_err(|x| Error::new(x.code(), id, x.info()))?;
-        // the file's own pcurves (SURFACE_CURVE / SEAM_CURVE associated geometry)
+        // the file's own pcurves (the associated geometry of a curve on surfaces)
         let gid = p.rf(&a[3]);
-        if matches!(self.nm(gid), b"SURFACE_CURVE" | b"SEAM_CURVE") {
+        if on_surfaces(self.nm(gid)) {
             let ga = self.args(gid)?;
             let mut slot = [(NONE, NONE); 2];
             for (k, pc) in self.list(&ga[2]).iter().enumerate().take(2) {
@@ -675,7 +710,10 @@ impl<'a, 'b> Reader<'a, 'b> {
     /// edge closed on its vertex is taken when met, and one just run is not run back
     /// while there is another way. Edges are turned round where the walk needs it; the
     /// direction most of them had stays the loop's. Left as it is when no walk takes all.
-    fn chain(&self, es: &mut Vec<S>) {
+    ///
+    /// Returns whether its edges contradicted one another: then they only suggest which way
+    /// the loop runs.
+    fn chain(&self, es: &mut Vec<S>) -> bool {
         let st = &self.st;
         // an edge run and at once run back, too short to be a seam to an apex: a spur
         let mut i = 0;
@@ -708,12 +746,12 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             if (0..full.len()).all(|i| st.ends(full[i])[1] == st.ends(full[(i + 1) % full.len()])[0]) {
                 *es = full;
-                return;
+                return false;
             }
         }
         let n = es.len();
         if n < 2 || (0..n).all(|i| st.ends(es[i])[1] == st.ends(es[(i + 1) % n])[0]) {
-            return;
+            return false;
         }
         let mut out: Vec<S> = Vec::with_capacity(n);
         let mut left: Vec<S> = es.to_vec();
@@ -740,13 +778,13 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
             }
             if best.0 == 9 {
-                return;
+                return false;
             }
             flips += best.2 as usize;
             out.push(left.remove(best.1).xor(best.2));
         }
         if st.ends(out[n - 1])[1] != st.ends(out[0])[0] {
-            return;
+            return false;
         }
         if 2 * flips > n {
             out.reverse();
@@ -755,6 +793,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         es.copy_from_slice(&out);
+        flips > 0
     }
 
     fn face_d(&mut self, id: u32, depth: u32) -> R<S> {
@@ -767,6 +806,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let s = self.st.g.surfs.len() as u32 - 1;
         self.face_sid.insert(s, p.rf(&a[2]));
         self.turned = None;
+        self.doubtful = false;
         let same = p.flag(&a[3]) != self.unsaid.contains(&id);
         let mut loops: Vec<Vec<S>> = Vec::new();
         let mut poles: Vec<S> = Vec::new();
@@ -787,14 +827,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                 let e = self.edge(p.rf(&oa[3]))?.xor(!p.flag(&oa[4]));
                 self.expand(e, &mut es);
             }
-            self.chain(&mut es);
-            if !ori {
-                es.reverse();
-                for x in es.iter_mut() {
-                    *x = x.flip();
-                }
-            }
-            if !same {
+            self.doubtful |= self.chain(&mut es);
+            if (ori != same) != self.backwards.contains(&id) {
                 es.reverse();
                 for x in es.iter_mut() {
                     *x = x.flip();
@@ -1227,7 +1261,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.st.shell(&fs)?
             }
         } else {
-            let fids: Vec<u32> = self.list(&a[1]).iter().map(|f| p.rf(f)).collect();
+            let mut fids: Vec<u32> = self.list(&a[1]).iter().map(|f| p.rf(f)).collect();
             let mut eids = Vec::new();
             for &fid in &fids {
                 if self.nm(fid) == b"ADVANCED_FACE" {
@@ -1260,14 +1294,27 @@ impl<'a, 'b> Reader<'a, 'b> {
             let mut fs = Vec::new();
             let mut built = Vec::new();
             let mut says = Vec::new();
+            let mut doubtful = Vec::new();
+            let mut faulty = Vec::new();
             for &fid in &fids {
-                built.push(self.pieces.len());
-                let x = self.face(fid)?;
-                says.push(self.turned);
+                let before = self.pieces.len();
+                let x = match self.face(fid) {
+                    Err(_) if self.leave_out && faulty.len() + 1 < fids.len() => {
+                        faulty.push(fid);
+                        continue;
+                    }
+                    x => x?,
+                };
+                built.push(before);
+                // (what had no direction of its own tells nothing of the file's flags)
+                says.push(if self.doubtful { self.turned.map(|_| false) } else { self.turned });
+                doubtful.push(self.doubtful);
                 // faces are cached only for styled-item lookups (colours)
                 self.cache.insert(fid, x.0);
                 fs.push(x);
             }
+            fids.retain(|f| !faulty.contains(f));
+            self.left_out += faulty.len() as u32;
             // faces built before an edge of theirs was split (for a later face's seam)
             // are built again with the pieces, so the shell shares them
             for _ in 0..3 {
@@ -1284,6 +1331,16 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 if !again {
                     break;
+                }
+            }
+            // where neither its edges nor the surface say for sure which way a face's loop runs,
+            // the faces across its edges do: they run the other way
+            for i in (0..fids.len()).filter(|&i| doubtful[i] && says[i].is_none()).collect::<Vec<_>>() {
+                if self.runs_with_neighbours(&fs, i) {
+                    self.backwards.push(fids[i]);
+                    let x = self.face(fids[i])?;
+                    self.cache.insert(fids[i], x.0);
+                    fs[i] = x;
                 }
             }
             // the faces whose loops tell their own sense say how far the file's flags hold;
@@ -1318,11 +1375,51 @@ impl<'a, 'b> Reader<'a, 'b> {
                     fs[i] = f;
                 }
             }
+            self.part(&mut fs)?;
             self.agree(&mut fs);
             self.st.shell(&fs)?
         };
         self.cache.insert(id, r.0);
         Ok(r)
+    }
+
+    /// Whether a face uses most of its edges the same way as the other faces on them.
+    fn runs_with_neighbours(&self, fs: &[S], i: usize) -> bool {
+        let uses = |f: S| {
+            let mut out = Vec::new();
+            self.st.each_use(f, &mut |e| if self.st.e[e.i()].c != NONE { out.push(e.xor(f.rev())) });
+            out
+        };
+        let own = uses(fs[i]);
+        let (mut with, mut against) = (0, 0);
+        for u in (0..fs.len()).filter(|&j| j != i).flat_map(|j| uses(fs[j])) {
+            with += own.contains(&u) as usize;
+            against += own.contains(&u.flip()) as usize;
+        }
+        with > against
+    }
+
+    /// Faces of several pieces apart (outlines beside one another, not one within another)
+    /// made a face for each piece.
+    fn part(&mut self, fs: &mut Vec<S>) -> R<()> {
+        for i in 0..fs.len() {
+            let f = fs[i];
+            let wires = self.st.kids(f.fwd()).to_vec();
+            if wires.len() < 2 {
+                continue;
+            }
+            let info = crate::boolean::finfo(self.st, f.fwd(), 0, self.st.tol.lin)?;
+            let groups = crate::boolean::nested(&info.loops, 0.0);
+            if groups.len() < 2 || info.loops.len() != wires.len() || groups.iter().map(|g| g.len()).sum::<usize>() != wires.len() {
+                continue;
+            }
+            for (k, g) in groups.iter().enumerate() {
+                let own: Vec<S> = g.iter().map(|&w| wires[w]).collect();
+                let piece = self.st.face(info.s, &own, 0.0)?.xor(f.rev());
+                if k == 0 { fs[i] = piece } else { fs.push(piece) }
+            }
+        }
+        Ok(())
     }
 
     /// The faces of a shell made to agree: where an edge is used by more than two faces, a
@@ -1581,11 +1678,21 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     // ------------------------------------------------------------ assemblies
 
-    fn frame_tr(&self, a: u32, b: u32) -> R<Tr> {
-        // rigid transform taking placement a onto placement b
-        let fa = self.ax3(a)?;
-        let fb = self.ax3(b)?;
-        Ok(frames_tr(&fa, &fb))
+    /// The rigid transform taking placement a onto placement b, each an item of the
+    /// representation given with it.
+    fn frame_tr(&mut self, a: (u32, u32), b: (u32, u32)) -> R<Tr> {
+        Ok(frames_tr(&self.frame_in(a)?, &self.frame_in(b)?))
+    }
+
+    /// A placement as it stands in its representation: in that one's units, wherever the
+    /// parts being read go.
+    fn frame_in(&mut self, (item, rep): (u32, u32)) -> R<Frame> {
+        let context = self.p.rf(&self.args(rep)?[2]);
+        self.set_units(context);
+        let there = core::mem::replace(&mut self.tr, Tr::ID);
+        let f = self.ax3(item);
+        self.tr = there;
+        f
     }
 
     /// Whole-file import: a single shape (solid/shell) or a compound of placed parts.
@@ -1696,7 +1803,8 @@ impl<'a, 'b> Reader<'a, 'b> {
             };
             // the transform maps the child's placement item onto the parent's
             let child_items: Vec<u32> = self.args(child).map(|a| self.list(&a[1]).iter().map(|v| p.rf(v)).collect()).unwrap_or_default();
-            let tr = if child_items.contains(&i2) && !child_items.contains(&i1) { self.frame_tr(i2, i1)? } else { self.frame_tr(i1, i2)? };
+            let (own, other) = if child_items.contains(&i2) && !child_items.contains(&i1) { (i2, i1) } else { (i1, i2) };
+            let tr = self.frame_tr((own, child), (other, parent))?;
             placed.push((parent, child, tr));
         }
         // children per group
@@ -1795,7 +1903,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     let ma = self.args(iid)?;
                     let rm = self.args(p.rf(&ma[1]))?;
                     let sub = p.rf(&rm[1]);
-                    let t = self.frame_tr(p.rf(&rm[0]), p.rf(&ma[2]))?;
+                    let t = self.frame_tr((p.rf(&rm[0]), sub), (p.rf(&ma[2]), *rid))?;
                     if let Some(j) = reps.iter().position(|r| *r == sub) {
                         let gj = root(grp, j);
                         if let Some(n) = self.place(reps, grp, kids, gj, compose(&tr, &t), depth + 1)? {
@@ -1968,6 +2076,12 @@ pub(crate) fn probes(st: &Store, pc: S) -> R<Vec<V3>> {
     Ok(qs)
 }
 
+/// The entities that give a curve in 3D along with the surfaces it lies on: the curve first,
+/// its 2D curves after it.
+fn on_surfaces(name: &[u8]) -> bool {
+    matches!(name, b"SURFACE_CURVE" | b"SEAM_CURVE" | b"INTERSECTION_CURVE" | b"BOUNDED_SURFACE_CURVE")
+}
+
 fn curve_ends(g: &crate::geom::Geo, c: u32) -> Vec<f64> {
     match &g.curves[c as usize] {
         Curve::Nurbs(h) => g.domain(h, 0).to_vec(),
@@ -2016,6 +2130,12 @@ pub fn compose(a: &Tr, b: &Tr) -> Tr {
 
 /// Parse and import a STEP file into the store.
 pub fn import(st: &mut Store, src: &[u8]) -> R<S> {
+    import_counted(st, src).map(|x| x.0)
+}
+
+/// `import`, and how many faces of the file are missing from the result: ones whose data
+/// bound nothing (the shells they were in are open there, which `check` says).
+pub fn import_counted(st: &mut Store, src: &[u8]) -> R<(S, u32)> {
     let p = P21::parse(src)?;
     let mark = st.mark();
     let mut s = Reader::new(&p, st).run();
@@ -2031,7 +2151,20 @@ pub fn import(st: &mut Store, src: &[u8]) -> R<S> {
             st.rollback(mark)?;
         }
     }
+    let mut left_out = 0;
+    if s.is_err() {
+        // one faulty face is no reason to refuse all the others
+        st.rollback(mark)?;
+        let mut r = Reader::new(&p, st);
+        r.leave_out = true;
+        if let Ok(x) = r.run() {
+            left_out = r.left_out;
+            s = Ok(x);
+        } else {
+            st.rollback(mark)?;
+        }
+    }
     let s = s?;
     crate::pcurve::settle_tol(st, s);
-    Ok(s)
+    Ok((s, left_out))
 }

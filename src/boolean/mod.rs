@@ -39,6 +39,7 @@ mod meet;
 mod rebuild;
 mod select;
 pub use face::*;
+pub(crate) use rebuild::nested;
 pub(crate) use select::outward;
 
 const INF: f64 = f64::INFINITY;
@@ -107,6 +108,10 @@ struct Pipeline<'a> {
     inner: Tab<Vec<u32>>,
     /// the section edges' pieces
     sections: Vec<u32>,
+    /// the edges of those where the two faces cross at an angle (not merely touch)
+    crossings: Vec<u32>,
+    /// one of those ended inside a face
+    torn: bool,
     op: u32,
     /// argument pairs whose faces are not intersected surface with surface (they meet
     /// only along edges they share, where they are tangent: those edges are their
@@ -273,6 +278,8 @@ pub fn boolean_skip(st: &mut Store, op: Op, args: &[S], fuzzy: f64, skip: &[(usi
         pending: Vec::new(),
         inner: Tab::default(),
         sections: Vec::new(),
+        crossings: Vec::new(),
+        torn: false,
         op: record,
         skip: skip.to_vec(),
     };

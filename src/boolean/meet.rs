@@ -86,6 +86,7 @@ impl Pipeline<'_> {
             };
             let p = eval::curve_pt(&self.st.g, a.c, ta);
             let (v, known) = self.vtx_meet(p, if band.is_finite() { band } else { m }, &off)?;
+            crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), max(a.tol, b.tol));
             if known {
                 [(ta, _), (tb, _)] = on(self.st, self.st.v[v as usize].p);
             }
@@ -114,7 +115,10 @@ impl Pipeline<'_> {
         }
         for h in hits {
             let place = in_face(self.st, &self.faces[face], h.uv, h.p, reach);
-            if place == 0 {
+            // (a spline surface is followed a little past its sides: a crossing out there is
+            // none, unless it is no farther off than the face's own edges are)
+            let off = dist(eval::point(&self.st.g, s, h.uv[0], h.uv[1]), h.p);
+            if place == 0 || (off > 10.0 * reach && off > 2.0 * self.st.explore(self.faces[face].f, Kind::Edge).iter().fold(0.0, |m, e| max(m, self.st.e[e.i()].tol))) {
                 continue;
             }
             // the hit is known to within its contact band (a tangential contact's is about
@@ -127,6 +131,8 @@ impl Pipeline<'_> {
                 (a <= reach + vt && b <= tol + vt).then(|| a.max(b))
             };
             let (v, known) = self.vtx_meet(h.p, if band.is_finite() { band } else { reach }, &off)?;
+            // (known no better than the edge it is on: another crossing found that near is it)
+            crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, v), ed.tol);
             let t = if known { on_edge(self.st, self.st.v[v as usize].p).0 } else { h.t };
             self.add_split(slot as u32, t, v);
             self.hits.push((slot as u32, face as u32, v));
@@ -174,12 +180,12 @@ impl Pipeline<'_> {
         }
         // where either face's edges cross the other face: on both surfaces, seeds for tracing
         // (a section too small for the seed grid passes through them)
-        let [ea, eb] = [fa, fb].map(|f| self.st.explore(f.f, Kind::Edge));
-        let mut known: Vec<V3> = Vec::new();
-        for &(slot, face, v) in &self.hits {
-            let e = self.edges[slot as usize].0;
-            if (face as usize == b && holds(&ea, e)) || (face as usize == a && holds(&eb, e)) {
-                known.push(self.st.v[v as usize].p);
+        let known: Vec<V3> = self.hits_between(a, b).iter().map(|&(_, v)| self.st.v[v as usize].p).collect();
+        // (they can be a little outside: a vertex already there stands for the crossing)
+        for p in &known {
+            for k in 0..3 {
+                bounds[k] = min(bounds[k], p[k] - self.tol);
+                bounds[k + 3] = max(bounds[k + 3], p[k] + self.tol);
             }
         }
         let (sa, sb) = (fa.s, fb.s);

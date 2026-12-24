@@ -430,10 +430,16 @@ export class Kernel {
   color(s) { return (this.x.nk_attr(3, s) >>> 0) === NONE ? null : this._out(4, Float64Array); }
 
   // ---- STEP (AP203 / AP214)
-  /** Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. */
+  /**
+   * Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. Faces
+   * whose data are faulty are left out: `facesLeftOut` says how many (the solids they belong
+   * to are open there, and `check` says so).
+   */
   importStep(data) {
     this._in(typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data));
-    return this._h(this.x.nk_step_read());
+    const s = this._h(this.x.nk_step_read());
+    this.facesLeftOut = this.x.nk_attr(4, 0);
+    return s;
   }
   /** Export a shape as STEP text; schema 'AP214' (default) or 'AP203'. */
   exportStep(s, { schema = 'AP214' } = {}) {

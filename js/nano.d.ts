@@ -347,6 +347,8 @@ export class Kernel {
   save(s: Shape): Uint8Array;
   load(data: BufferSource): Shape;
   importStep(data: string | ArrayBuffer | Uint8Array): Shape;
+  /** faces of the file `importStep` read last that are missing from the result: their data are faulty */
+  facesLeftOut: number;
   exportStep(s: Shape, options?: { schema?: 'AP214' | 'AP203' }): string;
   /** STL file (binary or ASCII) to a solid (closed mesh) or shell; coplanar triangles merged into faces unless merge is false. */
   importStl(data: string | ArrayBuffer | Uint8Array, options?: { merge?: boolean; tolerance?: number }): Shape;

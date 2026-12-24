@@ -175,7 +175,19 @@ impl Pipeline<'_> {
         for i in 0..faces.len() {
             let first = root(&mut regions, i);
             // (a region is named by its first face)
-            let row = if first < i { out[first].clone() } else { self.places_of(&faces[i], &args[..count], rule)? };
+            if first == i {
+                out.push(self.places_of(&faces[i], &args[..count], rule)?);
+                continue;
+            }
+            let row = out[first].clone();
+            // with a gap in the outline, faces on both its sides can hang together: a region
+            // is looked at face by face then, and one that lies on both sides is not handed on
+            if self.torn {
+                let own = self.places_of(&faces[i], &args[..count], rule)?;
+                if row.iter().zip(&own).any(|x| matches!(x, (In, Out) | (Out, In))) {
+                    return fail(Code::NotClosed, faces[i].0 .0, 0.0);
+                }
+            }
             out.push(row);
         }
         Ok(out)

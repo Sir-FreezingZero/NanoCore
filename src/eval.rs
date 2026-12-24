@@ -4,6 +4,7 @@
 
 use crate::geom::{Curve, Curve2, Geo, Nurbs, Surf};
 use crate::math::*;
+use alloc::vec::Vec;
 
 /// Curve point and derivatives.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -554,7 +555,14 @@ pub fn invert(g: &Geo, s: u32, p: V3, hint: Option<V2>, box_: [f64; 4]) -> (f64,
             let o = curve_pt(g, *c, dm[0]);
             let q = madd(p, *d, -dot(sub(p, o), *d));
             let (t, _) = project_curve(g, *c, dm[0], dm[1], q);
-            (t, dot(sub(p, curve_pt(g, *c, t)), *d))
+            let k = curve(g, *c, t);
+            let w = sub(p, k.p);
+            let v = dot(w, *d);
+            // that is the foot when the profile is square to the direction. What is left of
+            // the way to p then runs square to the profile; where it does not, the profile is
+            // slanted, and what counts is its distance from p seen along the direction
+            let left = madd(w, *d, -v);
+            if abs(dot(left, k.d1)) <= 1e-6 * len(left) * len(k.d1) + 1e-12 { (t, v) } else { let x = slanted_foot(g, s, *c, *d, dm, p); (x[0], x[1]) }
         }
         Surf::Revolution { c, o, a } if hint.is_none() => {
             // match height and radius on the profile, then the angle
@@ -732,6 +740,28 @@ pub fn curve_domain(g: &Geo, c: u32) -> [f64; 2] {
     }
 }
 
+/// The point of an extrusion of curve c (over the range r) along d that is nearest to p,
+/// whatever the angle between the two: every place where the curve, seen along d, comes
+/// nearest to p among its samples is refined, and the best kept.
+fn slanted_foot(g: &Geo, s: u32, c: u32, d: V3, r: [f64; 2], p: V3) -> V2 {
+    const N: usize = 64;
+    let at = |i: usize| r[0] + (r[1] - r[0]) * i as f64 / N as f64;
+    let from = |t: f64| { let w = sub(p, curve_pt(g, c, t)); let v = dot(w, d); (len(madd(w, d, -v)), v) };
+    let off: Vec<(f64, f64)> = (0..N + 1).map(|i| from(at(i))).collect();
+    let mut best = (f64::INFINITY, [r[0], 0.0]);
+    for i in 0..N + 1 {
+        if (i > 0 && off[i - 1].0 < off[i].0) || (i < N && off[i + 1].0 < off[i].0) {
+            continue;
+        }
+        let (u, v) = newton_uv(g, s, [at(i), off[i].1], p);
+        let away = dist(point(g, s, u, v), p);
+        if away < best.0 {
+            best = (away, [u, v]);
+        }
+    }
+    best.1
+}
+
 /// Closest parameter on curve c within [t0, t1] to point q: (t, distance).
 pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
     if let Curve::Line { o, d } = &g.curves[c as usize] {
@@ -777,6 +807,18 @@ pub fn project_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3) -> (f64, f64) {
         if d < bd {
             bd = d;
             bt = t;
+        }
+    }
+    // (the samples can miss a turn of a long winding one; its control points do not)
+    if let Curve::Nurbs(h) = &g.curves[c as usize] {
+        if h.n[0] > n_ {
+            for (i, _) in nearest_controls(g, h, q) {
+                let t = clamp(greville(g, h, 0, i), t0, t1);
+                let (t, d) = newton_curve(g, c, t0, t1, q, t, false);
+                if d < bd {
+                    (bt, bd) = (t, d);
+                }
+            }
         }
     }
     // over a whole turn of a circle or ellipse, Newton wraps around instead of stopping
@@ -856,6 +898,29 @@ pub(crate) fn newton_curve(g: &Geo, c: u32, t0: f64, t1: f64, q: V3, mut t: f64,
     (t, dist(curve_pt(g, c, t), q))
 }
 
+/// The four control points of a spline in 3D nearest to q: (index, distance).
+fn nearest_controls(g: &Geo, h: &Nurbs, q: V3) -> Vec<(usize, f64)> {
+    let at = h.cps();
+    let mut out: Vec<(usize, f64)> = Vec::with_capacity(5);
+    for i in 0..h.ncp() as usize {
+        let p = &g.reals[at + 3 * i..at + 3 * i + 3];
+        let d = dist([p[0], p[1], p[2]], q);
+        if out.len() < 4 || d < out[3].1 {
+            out.insert(out.partition_point(|x| x.1 <= d), (i, d));
+            out.truncate(4);
+        }
+    }
+    out
+}
+
+/// The parameter a spline's control point i of direction k stands for: the mean of the knots
+/// it acts between.
+fn greville(g: &Geo, h: &Nurbs, k: usize, i: usize) -> f64 {
+    let p = h.deg[k] as usize;
+    let (knots, _) = if k == 0 { h.knots_u() } else { h.knots_v() };
+    if p == 0 { g.reals[knots + i] } else { g.reals[knots + i + 1..knots + i + 1 + p].iter().sum::<f64>() / p as f64 }
+}
+
 /// Closest (u, v) on surface s within the box `r` = [u0, u1, v0, v1] to q: (u, v, dist).
 /// Grid seeds, then damped Newton from the best few (robust at poles and seams).
 pub fn project_surf(g: &Geo, s: u32, r: [f64; 4], q: V3) -> (f64, f64, f64) {
@@ -898,10 +963,19 @@ pub fn project_surf_n(g: &Geo, s: u32, r: [f64; 4], q: V3, cap: usize) -> (f64, 
             }
         }
     }
+    // a grid coarser than the spline can miss the turn of a winding surface (a thread) q is
+    // at: the control points follow the surface, so the nearest of them say where to look too
+    let mut near: Vec<(f64, f64, f64)> = Vec::new();
+    if let Some(h) = param_nurbs(g, s).filter(|h| h.n[0] as usize > nu || h.n[1] as usize > nv) {
+        for (i, away) in nearest_controls(g, h, q) {
+            let at = [i / h.n[1] as usize, i % h.n[1] as usize];
+            near.push((greville(g, h, 0, at[0]).clamp(r[0], r[1]), greville(g, h, 1, at[1]).clamp(r[2], r[3]), away));
+        }
+    }
     let per = periods(g, s);
     let (hu, hv) = ((r[1] - r[0]) / nu as f64, (r[3] - r[2]) / nv as f64);
     let mut best = seeds[0];
-    for sd in seeds {
+    for sd in seeds.into_iter().chain(near) {
         if sd.2 == f64::MAX {
             continue;
         }

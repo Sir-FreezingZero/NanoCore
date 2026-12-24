@@ -410,6 +410,50 @@ impl Geo {
     }
 }
 
+impl Geo {
+    /// A closed B-spline curve made to start (and end) at parameter t of it, exactly: the
+    /// knot t is inserted until the curve parts there, and its two pieces change places. None
+    /// for a curve that is not a closed one with ends of its own.
+    pub fn restarted(&mut self, c: u32, t: f64) -> R<Option<u32>> {
+        let Curve::Nurbs(h) = self.curves[c as usize] else { return Ok(None) };
+        let (p, d) = (h.deg[0] as usize, self.domain(&h, 0));
+        let mut knots = self.reals[h.knots_u().0..][..h.knots_u().1].to_vec();
+        let clamped = knots[0] == d[0] && knots[knots.len() - 1] == d[1];
+        if h.dim != 3 || !clamped || !(t > d[0] && t < d[1]) {
+            return Ok(None);
+        }
+        // (points times weights, and the weights)
+        let mut points: Vec<[f64; 4]> = (0..h.n[0] as usize).map(|i| {
+            let (q, w) = (&self.reals[h.cps() + 3 * i..], if h.rational { self.reals[h.weights() + i] } else { 1.0 });
+            [q[0] * w, q[1] * w, q[2] * w, w]
+        }).collect();
+        while knots.iter().filter(|k| **k == t).count() < p {
+            let k = knots.partition_point(|x| *x <= t) - 1;
+            let old = points.clone();
+            for i in k + 1 - p..k + 1 {
+                let a = (t - knots[i]) / (knots[i + p] - knots[i]);
+                let q = [0, 1, 2, 3].map(|j| a * old.get(i).map_or(0.0, |x| x[j]) + (1.0 - a) * old[i - 1][j]);
+                if i < points.len() { points[i] = q } else { points.push(q) }
+            }
+            points.truncate(k + 1);
+            points.extend_from_slice(&old[k..]);
+            knots.insert(k + 1, t);
+        }
+        let k = knots.partition_point(|x| *x <= t) - 1;
+        let (first, last) = points.split_at(k - p + 1);
+        // (the pieces meet at the old start: one of its two points goes, their weights agree)
+        let s = last.last().map_or(1.0, |x| x[3]) / first[0][3];
+        let all: Vec<[f64; 4]> = core::iter::once(&first[k - p]).chain(last).copied().chain(first[1..].iter().map(|x| x.map(|v| v * s))).collect();
+        let mut out = alloc::vec![t; p + 1];
+        out.extend_from_slice(&knots[k + 1..knots.len() - 1]);
+        out.extend(knots[p + 1..k - p + 1].iter().map(|x| x + d[1] - d[0]));
+        out.extend(core::iter::repeat(t + d[1] - d[0]).take(p + 1));
+        let q: Vec<V3> = all.iter().map(|x| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]).collect();
+        let w: Vec<f64> = all.iter().map(|x| x[3]).collect();
+        self.nurbs_curve(p as u32, &q, h.rational.then_some(&w[..]), &out).map(Some)
+    }
+}
+
 /// The plane a control net (nv points to a row) lies in within `tol`, its normal the way the
 /// surface's own goes; None if it is not flat, or is folded or closed on itself.
 pub fn flat_net(q: &[V3], nv: usize, tol: f64) -> Option<Frame> {
@@ -444,6 +488,29 @@ pub fn bezier_knots(n: usize) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A closed spline started elsewhere is the same curve.
+    #[test]
+    fn restarted_curve() {
+        let mut g = Geo::default();
+        // a circle as three rational arcs, and a plain cubic closed at a corner
+        let (r, h) = (3.0f64.sqrt(), 0.5);
+        let q = [[0.0, 1.0, 0.0], [-r, 1.0, 0.0], [-r / 2.0, -0.5, 0.0], [0.0, -2.0, 0.0], [r / 2.0, -0.5, 0.0], [r, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let circle = g.nurbs_curve(2, &q, Some(&[1.0, h, 1.0, h, 1.0, h, 1.0]), &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0]).unwrap();
+        let q = [[0.0, 0.0, 0.0], [3.0, 1.0, 0.0], [4.0, 4.0, 1.0], [1.0, 5.0, 2.0], [-1.0, 2.0, 1.0], [0.0, 0.0, 0.0]];
+        let cubic = g.nurbs_curve(3, &q, None, &[0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0]).unwrap();
+        for c in [circle, cubic] {
+            for t in [0.3, 1.0, 1.7, 2.0, 2.9] {
+                let n = g.restarted(c, t).unwrap().unwrap();
+                assert_eq!(crate::eval::curve_domain(&g, n), [t, t + 3.0]);
+                for i in 0..=60 {
+                    let u = t + 3.0 * i as f64 / 60.0;
+                    let old = if u > 3.0 { u - 3.0 } else { u };
+                    assert!(dist(crate::eval::curve_pt(&g, n, u), crate::eval::curve_pt(&g, c, old)) < 1e-13, "{c} {t} {u}");
+                }
+            }
+        }
+    }
     #[test]
     fn nurbs_storage_and_validation() {
         let mut g = Geo::default();

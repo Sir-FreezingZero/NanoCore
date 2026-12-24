@@ -1,0 +1,1263 @@
+{
+"AngelLM_Thor/mods/step/Art1Top_Splitted_B.step": {
+"solids": 1,
+"volume": 45435.54,
+"boxes": 360,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/Art2BodyA_Splitted_A.step": {
+"solids": 1,
+"volume": 102895.2,
+"boxes": 738.3417,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/Art2BodyA_Splitted_B.step": {
+"solids": 1,
+"volume": 88488.99,
+"boxes": 1639.463,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/Art2BodyB_Splitted_B.step": {
+"leftOut": 1,
+"solids": 1,
+"invalid": 1,
+"volume": 124006.5,
+"boxes": 1639.463,
+"openSides": 66
+},
+"AngelLM_Thor/mods/step/Art4BearingRing_Stopper.step": {
+"solids": 1,
+"volume": 286.0916,
+"boxes": 48.5484,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/Art4BearingRing_Stopper_Hole.step": {
+"solids": 1,
+"volume": 23321.88,
+"boxes": 360,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/Art4BodyBot_Stopper.step": {
+"solids": 1,
+"volume": 186.5071,
+"boxes": 55.04067,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/Art4Body_ServoCircularConnector.step": {
+"solids": 1,
+"volume": 227588.2,
+"boxes": 1246.624,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/Art4MotorShim.step": {
+"solids": 1,
+"volume": 2332.328,
+"boxes": -112.95,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/BaseBearingFix_Stopper_Hole.step": {
+"solids": 1,
+"volume": 50184.86,
+"boxes": 480,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/BaseBoxBody-FlySuper8Pro.step": {
+"solids": 1,
+"volume": 388994.6,
+"boxes": 1705,
+"cuts": "ok"
+},
+"AngelLM_Thor/mods/step/SuctionCupToolHolder.step": {
+"solids": 1,
+"volume": 11815.43,
+"boxes": 392.5714,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art1OptoFix.step": {
+"solids": 1,
+"volume": 3161.959,
+"boxes": 76,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art2BodyACover1.step": {
+"solids": 1,
+"volume": 48188.75,
+"boxes": 396,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art2BodyACover2.step": {
+"solids": 1,
+"volume": 43590.64,
+"boxes": 1419.7,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art2BodyAWindow.step": {
+"solids": 1,
+"volume": 39011.94,
+"boxes": 358.8,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art2BodyB.step": {
+"leftOut": 1,
+"solids": 1,
+"invalid": 1,
+"volume": 253587.1,
+"boxes": 1382,
+"openSides": 66
+},
+"AngelLM_Thor/step/Art2BodyBCover.step": {
+"solids": 1,
+"volume": 97915.97,
+"boxes": 1202,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art3Pulley.step": {
+"solids": 1,
+"volume": 52315.87,
+"boxes": 348,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art3TensionerBody.step": {
+"solids": 1,
+"volume": 872.4813,
+"boxes": 53.7,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art4BearingRing.step": {
+"solids": 1,
+"volume": 23451.78,
+"boxes": 360,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art56Interface.step": {
+"solids": 1,
+"volume": 16092.53,
+"boxes": 232.3153,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art56MotorCoverRing.step": {
+"solids": 1,
+"volume": 27846.91,
+"boxes": 329.1305,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art56MotorHolderA.step": {
+"solids": 1,
+"volume": 5536.724,
+"boxes": 197.2,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/Art56MotorHolderB.step": {
+"solids": 1,
+"volume": 6303.511,
+"boxes": 202.6,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/BaseBot.step": {
+"solids": 1,
+"volume": 342105.4,
+"boxes": 1018,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/BaseBoxBody.step": {
+"solids": 1,
+"volume": 342256.1,
+"boxes": 1565,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/CommonBearingFix.step": {
+"solids": 1,
+"volume": 983.1716,
+"boxes": 92.7,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/CommonBearingFixThrough.step": {
+"solids": 1,
+"volume": 669.0124,
+"boxes": 92.7,
+"cuts": "ok"
+},
+"AngelLM_Thor/step/GripperPassiveArm.step": {
+"solids": 1,
+"volume": 3436.209,
+"boxes": 206.3534,
+"cuts": "ok"
+},
+"Appiko_3D_models/ESP Data Logger/Base_ESP Data Logger Enclosure.step": {
+"solids": 1,
+"volume": 21870.67,
+"boxes": 915,
+"cuts": "ok"
+},
+"Appiko_3D_models/ESP Data Logger/Top_ESP Data Logger Enclosure.step": {
+"solids": 1,
+"volume": 18562.52,
+"boxes": 1118,
+"cuts": "ok"
+},
+"Appiko_3D_models/PCB Testing Jig/sense_rev5/Assembled_sensePi_Test_Jig_V1.step": {
+"solids": 45,
+"volume": 127561.6,
+"boxes": 3358.932,
+"cuts": "ok"
+},
+"Appiko_3D_models/Sense Beam Enclosures/Fusion360_designs/Back_senseBe_rev4_enclosure_V5.step": {
+"solids": 1,
+"volume": 61510.4,
+"boxes": 114.5,
+"cuts": "ok"
+},
+"Appiko_3D_models/Sense Beam Enclosures/Fusion360_designs/Battery_Cover_senseBe_rev4_enclosure_V5.step": {
+"solids": 1,
+"volume": 6225.113,
+"boxes": 175.33,
+"cuts": "ok"
+},
+"Appiko_3D_models/Sense Beam Enclosures/Fusion360_designs/Front_senseBe_rev4_enclosure_V5.step": {
+"solids": 1,
+"volume": 20075.81,
+"boxes": 273.3,
+"cuts": "ok"
+},
+"Appiko_3D_models/Sense Beam Enclosures/Fusion360_designs/Front_senseBe_rev4_enclosure_V6.step": {
+"solids": 1,
+"volume": 22678.33,
+"boxes": 269.7,
+"cuts": "ok"
+},
+"Appiko_3D_models/Sense Beam Enclosures/Fusion360_designs/Toggle_Clip_senseBe_rev4_enclosure_V5.step": {
+"solids": 1,
+"volume": 2039.778,
+"boxes": 170.9133,
+"cuts": "ok"
+},
+"Appiko_3D_models/Sense Beam Enclosures/Fusion360_designs/senseBe_rev4_PCB.step": {
+"solids": 39,
+"volume": 5973.969,
+"boxes": -842.0824,
+"cuts": "ok"
+},
+"Appiko_3D_models/Sense Beam Enclosures/Fusion360_designs/senseBe_rev4_enclosure_V5_assembled.step": {
+"solids": 51,
+"volume": 101960.7,
+"boxes": -5302.696,
+"cuts": "ok"
+},
+"Appiko_3D_models/Sense Beam Enclosures/Fusion360_designs/sense_rev5_PCB.step": {
+"solids": 46,
+"volume": 6099.104,
+"boxes": -848.6394,
+"cuts": "ok"
+},
+"Appiko_3D_models/senseCam_Adapter_V2/Assembled_senseCam_Adapter_rev2_enclosure_V2.step": {
+"solids": 5,
+"volume": 114076.3,
+"boxes": 1208.752,
+"cuts": "ok"
+},
+"Appiko_3D_models/senseEle Enclosures/Assembled_senseEle_PCB_Antenna_rev1_Enclosure_V2.step": {
+"solids": 43,
+"volume": 88416.07,
+"boxes": 847.295,
+"cuts": "ok"
+},
+"Appiko_3D_models/senseEle Enclosures/Assembled_senseEle_PCB_Antenna_rev1_Enclosure_V3.step": {
+"solids": 43,
+"volume": 94644.27,
+"boxes": 2499.984,
+"cuts": "ok"
+},
+"Appiko_3D_models/senseEle Enclosures/Back_senseEle_PCB_Antenna_rev1_Enclosure_V2.step": {
+"solids": 1,
+"volume": 56085.02,
+"boxes": 367.5,
+"cuts": "ok"
+},
+"Appiko_3D_models/senseEle Enclosures/Back_senseEle_PCB_Antenna_rev1_Enclosure_V3.step": {
+"solids": 1,
+"volume": 56732.3,
+"boxes": 370.5,
+"cuts": "ok"
+},
+"Appiko_3D_models/senseEle Enclosures/Front_senseEle_PCB_Antenna_rev1_Enclosure_V2.step": {
+"solids": 1,
+"volume": 28063.94,
+"boxes": 514.5,
+"cuts": "ok"
+},
+"Appiko_3D_models/senseEle Enclosures/Front_senseEle_PCB_Antenna_rev1_Enclosure_V3.step": {
+"solids": 1,
+"volume": 27496.11,
+"boxes": 514.5,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Allied-Signal/part03/part03.step": {
+"solids": 1,
+"volume": 9.417848,
+"boxes": 53.61757,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Allied-Signal/part10/part10.step": {
+"solids": 1,
+"volume": 0.08809301,
+"boxes": 46.143,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Allied-Signal/part12/part12.step": {
+"leftOut": 36,
+"solids": 1,
+"invalid": 1,
+"volume": 7.621201,
+"boxes": 23.928,
+"openSides": 1121
+},
+"MeshOS-AI_engineering-design-models/models/CMU/Tools/5mm_phillipshead_screwdriver.hh.sat.stp": {
+"solids": 1,
+"volume": 48449.67,
+"boxes": -321.2925,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/CMU/seeker/housing.hh.sat.stp": {
+"solids": 1,
+"volume": 1339455,
+"boxes": 1020,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/CMU/seeker/seeker/yaw_shaft.hh.sat.stp": {
+"solids": 1,
+"volume": 1507.964,
+"boxes": 204,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/CMU/spectrometer/bearing_208_back_shorts_outer_link_outer.hh.sat.stp": {
+"solids": 1,
+"volume": 0.1463761,
+"boxes": 101.5566,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/CMU/spectrometer/bearing_208_front_shorts_outer_link_inner.hh.sat.stp": {
+"solids": 1,
+"volume": 0.1463761,
+"boxes": 35.9386,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/CMU/spectrometer/nut_244_link_short_link1_43_inner.hh.sat.stp": {
+"solids": 1,
+"volume": 0.02175281,
+"boxes": 59.76307,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/CMU/spectrometer/shaft_62_back.hh.sat.stp": {
+"solids": 1,
+"volume": 0.2314938,
+"boxes": 98.9676,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Heriot_Watt/ex17/ex17.hh.sat.stp": {
+"solids": 1,
+"volume": 526555.4,
+"boxes": 491.9311,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Heriot_Watt/ex34/ex34.hh.sat.stp": {
+"solids": 1,
+"volume": 228000,
+"boxes": 300,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/ICEM-CDC/Fixture_Models/LEISTE/LEISTE.step": {
+"solids": 1,
+"volume": 77937.17,
+"boxes": 812,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/ICEM-CDC/Fixture_Models/bluco_412158_III/bluco_412158_III.step": {
+"solids": 2,
+"volume": 53993.3,
+"boxes": 134.0921,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/ICEM-CDC/Fixture_Models/pos_cylinder_19_05/pos_cylinder_19_05.hh.sat.stp": {
+"solids": 1,
+"volume": 6937.953,
+"boxes": 103.575,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/ICEM-CDC/models/camax1/camax1.hh.sat.stp": {
+"solids": 1,
+"volume": 17.34924,
+"boxes": 23.2,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/NIST/Manfred_Osti/spectrometer/bearing_post_56/bearing_post_56.hh.sat.stp": {
+"solids": 1,
+"volume": 0.4211425,
+"boxes": 14.625,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/NIST/Manfred_Osti/spectrometer/nut_244/nut_244.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 356.4648,
+"boxes": 59.4487,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/NIST/Manfred_Osti/spectrometer/spacer1_66/spacer1_66.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 46202.06,
+"boxes": -789.8003,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/NIST/Manfred_Osti/suitcase/valve/valve.hh.sat.stp": {
+"solids": 1,
+"volume": 158.0765,
+"boxes": 99.035,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/Legos/stepmodels/brick_thin_round.stp": {
+"solids": 1,
+"volume": 416.8009,
+"boxes": -37.5925,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/Legos/stepmodels/gear_pin1.stp": {
+"solids": 1,
+"volume": 126.9225,
+"boxes": -29.1726,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/asmdes18/parts/fork_2_h.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 248414.9,
+"boxes": 1120,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/asmdes18/parts/gear_lever.hh.sat.stp": {
+"solids": 1,
+"volume": 383975.8,
+"boxes": 2245.096,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/asmdes18/parts/inner_bb.hh.sat.stp": {
+"solids": 1,
+"volume": 274335.6,
+"boxes": 530,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/asmdes18/parts/outer_bb.hh.sat.stp": {
+"solids": 1,
+"volume": 143757.2,
+"boxes": 665,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/asmdes18/parts/shifter2.hh.sat.stp": {
+"solids": 1,
+"volume": 113872.2,
+"boxes": 4517.572,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/asmdes18/parts/speedometer.hh.sat.stp": {
+"solids": 1,
+"volume": 211232.3,
+"boxes": 550.0046,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/bboxrev2/boombox/1012ej_pl_.hh.sat.stp": {
+"solids": 1,
+"volume": 649481.2,
+"boxes": 777.875,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/bboxrev2/boombox/1012house_.hh.sat.stp": {
+"solids": 1,
+"volume": 2815122,
+"boxes": 1257.3,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/bboxrev2/boombox/coil_4_.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 705.6066,
+"boxes": 118.5,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/bboxrev2/boombox/power_trans_hsg_.hh.sat.stp": {
+"solids": 1,
+"volume": 906.1693,
+"boxes": 296.25,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/cabdia18/ha15b-0001-b139.hh.sat.stp": {
+"solids": 1,
+"volume": 28275490,
+"boxes": 2184.781,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/cabdia18/lug-qdisc-f.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 251.7403,
+"boxes": 126.111,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/cabecad18/ptc_comp/cover.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 81958.26,
+"boxes": 2584,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/cabecad18/ptc_comp/res150.hh.sat.stp": {
+"solids": 1,
+"volume": 6.606759,
+"boxes": 36.4,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/cabecad18/ptc_comp/transport.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 671.926,
+"boxes": 207.7499,
+"cuts": [
+"ok ok ok",
+"ok ok ok",
+"Topology ok ok"
+]
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/cabecad18/ptc_comp/trcon8.hh.sat.stp": {
+"solids": 1,
+"volume": 7.068583,
+"boxes": 14,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/fly_small18/door_bat.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 1218.78,
+"boxes": -616.2672,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/fly_small18/slide_sw_.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 118.4724,
+"boxes": -339,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/fly_small18/zoom_lens_a.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 1001.703,
+"boxes": 91.5,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/lrgasm18/bracket.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 67866.92,
+"boxes": 382.27,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/mfgmill18/housing.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 37419.13,
+"boxes": -78.26718,
+"cuts": [
+"WRONG 0.11959 + 0.8799597 WRONG 0.4490066 + 0.5505302 WRONG 0.8711959 + 0.1283532",
+"NotClosed NotClosed WRONG 0.9739094 + 0.02563812",
+"NotClosed WRONG 0.6674711 + 0.3307393 WRONG 0.8290196 + 0.1692021"
+]
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/mfgmill18/housing_mold_ref.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 37419.16,
+"boxes": -78.26718,
+"cuts": [
+"WRONG 0.1195899 + 0.8799598 WRONG 0.449007 + 0.5505298 WRONG 0.871196 + 0.1283531",
+"NotClosed NotClosed WRONG 0.9739088 + 0.02563814",
+"NotClosed WRONG 0.6674707 + 0.3307391 WRONG 0.829019 + 0.169202"
+]
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/mfgmill18/tools/0_1875_ball_cutter.hh.sat.stp": {
+"solids": 1,
+"volume": 3174.06,
+"boxes": 169.8625,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/mold18/1626b.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 11730100,
+"boxes": 1449.388,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/piping18/collector-13920.prt.hh.sat.stp": {
+"solids": 1,
+"invalid": 1,
+"volume": 1415092,
+"boxes": 813.181
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/piping18/collector-40932.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 955002.2,
+"boxes": 1020.15,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/process18/cm56-491.hh.sat.stp": {
+"solids": 1,
+"volume": 6167389,
+"boxes": 7277.069,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/reel18/areel/ball_bearing.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 950.2457,
+"boxes": 64.29375,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/reel18/areel/handle_a.hh.sat.stp": {
+"solids": 1,
+"volume": 10356.16,
+"boxes": 268.1605,
+"openSides": 44,
+"cuts": [
+"ok ok ok",
+"Topology ok ok",
+"ok ok ok"
+]
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/reel18/areel/house_3.prt.hh.sat.stp": {
+"solids": 1,
+"invalid": 1,
+"volume": 42625.97,
+"boxes": 920.5616,
+"openSides": 28
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/web_pub18/web_pub_models/comp-13920.hh.sat.stp": {
+"solids": 1,
+"volume": 6167612,
+"boxes": 7288.295,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V18/wingasm18/rib1.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 13929000000,
+"boxes": 63881,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V20/NC_Training_Rel20/DEMO/part_multi_31.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 78657.91,
+"boxes": 2032,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V20/NC_Training_Rel20/DXF/part_20.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 82799.6,
+"boxes": 1373,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/PTC/V20/web_demos/models/shtmtl_auto/part_multi_22.prt.hh.sat.stp": {
+"solids": 1,
+"volume": 6554.826,
+"boxes": 533.4,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Parasolid/NIST/Pete_Brown/cover/cover.step": {
+"solids": 1,
+"invalid": 1,
+"volume": 15100040000,
+"boxes": -10376.8
+},
+"MeshOS-AI_engineering-design-models/models/Parasolid/NIST/Pete_Brown/retainer/retainer.step": {
+"solids": 1,
+"volume": 47286010,
+"boxes": 2800,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Parasolid/NIST/Pete_Brown/spring_enclosure/spring_enclosure.hh.sat.stp": {
+"solids": 1,
+"volume": 1486869,
+"boxes": 5607.874,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Parasolid/NIST/Pete_Brown/upper_carriage/upper_carriage.step": {
+"solids": 1,
+"volume": 52764590000,
+"boxes": 39917.4,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Parasolid/NIST/Tom_Kramer/anc101-part/mrsevs5.step": {
+"error": "Parse"
+},
+"MeshOS-AI_engineering-design-models/models/Parasolid/STEP/STI/interactingPockets/interactingPockets.hh.sat.stp": {
+"solids": 1,
+"volume": 12083.69,
+"boxes": 75,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Parasolid/STEP/STI/moon_buggy/moon_buggy.stp": {
+"solids": 1,
+"volume": 1678611000,
+"boxes": 17335.5,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/Parasolid/STEP/part/part.step": {
+"solids": 1,
+"volume": 1245690000000,
+"boxes": 190000,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/SDRC_I-DEAS/3D_Drafting/VHS_Cassette.stp": {
+"solids": 8,
+"volume": 94202.07,
+"boxes": 3068.258,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/SDRC_I-DEAS/NC_TURN/NC_TURN.stp": {
+"solids": 1,
+"volume": 2010995,
+"boxes": -567.9942,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/SDRC_I-DEAS/examples-other/esc/workshop/tele_switch.stp": {
+"solids": 0,
+"volume": 0,
+"boxes": 0
+},
+"MeshOS-AI_engineering-design-models/models/STEP/STI/bracket1-Part/bracket1-Part.hh.sat.stp": {
+"solids": 1,
+"volume": 81489.31,
+"boxes": 300,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/STEP/STI/clevis21/clevis21.hh.sat.stp": {
+"solids": 1,
+"volume": 1712744,
+"boxes": 1968.504,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/STEP/STI/jack_in_the_box/jack_in_the_box.hh.sat.stp": {
+"leftOut": 2,
+"solids": 57,
+"invalid": 1,
+"volume": 164440.8,
+"boxes": 5743.396,
+"openSides": 73,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/STEP/STI/piston/piston.stp": {
+"solids": 1,
+"volume": 113104.9,
+"boxes": 528,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/models/UMD/base2-Stock/base2-Stock.step": {
+"solids": 1,
+"volume": 750000,
+"boxes": 412.5,
+"cuts": "ok"
+},
+"MeshOS-AI_engineering-design-models/tmp/3tmount/3tmount.step": {
+"solids": 1,
+"volume": 6.487857,
+"boxes": 115.7476,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/1143 Micro Servo - High Torque Metal Gear/1143 Micro Servo High Torque Metal Gear.step": {
+"solids": 6,
+"volume": 6872.583,
+"boxes": 100.8437,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/1374 Capacitive Touch Breakout ATA42QT1010/1374 AT42QT1010 Breakout.step": {
+"solids": 7,
+"volume": 865.0901,
+"boxes": 1146.522,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/1570 100mAh Lipo Battery/1570 100mAh Lipo Battery.step": {
+"solids": 1,
+"volume": 1294.826,
+"boxes": 204.3,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/1608 perma-proto quarter/1608 perma-proto quarter.step": {
+"solids": 1,
+"volume": 3478.19,
+"boxes": 428.7,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/1871 CR2032 Breakout Switch/1871 CR2032 Breakout Switch.step": {
+"solids": 10,
+"volume": 1363.84,
+"boxes": 1397.115,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/2201 Submicro servo/2201 Submicro Servo SG51R.step": {
+"solids": 6,
+"volume": 5412.028,
+"boxes": -521.5,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/2219 TFP401 HDMI Breakout/2219 TFP401 HDMI Breakout.step": {
+"solids": 236,
+"volume": 6555.618,
+"boxes": 86277.84,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/2465 Powerboost 1000C/2465 Adafruit PowerBoost 1000C Rev B.step": {
+"solids": 116,
+"volume": 1538.064,
+"boxes": 22336.37,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/259 USB Lilon Lipoly Charger/259 USB Lilon Lipoly Charger.step": {
+"solids": 67,
+"volume": 2229.199,
+"boxes": 14192.94,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/2629 Quarter Inch D-Ring Tripod Mount/2629 Quarter Inch D-Ring Tripod Mount.step": {
+"solids": 1,
+"volume": 741.1668,
+"boxes": 242.7372,
+"cuts": [
+"ok ok ok",
+"ok ok NotManifold",
+"ok ok ok"
+]
+},
+"adafruit_Adafruit_CAD_Parts/3102 Mini Joystick/3102 Mini Joystick.step": {
+"solids": 15,
+"volume": 55070.05,
+"boxes": -341.1484,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/3104 3105 Mini Illuminated Momentary Pushbutton/3104 3105 Mini Illuminated Momentary Pushbutton v7.step": {
+"solids": 1,
+"volume": 488.8444,
+"boxes": 71.4,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/3211 RGB Matrix Bonnet/3211 RGB Matrix Bonnet.step": {
+"solids": 112,
+"volume": 6684.6,
+"boxes": 34070.01,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/3221 Toggle Switch/3221 Toggle Switch.step": {
+"leftOut": 8,
+"solids": 10,
+"invalid": 3,
+"volume": 1343.843,
+"boxes": 110.526,
+"openSides": 423,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/3386 PiRTC PCF8523/3386 PiRTC PCF8523.step": {
+"solids": 13,
+"volume": 762.9796,
+"boxes": 1851.952,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/3727 ItsyBitsy M0/3727 Adafruit ItsyBitsy M0.step": {
+"solids": 58,
+"volume": 1077.805,
+"boxes": 9642.815,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4128 eInk FeatherWing/2in-eInk-FeatherWing.step": {
+"solids": 42,
+"volume": 7430.61,
+"boxes": 6332.448,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4200 PyBadge/4200 PyBadge.step": {
+"solids": 145,
+"volume": 15468.51,
+"boxes": 38845.19,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4264 AirLift FeatherWing/Adafruit AirLift FeatherWing.step": {
+"solids": 25,
+"volume": 2929.342,
+"boxes": 5210.202,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4374 BrainCraft HAT/4374 BrainCraft HAT.step": {
+"solids": 156,
+"volume": 14815.29,
+"boxes": 30678.82,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4383 1.14in TFT Display/4383 1.14in TFT Display.step": {
+"solids": 17,
+"volume": 1927.215,
+"boxes": 3822.312,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4431 STEMMA Buttons/4431 STEMMA Buttons.step": {
+"solids": 8,
+"volume": 2213.985,
+"boxes": 1634.618,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4444 PyPortal Titano/4444 PyPortal Titano.step": {
+"solids": 126,
+"volume": 26977.97,
+"boxes": 35318.76,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4600 QT Py/4600 QTPy.step": {
+"solids": 54,
+"volume": 760.5898,
+"boxes": 6858.312,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4646 BNO055 Stemma/4646 BNO055 Stemma.step": {
+"solids": 52,
+"volume": 891.7553,
+"boxes": 7636.061,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4836 Wii Nunchuck Adapter/4836-Wii-Nunchuck-Adapter.step": {
+"solids": 14,
+"volume": 817.2068,
+"boxes": -164.1012,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4979 NeoKey FeatherWing/4979 NeoKey FeatherWing.step": {
+"solids": 23,
+"volume": 1922.723,
+"boxes": 5326.55,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/4985 Funhouse/4985 FunHouse.step": {
+"solids": 157,
+"volume": 12992.63,
+"boxes": 62324.73,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5056 Trinkey QT2040/5056 Trinkey QT2040.step": {
+"solids": 32,
+"volume": 1432.567,
+"boxes": 3004.96,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5100 MacroPad RP2040/5100 MacroPad RP2040.step": {
+"solids": 167,
+"volume": 14026.52,
+"boxes": 29806.34,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5323 Feather ESP32-S3/5323 Feather ESP32-S3.step": {
+"solids": 168,
+"volume": 2392.572,
+"boxes": 43371.55,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5346 MCP23017 Expander/5346-MCP23017-Expander.step": {
+"solids": 39,
+"volume": 1240.939,
+"boxes": 6141.629,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5413 Mag Connector (5-pin, Straight)/5413 Mag Connector (5-pin, Straight, Pads).step": {
+"solids": 8,
+"volume": 321.0438,
+"boxes": 249.27,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5631 PB86 Breakout/5631 PB86 Breakout.step": {
+"solids": 1,
+"volume": 431.0701,
+"boxes": 62.76,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5650 Feather RP2040 Scorpio/5650 Feather RP2040 Scorpio.step": {
+"solids": 123,
+"volume": 2137.801,
+"boxes": 27943.09,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5665 SHT45 Sensor/5665 SHT45 Sensor.step": {
+"solids": 23,
+"volume": 726.5734,
+"boxes": 3320.295,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5745 PiCowbell DVI/5745 PiCowbell DVI.step": {
+"solids": 22,
+"volume": 1810.52,
+"boxes": 4446.058,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5975 NeoPixel Breakout/5975 NeoPixel Breakout.step": {
+"solids": 14,
+"volume": 309.4395,
+"boxes": 438.866,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/5993 USB-C Vertical Breakout/5993 USB-C Vertical Breakout.step": {
+"solids": 22,
+"volume": 866.3343,
+"boxes": 4257.206,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/6057 Feather RP2040 USB Case/6057 Feather RP2040 USB Case.step": {
+"solids": 188,
+"volume": 12741.01,
+"boxes": 4592.419,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/6062 INA3221 Power Monitor/6062 INA3221 Power Monitor.step": {
+"solids": 62,
+"volume": 2286.241,
+"boxes": 12785.34,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/6114 USB Solar Charger Case/6114 USB Solar Charger Case.step": {
+"solids": 67,
+"volume": 13707.92,
+"boxes": 5512.561,
+"cuts": [
+"ok NotManifold ok",
+"ok ok ok",
+"ok ok ok"
+]
+},
+"adafruit_Adafruit_CAD_Parts/6357 AS5600 Magnetic Sensor/6357 AS5600 Magnetic Sensor.step": {
+"solids": 25,
+"volume": 788.6518,
+"boxes": 3753.752,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/6363 PiCowBell HSTX DVI/6363 PiCowBell HSTX DVI.step": {
+"solids": 16,
+"volume": 1792.1,
+"boxes": 3412.805,
+"cuts": "ok"
+},
+"adafruit_Adafruit_CAD_Parts/878 7-segment display backpack/878 7-segment display backpack.step": {
+"solids": 2,
+"volume": 9928.42,
+"boxes": 291.765,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/MECHANICAL PARTS/MINI-bearing-clip.stp": {
+"solids": 1,
+"volume": 437.5764,
+"boxes": 76.32674,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/MECHANICAL PARTS/MINI-filament-spur.stp": {
+"solids": 1,
+"volume": 2918.45,
+"boxes": 84.66119
+},
+"prusa3d_Original-Prusa-MINI/STEP/MECHANICAL PARTS/MINI-heatsink.stp": {
+"solids": 1,
+"volume": 10061.18,
+"boxes": 48,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/MECHANICAL PARTS/MINI-pinion.stp": {
+"solids": 1,
+"volume": 390.4017,
+"boxes": 89.27424,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/MECHANICAL PARTS/MINI-steel-sheet.stp": {
+"solids": 1,
+"volume": 51238.42,
+"boxes": 578.35,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/MECHANICAL PARTS/MINI-y-carriage.stp": {
+"solids": 1,
+"volume": 61023.1,
+"boxes": 570,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/MECHANICAL PARTS/MINI-z-plate-bottom.stp": {
+"solids": 1,
+"volume": 15899.04,
+"boxes": 256,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-base-spoolholder.stp": {
+"solids": 1,
+"volume": 18228.57,
+"boxes": 216.5,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-display-box.stp": {
+"solids": 1,
+"volume": 24951.52,
+"boxes": 493.28,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-extruder-front.stp": {
+"solids": 1,
+"volume": 29833.5,
+"boxes": 261.8197,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-extruder-idler.stp": {
+"solids": 1,
+"volume": 8731.676,
+"boxes": -53.72496,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-extruder-rear.stp": {
+"solids": 1,
+"volume": 31580.83,
+"boxes": 164.6999,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-fan-spacer-clip.stp": {
+"solids": 1,
+"volume": 1309.781,
+"boxes": 16.65685,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-fan-spacer.stp": {
+"solids": 1,
+"volume": 3044.64,
+"boxes": 197.5,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-fsenzor-box.stp": {
+"solids": 1,
+"volume": 9954.075,
+"boxes": -7.000003,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-fsenzor-cover.stp": {
+"solids": 1,
+"volume": 4106.826,
+"boxes": 215,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-fsenzor-lever.stp": {
+"solids": 1,
+"volume": 917.0862,
+"boxes": 132.5534,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-heatbed-cable-cover-bottom.stp": {
+"solids": 1,
+"volume": 3623.059,
+"boxes": 214,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-heatbed-cable-cover-top.stp": {
+"solids": 1,
+"volume": 4733.487,
+"boxes": 169.7591,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-inspection-door.stp": {
+"solids": 1,
+"volume": 2793.327,
+"boxes": 285.955,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-knob.stp": {
+"solids": 1,
+"volume": 2906.08,
+"boxes": 148.1077,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-minda-holder.stp": {
+"solids": 1,
+"volume": 5802.596,
+"boxes": 92.91874,
+"openSides": 15,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-rail-spoolholder.stp": {
+"solids": 1,
+"volume": 5002.098,
+"boxes": 645.4,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-x-carriage.stp": {
+"solids": 1,
+"volume": 20143.18,
+"boxes": 316.167
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-x-end.stp": {
+"solids": 1,
+"volume": 16283.42,
+"boxes": 15.2,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-y-belt-holder.stp": {
+"solids": 1,
+"volume": 8234.976,
+"boxes": 66.5,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-y-idler.stp": {
+"solids": 1,
+"volume": 15576.56,
+"boxes": 218.35,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-y-plate-front.stp": {
+"solids": 1,
+"volume": 103472.3,
+"boxes": 672.82
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-y-plate-rear.stp": {
+"solids": 1,
+"volume": 95680.82,
+"boxes": 370.82,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-z-bottom-cable-cover.stp": {
+"solids": 1,
+"volume": 6408.344,
+"boxes": 276.5,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-z-bottom-cover.stp": {
+"solids": 1,
+"volume": 24962.92,
+"boxes": 938.3,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-z-bottom.stp": {
+"solids": 1,
+"volume": 117451.8,
+"boxes": 1030.125
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-z-carriage-front.stp": {
+"solids": 1,
+"volume": 47802.46,
+"boxes": 99
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-z-carriage-rear.stp": {
+"solids": 1,
+"volume": 22754.58,
+"boxes": 135.5,
+"cuts": "ok"
+},
+"prusa3d_Original-Prusa-MINI/STEP/PRINTED PARTS/MINI-z-top.stp": {
+"solids": 1,
+"volume": 45548.4,
+"boxes": 125.625,
+"cuts": "ok"
+},
+"snt-arg_smapper/hardware/STEP/Battery Handle Assembly.step": {
+"solids": 10,
+"volume": 429769.1,
+"boxes": 2886.01,
+"openSides": 56,
+"cuts": "ok"
+},
+"snt-arg_smapper/hardware/STEP/DovetailMale.step": {
+"solids": 1,
+"volume": 28529.58,
+"boxes": 106.5965,
+"cuts": "ok"
+},
+"snt-arg_smapper/hardware/STEP/SMapperEnclosure.step": {
+"solids": 21,
+"volume": 492790.5,
+"boxes": 19872.36,
+"cuts": "ok"
+}
+}

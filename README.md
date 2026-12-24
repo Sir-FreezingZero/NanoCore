@@ -247,6 +247,7 @@ Requirements:
 | Command | What it does |
 |---|---|
 | `tools/build.sh` | Builds and writes the package to `dist/` (`nano.wasm`, `nano.js`, `nano.d.ts`, `package.json`, and `nano.names.wasm` for profiling) |
+| `tools/real_models.py` | Real models of six public projects: read, cut, written, meshed, against recorded results (downloads them; not part of `test_all.sh`) |
 | `tools/test_all.sh` | Runs everything: native and JS tests, OCCT comparisons, batteries, STEP round trips, mesh checks, demo views |
 | `tools/deploy_check.sh` | Checks the npm package the way an app uses it |
 | `tools/regress.sh` | Rebuilds every random and battery part with the current build and compares with recorded results (`tests/baselines/values.json`; only `--accept` changes them) |
@@ -291,7 +292,7 @@ Requirements:
   native), as are exact mass properties of its solids. See COMPARISON.md.
 - **Missing features:** IGES files, text;
   defeaturing heals 637 of the 1,117 single curved faces of the
-  test parts against OCCT's 556. Damaged imports: 2,107 of 2,128 test files give the part
+  test parts against OCCT's 556. Damaged imports: 2,108 of 2,128 test files give the part
   back, OCCT 1,660.
 - **Failures shared with OCCT:** an equal-diameter pipe cross shelled 1 mm fails in both
   kernels. Nano reports the cross's failure after

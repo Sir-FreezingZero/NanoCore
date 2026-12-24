@@ -7,6 +7,8 @@ The list to pick from when looking for the next task. Core = 3D modelling only.
    blend's sides on the faces it came from (most of what is left), a blend whose contact
    should roll on over a face that rises beside it (now cut under it: c4242_3), a smooth
    patch at corners tighter than the fillet (now a crease).
+0. **Into NanoCAD:** the app still runs on Open Cascade; connect this kernel, with OCCT as a
+   switch to fall back on.
 1a. **Screw threads cut by a swept profile:** refused (the two crossing curves are right, the
    faces between them are not found).
 2. **Blend speed on hard cases:** the median on CAD-like parts rose from 33 to
@@ -16,7 +18,13 @@ The list to pick from when looking for the next task. Core = 3D modelling only.
 4. **Smooth bands:** rebuilding a missing free-form fillet between two curved loops (7 of
    the 12 missing curved faces repair() still leaves open).
 
+5. **Contact lines in fragments:** where a blend's side touches a free-form or torus face, the
+   touching line is traced in pieces (c777_4, c777_75, c101_17: refused); the tool knows that
+   line and should hand it to the Boolean.
+
 ## Done
+- 23 December 2026: real models from public projects (205 files, 2,974 solids): silently wrong
+  cuts 18 -> 0, refused cuts 68 -> 12, import, export and mesh faults they showed.
 - 23 December 2026: blends that only OCCT could do: 23 -> 12 of 808 on unseen parts; inside or
   outside of free-form shapes made reliable.
 - 23 December 2026: size from 899,979 to 747,930 bytes with the same results.

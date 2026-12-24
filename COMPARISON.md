@@ -82,6 +82,8 @@ number here can be measured again.
   defeaturing is partial (see below).
 - **No multithreading:** OCCT can spread Booleans and meshing over several cores; Nano's
   WebAssembly build uses one.
+- **Loose real files:** on models from public projects (see "Real models" in NOTES.md) four
+  sections that OCCT makes are still refused, all on parts whose own edges miss their faces.
 - **Maturity:** OCCT has decades of use in production. Nano's testing is broad, with 127
   realistic parts, 2,340 random parts and real STEP files, but it is new.
 

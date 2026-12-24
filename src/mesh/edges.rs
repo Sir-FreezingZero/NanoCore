@@ -29,8 +29,11 @@ pub(super) fn edge_params(st: &Store, e: S, defl: f64, ang: f64) -> Vec<f64> {
                 }
             };
             let mut seeds = alloc::vec![t0];
+            // (none on top of another or of an end: two samples at one place leave a face a
+            // point its neighbour does not have)
+            let apart = 1e-6 * (t1 - t0);
             for &k in &ks {
-                if k > t0 && k < t1 && k > *seeds.last().unwrap() {
+                if k > *seeds.last().unwrap() + apart && k < t1 - apart {
                     seeds.push(k);
                 }
             }

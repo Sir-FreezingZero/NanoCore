@@ -270,7 +270,9 @@ impl<'r, 'a, 'b> Boundary<'r, 'a, 'b> {
             return Ok(());
         }
         // (parameter tolerance: from the vertex's and the surface's metric)
-        let vtol = 2.0 * self.rd.st.tol.eff(self.rd.st.v[v.i()].tol);
+        // (the two edges' as well: their 2D curves end where the edges are, not the vertex)
+        let st = &self.rd.st;
+        let vtol = 2.0 * (st.tol.eff(st.v[v.i()].tol) + max(st.e[first.e.i()].tol, st.e[last.e.i()].tol));
         let e = eval::surf(&self.rd.st.g, self.s, from[0], from[1]);
         let tol = [e.su, e.sv].map(|d| 1e-6f64.max((vtol + 1e-9) / len(d).max(1e-300)));
         let known = self.wraps.len();
@@ -370,6 +372,11 @@ impl<'r, 'a, 'b> Boundary<'r, 'a, 'b> {
         // another)
         for i in (0..lines.len()).filter(|&i| i != big && areas[i] > 0.0) {
             out[i] = self.whole_periods(2).into_iter().any(|by| 2 * points_within(&lines[i], by, &lines[big]) > lines[i].len());
+        }
+        // one that lies beside the largest, neither within the other, is the outline of a
+        // piece of its own
+        for i in (0..lines.len()).filter(|&i| areas[i] < 0.0 && i != big) {
+            out[i] = self.whole_periods(2).into_iter().all(|by| points_within(&lines[i], by, &lines[big]) == 0);
         }
         out
     }

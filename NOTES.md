@@ -2157,3 +2157,50 @@ the same 2 fail; repairs the same; defeaturing 637. 755,908 bytes (+7,977). Spee
 fillets the same, STEP import +4%, blends that end in a refusal a little slower (more is tried).
 Known: c4242_24 #8, #10 and c777_25 #16 (blends beside a surface of extrusion or a cylinder) return a
 shape that `check` calls invalid instead of an error.
+
+## Real models (23 December 2026)
+
+STEP files of six public projects (`tools/real_models.py`; nothing of them is kept here, the
+licences are not all clear). A first run on 211 of them against OCCT found, most serious first,
+18 of 1,557 plane cuts silently wrong and 68 refused, parts of inch assemblies misplaced, own
+exports not read back, open meshes. Causes, each with a small part of our own in
+`tests/m12_real.rs` where one could be made:
+
+- **Crossings missed on loose edges** (`boolean/cut.rs`, `meet.rs`): a face's edge lies off the
+  surface by up to its tolerance, so where it meets the other solid is not on the traced section.
+  `join_hits` moves such vertices onto the nearest section within the edge's own tolerance and
+  no further (`band_surf_surf`); exact geometry is left alone.
+- **A cut with an open outline was handed on.** Where a real crossing had to be pruned as a slit
+  (`torn`), every face of a region is now classified for itself, and In against Out fails with
+  NotClosed. Failing on any pruned crossing was tried: too strict, spurs are harmless.
+- **Slanted extrusions** (`eval::slanted_foot`, `isect::param_box`): foot and reach assumed a
+  profile square to the direction.
+- **Winding surfaces** (threads, springs): nearest points also start from the control points.
+- **A whole circle touching a surface at its start** has a touch at either end of its range.
+  They were merged into a point half a turn away; then, for a while, kept as two points 1e-7
+  apart, which cost two defeaturings. `touch` in `curve_surf` now closes over the start.
+- **Reading:** placements in the unit of their own representation; curves without knots; edges
+  given by curves on surfaces; closed splines that start elsewhere than their vertex; several
+  pieces in one face; loops whose edges contradict one another run against their neighbours
+  (`runs_with_neighbours`); a faulty face is left out and counted (`facesLeftOut`), where it
+  used to cost the whole file.
+- **Writing:** numbers next to a power of ten sent `fmt_num` round for ever.
+- **2D images of edges** (`pcurve::Image::end`): the branch at a closed surface's seam is taken
+  from a point a third of the way along.
+
+Results: 205 files, 2,974 solids; 188 files pass every step (read, valid, cut at nine planes,
+written and read back, closed mesh). The first set again against OCCT: silently wrong 18 -> 0,
+refused 68 -> 12 of 1,557, four of which OCCT makes (measured before the last fixes to reading).
+Regression: 6 of 2,540 more build, one wrong record corrected (c1_102, OCCT agrees),
+three no longer do: c1_281 (a fillet, depends on edge order), f24_137 and f24_57 (hollows that
+fall back on cuts between grazing free-form faces). Single blends: 20 gained, 5 lost (three
+where the touching line is traced in fragments, two whose edges cross 5e-6 from a corner, which
+the check used to miss; OCCT calls those invalid too). Repairs 2,108 of 2,128, defeaturing 637.
+
+**The files that still fail are faulty themselves**, as far as looked at: `housing` has an edge 1.06 mm past
+the end of its face (Nano gives it a tolerance of 1.2 mm; no volume is right to better than
+0.5%, OCCT's neither), MeshOS part12 has 36 faces without a usable outline. Not looked into:
+the remaining open meshes (56 sides in the battery handle, 15 in MINI-minda-holder).
+
+Known weakness seen on the way: the end faces of a rolling-ball tool are splines through 13
+points whatever their shape, up to 0.17 mm off on a face nearly along the end (c777_75).

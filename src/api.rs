@@ -764,8 +764,14 @@ fn out_blob(r: R<Vec<u8>>) -> u32 {
 #[allow(static_mut_refs)]
 pub extern "C" fn nk_step_read() -> u32 {
     let data = unsafe { core::mem::take(&mut BLOB) };
-    guarded(|st| crate::step::read::import(st, &data))
+    guarded(|st| {
+        let (s, left_out) = crate::step::read::import_counted(st, &data)?;
+        unsafe { LEFT_OUT = left_out };
+        Ok(s)
+    })
 }
+/// How many faces of the STEP file read last could not be read and are missing.
+static mut LEFT_OUT: u32 = 0;
 /// Export a shape as STEP (schema 0 = AP214, 1 = AP203) into the blob; returns its length.
 #[no_mangle]
 #[allow(static_mut_refs)]
@@ -1138,7 +1144,8 @@ pub extern "C" fn nk_io(kind: u32, root: u32, a: f64, b: f64) -> u32 {
 
 /// Attributes: op 0 sets the name of s from the blob, 1 puts its name in the blob
 /// (returns its length, NONE if unnamed), 2 sets its colour from the buffer (r g b a in
-/// 0..1), 3 puts its colour in the buffer (returns 0, NONE if none).
+/// 0..1), 3 puts its colour in the buffer (returns 0, NONE if none); 4 returns how many faces
+/// the STEP file read last had that could not be read.
 #[no_mangle]
 #[allow(static_mut_refs)]
 pub extern "C" fn nk_attr(op: u32, s: u32) -> u32 {
@@ -1159,6 +1166,7 @@ pub extern "C" fn nk_attr(op: u32, s: u32) -> u32 {
             let c = buf_f64(4);
             status(guard().and_then(|_| st.set_color(S(s), [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])))
         }
+        4 => unsafe { LEFT_OUT },
         _ => match st.color(S(s)) {
             Some(c) => {
                 out_f64(&[c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);

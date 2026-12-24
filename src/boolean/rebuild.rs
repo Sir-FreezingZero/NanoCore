@@ -260,7 +260,10 @@ impl Pipeline<'_> {
     /// The faces bounded by the loops of a face's half-edges.
     fn loops(&mut self, fi: usize, halves: Vec<Half>) -> R<Vec<S>> {
         let (f, b) = (self.faces[fi].f, self.faces[fi].uvb);
-        let halves = without_slits(halves, b);
+        let (halves, slits) = without_slits(halves, b);
+        // the outline two solids cut out of each other is closed: where a crossing ends inside
+        // a face, a part of it may not have been found
+        self.torn |= slits.iter().any(|e| self.crossings.contains(e));
         let graph = Graph::new(self.st, &self.faces[fi], &halves, self.tol);
         let loops = graph.loops();
         let lines: Vec<Vec<V2>> = loops.iter().map(|l| graph.polygon(l)).collect();
@@ -280,16 +283,17 @@ impl Pipeline<'_> {
 
 /// Half-edges less dangling slits: an edge lying in the face in both directions along the same
 /// 2D path (a tangent contact line that ends inside the face) bounds nothing here; pruned from
-/// its free end, repeatedly. (A seam has its two uses at different u.)
-fn without_slits(mut halves: Vec<Half>, b: [f64; 4]) -> Vec<Half> {
+/// its free end, repeatedly. (A seam has its two uses at different u.) Also the edges pruned.
+fn without_slits(mut halves: Vec<Half>, b: [f64; 4]) -> (Vec<Half>, Vec<u32>) {
+    let mut pruned = Vec::new();
     let cap = [1e-6 * (b[1] - b[0]).max(1e-9), 1e-6 * (b[3] - b[2]).max(1e-9)];
     let near = |x: V2, y: V2| abs(x[0] - y[0]) <= cap[0] && abs(x[1] - y[1]) <= cap[1];
     loop {
         let free = |v: u32| halves.iter().map(|h| (h.va == v) as u32 + (h.vb == v) as u32).sum::<u32>() == 2;
         let back = |x: &Half, y: &Half| x.e.idx() == y.e.idx() && x.va == y.vb && x.vb == y.va && near(x.a, y.b) && near(x.b, y.a) && (free(x.va) || free(x.vb));
         let slit = (0..halves.len()).filter(|&i| halves[i].va != halves[i].vb).find_map(|i| (i + 1..halves.len()).find(|&j| back(&halves[i], &halves[j])).map(|j| (i, j)));
-        let Some((i, j)) = slit else { return halves };
-        halves.remove(j);
+        let Some((i, j)) = slit else { return (halves, pruned) };
+        pruned.push(halves.remove(j).e.idx());
         halves.remove(i);
     }
 }
@@ -306,7 +310,8 @@ struct Graph<'a> {
 impl<'a> Graph<'a> {
     fn new(st: &'a Store, face: &FInfo, halves: &'a [Half], tol: f64) -> Graph<'a> {
         let b = face.uvb;
-        let cap = [1e-4 * (b[1] - b[0]).max(1e-9), 1e-4 * (b[3] - b[2]).max(1e-9)];
+        // (never so far that two sides of the face, at one vertex of a seam, are one place)
+        let cap = [0.05 * (b[1] - b[0]).max(1e-9), 0.05 * (b[3] - b[2]).max(1e-9)];
         let reach = halves.iter().map(|h| {
             let e = eval::surf(&st.g, face.s, h.a[0], h.a[1]);
             let vtol = st.v[h.va as usize].tol.max(tol);
@@ -496,7 +501,7 @@ fn crossing(f: &dyn Fn(f64) -> f64, mut lo: (f64, f64), mut hi: (f64, f64), leas
 
 /// Loops grouped into faces: each counter-clockwise one with the clockwise ones it holds and
 /// no smaller one does.
-fn nested(lines: &[Vec<V2>], tiny: f64) -> Vec<Vec<usize>> {
+pub(crate) fn nested(lines: &[Vec<V2>], tiny: f64) -> Vec<Vec<usize>> {
     let areas: Vec<f64> = lines.iter().map(|l| crate::valid::area2(l)).collect();
     let mut faces: Vec<Vec<usize>> = which(lines.len(), &mut |i| areas[i] > tiny).into_iter().map(|i| alloc::vec![i]).collect();
     for i in 0..lines.len() {

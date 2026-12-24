@@ -331,6 +331,9 @@ pub struct Hit {
 /// 2e / (sin(theta) + sqrt(sin(theta)^2 + 2 e dk)): e / sin(theta) for a crossing,
 /// sqrt(2 e / dk) for a tangential contact.
 pub fn contact_band(e: f64, sin_t: f64, dk: f64) -> f64 {
+    if e == 0.0 {
+        return 0.0;
+    }
     let (s, k) = (abs(sin_t), abs(dk));
     let den = s + sqrt(s * s + 2.0 * e * k);
     if den > 0.0 { 2.0 * e / den } else { f64::INFINITY }
@@ -344,10 +347,25 @@ pub fn band_curve_surf(g: &Geo, c: u32, t: f64, s: u32, uv: V2, e: f64) -> f64 {
     let sd = eval::surf(g, s, uv[0], uv[1]);
     let (Some(d), Some(n)) = (unit(k.d1, 1e-300), unit(cross(sd.su, sd.sv), 1e-300)) else { return e };
     let sin_t = dot(d, n);
-    // normal curvatures along d: the curve's (its acceleration across the plane), the
-    // surface's second fundamental form over the first in d's (u, v) direction
-    let l2 = dot(k.d1, k.d1);
-    let kc = dot(k.d2, n) / l2;
+    // (the curve's normal curvature: its acceleration across the plane)
+    contact_band(e, sin_t, dot(k.d2, n) / dot(k.d1, k.d1) - normal_curvature(&sd, n, d))
+}
+
+/// contact_band for two surfaces meeting at a point (its parameters on each): how far off
+/// the point their intersection curve can run when the point lies off them by e.
+pub fn band_surf_surf(g: &Geo, a: (u32, V2), b: (u32, V2), e: f64) -> f64 {
+    let [x, y] = [a, b].map(|(s, uv)| eval::surf(g, s, uv[0], uv[1]));
+    let (Some(n), Some(m)) = (unit(eval::normal(&x), 1e-300), unit(eval::normal(&y), 1e-300)) else { return e };
+    let along = cross(n, m);
+    // across the curve; for surfaces touching, where the curvatures differ along any way
+    let across = unit(cross(n, along), 1e-12).or_else(|| unit(x.su, 1e-300)).unwrap_or(n);
+    let same = if dot(n, m) < 0.0 { -1.0 } else { 1.0 };
+    contact_band(e, len(along), normal_curvature(&x, n, across) - same * normal_curvature(&y, m, across))
+}
+
+/// The curvature of a surface along direction d, seen along its normal n: the second
+/// fundamental form over the first in d's (u, v) direction.
+fn normal_curvature(sd: &eval::SD, n: V3, d: V3) -> f64 {
     let (a, b, cc) = (dot(sd.su, sd.su), dot(sd.su, sd.sv), dot(sd.sv, sd.sv));
     let det = a * cc - b * b;
     let (x, y) = (dot(d, sd.su), dot(d, sd.sv));
@@ -355,8 +373,7 @@ pub fn band_curve_surf(g: &Geo, c: u32, t: f64, s: u32, uv: V2, e: f64) -> f64 {
     let dv = (a * y - b * x) / det;
     let ii = du * du * dot(sd.suu, n) + 2.0 * du * dv * dot(sd.suv, n) + dv * dv * dot(sd.svv, n);
     let i1 = du * du * a + 2.0 * du * dv * b + dv * dv * cc;
-    let ks = if i1 > 0.0 && det > 0.0 { ii / i1 } else { 0.0 };
-    contact_band(e, sin_t, kc - ks)
+    if i1 > 0.0 && det > 0.0 { ii / i1 } else { 0.0 }
 }
 
 /// contact_band for two curves meeting at a(ta), b(tb): the angle of their tangents and
@@ -425,40 +442,56 @@ pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option
         let d = eval::curve(g, c, t);
         let tg = tangent || grazing(g, s, d.p, d.d1);
         // two grazing crossings closer than the tolerance band are one tangential contact
-        // shifted by rounding: put it at the extremum of the distance between them
+        // shifted by rounding (near along the curve too: the two ends of a whole circle are
+        // one place, a turn apart)
         if let Some(l) = out.last_mut() {
-            if tg && l.tangent && dist(l.p, d.p) < 1e3 * tol {
-                let (mut a, mut b) = (l.t, t);
-                let sg = if h(0.5 * (a + b)) < 0.0 { -1.0 } else { 1.0 };
-                for _ in 0..100 {
-                    let (c1, c2) = (a + 0.382 * (b - a), a + 0.618 * (b - a));
-                    if sg * h(c1) > sg * h(c2) { b = c2 } else { a = c1 }
-                }
-                // the extremum is a simple root of h' = grad F . C' (no precision loss)
-                let mut hg = None;
-                let mut dh = |t: f64| { let e = eval::curve(g, c, t); dot(fval(g, s, e.p, &mut hg).1, e.d1) };
-                let (mut x0, mut x1) = (a - 1e-6 * (1.0 + abs(a)), b + 1e-6 * (1.0 + abs(b)));
-                let (mut f0, mut f1) = (dh(x0), dh(x1));
-                for _ in 0..40 {
-                    if f1 == f0 {
-                        break;
-                    }
-                    let x2 = x1 - f1 * (x1 - x0) / (f1 - f0);
-                    (x0, f0) = (x1, f1);
-                    x1 = x2;
-                    f1 = dh(x1);
-                    if abs(x1 - x0) < 1e-16 * (1.0 + abs(x1)) {
-                        break;
-                    }
-                }
-                let m = if abs(x1 - 0.5 * (a + b)) < 1e-4 * (1.0 + abs(a)) { x1 } else { 0.5 * (a + b) };
-                *l = hit_at(g, s, eval::curve_pt(g, c, m), m, true);
+            let near = |p: V3| dist(l.p, p) < 1e3 * tol;
+            if tg && l.tangent && near(d.p) && near(eval::curve_pt(g, c, 0.5 * (l.t + t))) {
+                *l = touch(g, c, s, &mut h, l.t, t);
                 continue;
             }
         }
         out.push(hit_at(g, s, d.p, t, tg));
     }
+    // the same on either side of where a whole circle or ellipse starts
+    if let (true, [first, .., last]) = (matches!(g.curves[c as usize], Curve::Conic { .. }) && t1 - t0 >= TAU * (1.0 - 1e-12), &out[..]) {
+        if first.tangent && last.tangent && dist(first.p, last.p) < 1e3 * tol && first.t + TAU - last.t < 0.5 {
+            let mut one = touch(g, c, s, &mut h, last.t - TAU, first.t);
+            one.t = if one.t < t0 - 1e-12 { one.t + TAU } else { one.t.max(t0) };
+            out[0] = one;
+            out.pop();
+        }
+    }
     Some(out)
+}
+
+/// The one tangential contact of a curve and a surface that rounding made two crossings of,
+/// at a and b: the extremum of the distance h between them.
+fn touch(g: &Geo, c: u32, s: u32, h: &mut dyn FnMut(f64) -> f64, mut a: f64, mut b: f64) -> Hit {
+    let sg = if h(0.5 * (a + b)) < 0.0 { -1.0 } else { 1.0 };
+    for _ in 0..100 {
+        let (c1, c2) = (a + 0.382 * (b - a), a + 0.618 * (b - a));
+        if sg * h(c1) > sg * h(c2) { b = c2 } else { a = c1 }
+    }
+    // the extremum is a simple root of h' = grad F . C' (no precision loss)
+    let mut hg = None;
+    let mut dh = |t: f64| { let e = eval::curve(g, c, t); dot(fval(g, s, e.p, &mut hg).1, e.d1) };
+    let (mut x0, mut x1) = (a - 1e-6 * (1.0 + abs(a)), b + 1e-6 * (1.0 + abs(b)));
+    let (mut f0, mut f1) = (dh(x0), dh(x1));
+    for _ in 0..40 {
+        if f1 == f0 {
+            break;
+        }
+        let x2 = x1 - f1 * (x1 - x0) / (f1 - f0);
+        (x0, f0) = (x1, f1);
+        x1 = x2;
+        f1 = dh(x1);
+        if abs(x1 - x0) < 1e-16 * (1.0 + abs(x1)) {
+            break;
+        }
+    }
+    let m = if abs(x1 - 0.5 * (a + b)) < 1e-4 * (1.0 + abs(a)) { x1 } else { 0.5 * (a + b) };
+    hit_at(g, s, eval::curve_pt(g, c, m), m, true)
 }
 
 /// The curve (direction d) runs nearly tangent to the surface at p: a crossing found
@@ -1510,10 +1543,22 @@ fn compact(g: &mut Geo, s1: u32, s2: u32, c: u32, dom: [f64; 2], nd: usize, targ
 /// tolerance of a traced section edge).
 pub fn deviation(g: &Geo, c: u32, t: [f64; 2], s1: u32, s2: u32) -> f64 {
     let mut m: f64 = 0.0;
-    let (mut h1, mut h2) = (None, None);
-    for i in 0..64 + 1 {
-        let p = eval::curve_pt(g, c, t[0] + (t[1] - t[0]) * (i as f64 + 0.5) / 65.0);
-        m = m.max(abs(fval(g, s1, p, &mut h1).0)).max(abs(fval(g, s2, p, &mut h2).0));
+    for s in [s1, s2] {
+        let mut hint = None;
+        for i in 0..64 + 1 {
+            let p = eval::curve_pt(g, c, t[0] + (t[1] - t[0]) * (i as f64 + 0.5) / 65.0);
+            let mut d = abs(fval(g, s, p, &mut hint).0);
+            if d > m && hint.is_some() {
+                // (followed from the last foot the surface can end up at another place it
+                // passes near, as on a screw's next turn: looked for afresh, it counts if nearer)
+                let mut fresh = None;
+                let e = abs(fval(g, s, p, &mut fresh).0);
+                if e < d {
+                    (d, hint) = (e, fresh);
+                }
+            }
+            m = m.max(d);
+        }
     }
     m
 }
@@ -1567,12 +1612,20 @@ pub fn param_box(g: &Geo, s: u32, b: &[f64; 6]) -> [f64; 4] {
         }
         Surf::Extrusion { c, d } => {
             let v = span(&|p| dot(p, *d));
-            let u = match &g.curves[*c as usize] {
-                Curve::Line { o, d: ld } => span(&|p| dot(sub(p, *o), *ld)),
-                _ => eval::curve_domain(g, *c),
-            };
-            let o = eval::curve_pt(g, *c, u[0]);
-            [u[0], u[1], v[0] - dot(o, *d) - 1.0, v[1] - dot(o, *d) + 1.0]
+            if let Curve::Line { o, d: along } = &g.curves[*c as usize] {
+                // (the line and the direction may be at any angle to each other)
+                let k = dot(*along, *d);
+                let part = |p: V3, x: V3, y: V3| (dot(sub(p, *o), x) - k * dot(sub(p, *o), y)) / (1.0 - k * k).max(1e-12);
+                let (u, v) = (span(&|p| part(p, *along, *d)), span(&|p| part(p, *d, *along)));
+                return [u[0], u[1], v[0], v[1]];
+            }
+            // the profile reaches some way along the direction itself, unless it is square to it
+            let u = eval::curve_domain(g, *c);
+            let own = eval::curve_hull(g, *c, u[0], u[1]).map_or([dot(eval::curve_pt(g, *c, u[0]), *d); 2], |h| {
+                let at = |far: bool| (0..3).map(|k| h[if (d[k] > 0.0) == far { k + 3 } else { k }] * d[k]).sum();
+                [at(false), at(true)]
+            });
+            [u[0], u[1], v[0] - own[1] - 1.0, v[1] - own[0] + 1.0]
         }
         Surf::Revolution { c, .. } => {
             let d = eval::curve_domain(g, *c);
