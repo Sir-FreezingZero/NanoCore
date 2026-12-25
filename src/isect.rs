@@ -1311,7 +1311,14 @@ fn exact(g: &mut Geo, s1: u32, s2: u32, b: &[f64; 6], tol: f64) -> R<Option<Ss>>
         hlo = min(hlo, h);
         hhi = max(hhi, h);
     }
-    let rg = mp.range(hlo - 1.0, hhi + 1.0);
+    let mut rg = mp.range(hlo - 1.0, hhi + 1.0);
+    if mp.kind == 4 {
+        // a round meridian is gone round from where it is farthest from the other surface: a
+        // crossing at the start itself could fall between the start and the end
+        let far = |t: f64| { let (rho, h) = mp.at(t); abs(mf.f(rho, h)) };
+        let start = (0..32).map(|i| i as f64 * TAU / 32.0).fold(0.0, |a, b| if far(b) > far(a) { b } else { a });
+        rg = [start, start + TAU];
+    }
     // coincident surfaces: the meridian lies on the other
     if (0..=8).all(|i| {
         let (rho, h) = mp.at(rg[0] + (rg[1] - rg[0]) * i as f64 / 8.0);
@@ -1333,20 +1340,13 @@ fn exact(g: &mut Geo, s1: u32, s2: u32, b: &[f64; 6], tol: f64) -> R<Option<Ss>>
         }
         one
     });
-    // (on a round meridian the first and the last can be next to each other too)
-    if let [first, .., last] = found[..] {
-        if mp.kind >= 4 && gap(first.0, last.0) <= tol {
-            found[0] = (0.5 * (first.0 + last.0 - TAU), true);
-            found.pop();
-        }
-    }
     for (t, tangent) in found {
         let (rho, h) = mp.at(t);
         // a circle so small that the surfaces are within tolerance of touching
         // (depth rho^2 / 2R) is a point contact, not a curve
         let curv_r = if mp.kind >= 3 { mp.r } else { f64::INFINITY };
         let depth_ok = !curv_r.is_finite() || rho * rho > 2.0 * curv_r * tol;
-        if abs(rho) > tol && depth_ok && (mp.kind < 4 || t < TAU - 1e-12) {
+        if abs(rho) > tol && depth_ok {
             circle_branch(g, madd(o, z, h), z, abs(rho), tangent, &mut out)?;
         }
     }

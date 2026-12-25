@@ -177,3 +177,23 @@ fn hub_through_a_plate_is_drawn_whole() {
         assert!(turn != 0.0 || st.explore(u, Kind::Face).len() == 7);
     }
 }
+
+/// A plane square to a ring's axis (but for the last digit) through its middle: both circles
+/// are found, wherever the ring's own outline starts (the outer one was missed at the start).
+#[test]
+fn ring_cut_through_its_middle() {
+    for tilt in [0.0, 1.2e-16, -1.2e-16, 3e-14, -3e-14] {
+        for lift in [0.0, 1e-15, -1e-15, 1e-12, 0.5] {
+            let mut st = Store::new();
+            let z = unit([0.5 * tilt, tilt, 1.0], 0.0).unwrap();
+            let ring = torus(&mut st, Frame { o: [0.0, 0.0, lift], x: perp(z), z }, 12.0, 3.0).unwrap();
+            let b = make_box(&mut st, Frame { o: [-30.0, -20.0, 0.0], ..Frame::WORLD }, 60.0, 40.0, 20.0).unwrap();
+            let c = boolean(&mut st, Op::Common, &[b, ring], 0.0).unwrap();
+            // area of the part of a circle above a chord at -lift, times the way round
+            let (r, l) = (3.0f64, lift);
+            let want = TAU * 12.0 * (r * r * (PI / 2.0 + (l / r).asin()) + l * (r * r - l * l).sqrt());
+            let v = mass::volume(&st, c).unwrap();
+            assert!((v - want).abs() < 1e-7 * want, "{tilt} {lift}: {v} {want}");
+        }
+    }
+}

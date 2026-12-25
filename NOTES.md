@@ -2258,3 +2258,8 @@ Still weak: walls to the outside about blended pockets; hard parts take 5 to 25 
 
 Every feature of NanoCAD on both kernels (43 small models, volume exact and meshed): 42 agree;
 a loft from a hexagon to a square pairs its sides differently (0.3%).
+
+- **A ring cut through its middle** (25 December 2026, found by NanoCAD's Split): the round
+  meridian was searched from 0 to a full turn; with an axis off by 1e-16 a crossing at the
+  start fell between start and end, and the cut silently found nothing. The search now starts
+  where the meridian is farthest from the other surface.
