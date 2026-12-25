@@ -2263,3 +2263,9 @@ a loft from a hexagon to a square pairs its sides differently (0.3%).
   meridian was searched from 0 to a full turn; with an axis off by 1e-16 a crossing at the
   start fell between start and end, and the cut silently found nothing. The search now starts
   where the meridian is farthest from the other surface.
+
+- **A seam line left across a round wall** (25 December 2026, found by NanoCAD's Boolean tool):
+  a bore opened at its side is two faces where it still crosses its seam, and `unify` never
+  merged across a seam. Where the faces do not go all the way round, `seam_aside` turns the
+  surface about its axis so that the seam falls in the opening, and they become one face, as
+  in OCCT. Not done where the outline goes to a pole of a sphere.

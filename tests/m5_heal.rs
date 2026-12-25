@@ -1,10 +1,11 @@
 //! Milestone 5: healing (sewing, wire gap fixing) and the extended validity checks.
 mod common;
 use common::*;
+use nano_kernel::err::R;
 use nano_kernel::blend::{blend, Blend};
-use nano_kernel::boolean::{boolean, Op};
+use nano_kernel::boolean::{boolean, boolean_on, Op};
 use nano_kernel::build::*;
-use nano_kernel::heal::{fix_wire, sew};
+use nano_kernel::heal::{fix_wire, sew, unify};
 use nano_kernel::mass;
 use nano_kernel::math::*;
 use nano_kernel::topo::{Kind, Store, S};
@@ -161,4 +162,36 @@ fn validity_detects_defects() {
     assert!(r2.self_intersections > 0 && !r2.ok());
     assert!(r3.inside_out == 1 && !r3.ok());
     assert!(r4.small_edges == 1 && !r4.ok());
+}
+
+/// Round walls cut open at their side, in two pieces that meet at the seam: one face again,
+/// on the surface with its seam turned into the opening.
+#[test]
+fn unify_across_a_seam() {
+    for (name, make) in [
+        ("cylinder", (|st: &mut Store| cylinder(st, at([0.0, 0.0, -5.0]), 4.0, 10.0)) as fn(&mut Store) -> R<S>),
+        ("cone", |st| cone(st, at([0.0, 0.0, -5.0]), 5.0, 3.0, 10.0)),
+        ("ball without its poles", |st| {
+            let b = sphere(st, at([0.0; 3]), 4.0)?;
+            let mid = make_box(st, at([-5.0, -5.0, -3.0]), 10.0, 10.0, 6.0)?;
+            boolean_on(st, Op::Common, b, &[mid])
+        }),
+    ] {
+        let st = &mut Store::new();
+        let round = make(st).unwrap();
+        // the opening: opposite the seam, a quarter of the way round
+        let gap = make_box(st, Frame { o: [0.0, 0.0, -9.0], x: [-core::f64::consts::FRAC_1_SQRT_2, core::f64::consts::FRAC_1_SQRT_2, 0.0], z: [0.0, 0.0, 1.0] }, 9.0, 9.0, 18.0).unwrap();
+        // and split along the seam's side by a plane, put back together
+        let half = make_box(st, at([-9.0, 0.0, -9.0]), 18.0, 9.0, 18.0).unwrap();
+        let open = boolean_on(st, Op::Cut, round, &[gap]).unwrap();
+        let a = boolean_on(st, Op::Cut, open, &[half]).unwrap();
+        let b = boolean_on(st, Op::Common, open, &[half]).unwrap();
+        let whole = boolean_on(st, Op::Fuse, a, &[b]).unwrap();
+        let one = unify(st, whole).unwrap();
+        assert!(valid(st, one), "{name}");
+        let n = |st: &Store, s: S| st.explore(s, Kind::Face).len();
+        assert_eq!(n(st, one), 5, "{name}");
+        let (v, w) = (mass::props(st, open).unwrap().volume, mass::props(st, one).unwrap().volume);
+        assert!((v - w).abs() < 1e-9 * v, "{name}: {v} {w}");
+    }
 }

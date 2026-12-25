@@ -554,7 +554,9 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
         st.each_use(*f, &mut |e| keys.push((e.idx() as u64) << 32 | i as u64));
     }
     sort_dedup_u64(&mut keys);
+    // groups of faces to merge; `wide`: those that meet across a seam as well
     let mut par: Vec<usize> = (0..n).collect();
+    let mut wide = par.clone();
     let same = |st: &Store, a: S, b: S| -> bool {
         let (sa, sb) = (st.f[a.i()].s, st.f[b.i()].s);
         if sa == sb {
@@ -591,23 +593,52 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
                 let on = [on_seam(st, ev, sa), on_seam(st, ev, sb)];
                 on == [true; 2] || (on != [false; 2] && !round())
             };
-            if pick && !seam && same(st, faces[a], faces[b]) {
-                let (ra, rb) = (root(&mut par, a), root(&mut par, b));
-                par[ra] = rb;
+            if pick && same(st, faces[a], faces[b]) {
+                let (ra, rb) = (root(&mut wide, a), root(&mut wide, b));
+                wide[ra] = rb;
+                if !seam {
+                    let (ra, rb) = (root(&mut par, a), root(&mut par, b));
+                    par[ra] = rb;
+                }
             }
         }
         i = j;
     }
+    let replace = |take: &[usize], nf: S, newf: &mut Vec<Option<S>>, map: &mut Vec<(u32, S)>| {
+        for &k in take {
+            newf[k] = (k == take[0]).then(|| nf.xor(faces[k].rev()));
+            map.push((faces[k].idx(), nf.xor(faces[take[0]].rev())));
+        }
+    };
     // (None: a face merged into another)
     let mut newf: Vec<Option<S>> = faces.iter().map(|f| Some(*f)).collect();
     let mut map = Vec::new();
+    for r in 0..n {
+        // faces that go round across the seam but not all the way: one face, on the
+        // surface with its seam turned to where they are not
+        let grp = which(n, &mut |k| root(&mut wide, k) == r);
+        if grp.iter().any(|&k| root(&mut par, k) != root(&mut par, grp[0])) {
+            let mark = st.mark();
+            let one = match seam_aside(st, &faces, &grp)? {
+                Some(s) => merge(st, &faces, &keys, &grp, Some(s)).unwrap_or(None),
+                None => None,
+            };
+            if let Some(nf) = one {
+                replace(&grp, nf, &mut newf, &mut map);
+                // (done: each on its own below)
+                grp.iter().for_each(|&k| par[k] = k);
+            } else {
+                st.rollback(mark)?;
+            }
+        }
+    }
     for r in 0..n {
         let mut grp = which(n, &mut |k| root(&mut par, k) == r);
         // all of them in one face; where they do not go into one (two halves of a bore
         // with their seams on opposite sides), as many as do, one after the other
         while grp.len() > 1 {
             let mut take = grp.clone();
-            let mut one = merge(st, &faces, &keys, &grp).unwrap_or(None);
+            let mut one = merge(st, &faces, &keys, &grp, None).unwrap_or(None);
             if one.is_none() && (3..9).contains(&grp.len()) {
                 take.truncate(1);
                 for &k in &grp[1..] {
@@ -618,7 +649,7 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
                         (a == k && take.contains(&b)) || (b == k && take.contains(&a))
                     });
                     if touch {
-                        if let Ok(Some(f)) = merge(st, &faces, &keys, &t) {
+                        if let Ok(Some(f)) = merge(st, &faces, &keys, &t, None) {
                             one = Some(f);
                             take = t;
                         }
@@ -626,10 +657,7 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
                 }
             }
             if let Some(nf) = one {
-                for &k in &take {
-                    newf[k] = (k == take[0]).then(|| nf.xor(faces[k].rev()));
-                    map.push((faces[k].idx(), nf.xor(faces[take[0]].rev())));
-                }
+                replace(&take, nf, &mut newf, &mut map);
             }
             grp.retain(|k| !take.contains(k));
         }
@@ -641,12 +669,68 @@ pub fn unify_sel(st: &mut Store, shape: S, only: Option<&[u32]>) -> R<(S, Vec<(u
     Ok((new.ok_or(Error::new(Code::Topology, shape.0, 0.0))?, map))
 }
 
-/// The faces `grp` (indices into `faces`, all on one surface) as one face on the first
-/// one's surface; None where they do not make one. `keys`: (edge, face index) of every use.
-fn merge(st: &mut Store, faces: &[S], keys: &[u64], grp: &[usize]) -> R<Option<S>> {
+/// The surface of revolution the faces `grp` lie on, turned about its axis so that its seam
+/// runs where none of them is; None where they go all the way round, or to a pole.
+fn seam_aside(st: &mut Store, faces: &[S], grp: &[usize]) -> R<Option<u32>> {
+    use crate::geom::Surf::*;
+    let s = st.f[faces[grp[0]].i()].s;
+    let (o, z) = match st.g.surfs[s as usize] {
+        Cyl { f, .. } | Cone { f, .. } | Sphere { f, .. } | Torus { f, .. } => (f.o, f.z),
+        Revolution { o, a, .. } => (o, a),
+        _ => return Ok(None),
+    };
+    // the angles the edges cover (start, end), once round and once more. The faces have no
+    // gap in them that their edges do not go across
+    let turn = 2.0 * PI;
+    let mut on: Vec<[f64; 2]> = Vec::new();
+    for &k in grp {
+        let mut uses: Vec<S> = Vec::new();
+        st.each_use(faces[k], &mut |e| uses.push(e));
+        for e in uses {
+            let ed = st.e[e.i()];
+            if ed.c == NONE {
+                return Ok(None);
+            }
+            let mut prev: Option<f64> = None;
+            for &t in &spread(ed.t[0], ed.t[1], 16) {
+                let q = eval::curve_pt(&st.g, ed.c, t);
+                // (no angle on the axis: a pole)
+                if len(cross(sub(q, o), z)) <= 10.0 * st.tol.lin {
+                    prev = None;
+                    continue;
+                }
+                let u = st.g.nearest(s, q, None).0[0];
+                let p = prev.unwrap_or(u);
+                let d = u - p - turn * floor((u - p) / turn + 0.5);
+                let a = min(p, p + d);
+                let a = a - turn * floor(a / turn);
+                on.push([a, a + abs(d)]);
+                on.push([a + turn, a + turn + abs(d)]);
+                prev = Some(u);
+            }
+        }
+    }
+    sort_by(&mut on, |a, b| a[0] < b[0]);
+    let (mut reach, mut gap) = (0.0, [0.0; 2]);
+    for x in &on {
+        if x[0] >= turn && x[0] - reach > gap[1] - gap[0] {
+            gap = [reach, x[0]];
+        }
+        reach = max(reach, x[1]);
+    }
+    if gap[1] - gap[0] < 1e-3 {
+        return Ok(None);
+    }
+    let by = crate::xform::Tr::rotate(o, z, 0.5 * (gap[0] + gap[1]));
+    Ok(Some(crate::xform::surf(&mut st.g, s, &by)?))
+}
+
+/// The faces `grp` (indices into `faces`, all on one surface) as one face on surface `on`,
+/// the first one's unless given; None where they do not make one. `keys`: (edge, face index) of every use.
+fn merge(st: &mut Store, faces: &[S], keys: &[u64], grp: &[usize], on: Option<u32>) -> R<Option<S>> {
     let r0 = grp[0];
     let rf = faces[r0];
-    let s = st.f[rf.i()].s;
+    let s = on.unwrap_or(st.f[rf.i()].s);
     // boundary half-edges as traversed counter-clockwise about the reference face
     let mut hs: Vec<S> = Vec::new();
     for &k in grp {
