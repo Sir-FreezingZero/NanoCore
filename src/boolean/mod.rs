@@ -298,17 +298,24 @@ pub fn boolean_skip(st: &mut Store, op: Op, args: &[S], fuzzy: f64, skip: &[(usi
 }
 
 /// A result whose shells are not closed (free, non-manifold or misoriented edges) is never
-/// handed out: the operation fails cleanly instead.
-fn closed(st: &Store, op: Op, args: &[S], result: S) -> R<S> {
-    // (cells share their faces: each is checked on its own; an open face or shell imprinted
-    // keeps its own border)
-    let parts = if op == Op::Cells { st.explore(result, Kind::Solid) } else { alloc::vec![result] };
+/// handed out: the operation fails cleanly instead. Of cells (they share their faces) each is
+/// taken on its own, and those that are not good are left out: one that touches itself along
+/// an edge is no reason to lose the others.
+fn closed(st: &mut Store, op: Op, args: &[S], result: S) -> R<S> {
     let open = op == Op::Imprint && st.explore(args[0], Kind::Solid).is_empty();
-    for x in parts {
+    let fault = |st: &Store, x: S| {
         let report = st.check(x);
-        if !cfg!(feature = "debug") && ((report.free_edges > 0 && !open) || report.nonmanifold_edges > 0 || report.bad_orientation > 0) {
-            return Err(report.first.unwrap_or(Error::new(Code::NotClosed, x.0, 0.0)));
-        }
+        let bad = !cfg!(feature = "debug") && ((report.free_edges > 0 && !open) || report.nonmanifold_edges > 0 || report.bad_orientation > 0);
+        bad.then(|| report.first.unwrap_or(Error::new(Code::NotClosed, x.0, 0.0)))
+    };
+    if op != Op::Cells {
+        return fault(st, result).map_or(Ok(result), Err);
     }
-    Ok(result)
+    let cells = st.explore(result, Kind::Solid);
+    let good: Vec<S> = cells.iter().filter(|x| fault(st, **x).is_none()).copied().collect();
+    match (good.len() == cells.len(), good.is_empty()) {
+        (true, _) => Ok(result),
+        (_, true) => Err(fault(st, cells[0]).unwrap()),
+        _ => st.compound(&good),
+    }
 }

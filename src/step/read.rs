@@ -33,6 +33,8 @@ pub struct Reader<'a, 'b> {
     len: f64,
     ang: f64,
     cache: IdMap,
+    /// the free-form surfaces so far
+    free: Vec<u32>,
     /// number of pcurves approximated and tolerance raises (diagnostics)
     pub approx: u32,
     /// file pcurves per edge: edge index -> slot in `fpc` (up to two (surface, curve2d))
@@ -86,7 +88,7 @@ fn perr(id: u32) -> Error {
 
 impl<'a, 'b> Reader<'a, 'b> {
     pub fn new(p: &'a P21<'a>, st: &'b mut Store) -> Self {
-        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, turned: None, unsaid: Vec::new(), doubtful: false, backwards: Vec::new(), lone: Vec::new(), tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, weld: IdMap::new(16), euse: IdMap::new(16), leave_out: false, left_out: 0 }
+        Reader { p, st, len: 1.0, ang: 1.0, cache: IdMap::new(p.ents.len() / 4 + 16), free: Vec::new(), approx: 0, fpc_map: IdMap::new(64), fpc: Vec::new(), face_sid: IdMap::new(64), styles: Vec::new(), rep_name: Vec::new(), esplit: IdMap::new(16), pieces: Vec::new(), uncert: 0.0, turned: None, unsaid: Vec::new(), doubtful: false, backwards: Vec::new(), lone: Vec::new(), tr: Tr::ID, placed: Vec::new(), want_split: Vec::new(), split_ok: false, weld: IdMap::new(16), euse: IdMap::new(16), leave_out: false, left_out: 0 }
     }
 
     fn ent(&self, id: u32) -> R<&'a super::p21::Ent> {
@@ -357,8 +359,21 @@ impl<'a, 'b> Reader<'a, 'b> {
             b"RECTANGULAR_TRIMMED_SURFACE" | b"CURVE_BOUNDED_SURFACE" => self.surface(p.rf(&a[1]))?,
             _ => self.bspline_surface(id)?,
         };
+        let s = self.once(s);
         self.cache.insert(id, s);
         Ok(s)
+    }
+
+    /// A free-form surface the file has given before, in place of the same again.
+    fn once(&mut self, s: u32) -> u32 {
+        if !matches!(self.st.g.surfs[s as usize], Surf::Nurbs(_) | Surf::Extrusion { .. }) {
+            return s;
+        }
+        if let Some(x) = self.free.iter().find(|x| self.st.g.same_surf(**x, s)) {
+            return *x;
+        }
+        self.free.push(s);
+        s
     }
 
     fn bspline_surface(&mut self, id: u32) -> R<u32> {

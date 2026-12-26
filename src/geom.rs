@@ -316,7 +316,7 @@ impl Geo {
     }
 
     // ------------------------------------------------------------ surfaces
-    fn surf(&mut self, s: Surf) -> R<u32> {
+    pub(crate) fn surf(&mut self, s: Surf) -> R<u32> {
         self.surfs.push(s);
         Ok(self.surfs.len() as u32 - 1)
     }
@@ -378,6 +378,24 @@ impl Geo {
             return fail(Code::InvalidArg, NONE, d);
         }
         self.surf(Surf::Offset { s, d })
+    }
+
+    /// Whether two splines have the same numbers.
+    fn same_spline(&self, a: &Nurbs, b: &Nurbs) -> bool {
+        let all = |h: &Nurbs| &self.reals[h.off as usize..h.off as usize + h.len()];
+        Nurbs { off: 0, ..*a } == Nurbs { off: 0, ..*b } && all(a) == all(b)
+    }
+
+    /// Whether two free-form surfaces are one: files repeat it for every face that lies on it.
+    pub fn same_surf(&self, a: u32, b: u32) -> bool {
+        match (&self.surfs[a as usize], &self.surfs[b as usize]) {
+            (Surf::Nurbs(x), Surf::Nurbs(y)) => self.same_spline(x, y),
+            (Surf::Extrusion { c: x, d }, Surf::Extrusion { c: y, d: e }) if d == e => match (&self.curves[*x as usize], &self.curves[*y as usize]) {
+                (Curve::Nurbs(x), Curve::Nurbs(y)) => self.same_spline(x, y),
+                (x, y) => x == y,
+            },
+            (x, y) => x == y,
+        }
     }
 
     /// The parameters of the point of surface s nearest p, and how far it is; `hint`: parameters

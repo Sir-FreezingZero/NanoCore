@@ -2289,3 +2289,16 @@ a loft from a hexagon to a square pairs its sides differently (0.3%).
   its hollow; solids with gaps are closed. Nothing is made up (missing faces: `repair`), and
   what does not close stays as read. Damaged files valid straight from the import: 1,520 -> 1,889
   of 2,128; after `repair` 2,108 as before.
+
+- **Grooves in a curved wall** (26 December 2026, a user's part: `tests/js/m17_grooves.test.mjs`).
+  `removeFaces` refused them:
+  - free-form neighbours were taken as they are; now, if that closes nothing, `free_patch` grows
+    them over what is left of their own surface (a wall a groove was cut from is still whole);
+  - the reader gives a free-form surface that a file repeats for every face only once (`once`);
+  - wall pieces on one cylinder in two frames were extended twice, one on the other
+    (`one_surface` compares the geometry);
+  - a groove across a surface's u = 0 has edges a turn apart: the extension is made on the same
+    surface turned (`patch_about`);
+  - one bad cell no longer costs all the others (`boolean::closed`).
+  Sweep: 640 of 1,117 (637). Still refused: neighbours whose own surface ends at the gap. Several
+  free-form grooves removed at once can leave lines where the pieces meet.

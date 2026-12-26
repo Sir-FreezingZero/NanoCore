@@ -211,7 +211,7 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
 | Regular (14) | 13: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views, repair of damaged imports | IGES |
-| Occasional (5) | projecting wires, dividing faces by curves, filling surfaces; defeaturing (635 of 1,117 test removals; OCCT 556) | text |
+| Occasional (5) | projecting wires, dividing faces by curves, filling surfaces; defeaturing (640 of 1,117 test removals; OCCT 556) | text |
 
 Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
 of scope.
@@ -383,7 +383,7 @@ for Nano only when the result is valid and none of the removed faces is left in 
 | Only Nano heals | 105 |
 | Neither | 456 |
 
-Nano heals 635, OCCT 556. Where both heal, the volumes agree to 1e-4 on 472 of 530; the
+Nano heals 640 (26 December 2026; the table: 22 December), OCCT 556. Where both heal, the volumes agree to 1e-4 on 472 of 530; the
 others are mostly corner patches between fillets and two chamfers meeting, whose healed
 shape is not unique.
 

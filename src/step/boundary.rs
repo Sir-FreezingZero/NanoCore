@@ -14,7 +14,7 @@ use crate::eval;
 use crate::geom::{Geo, Surf};
 use crate::math::*;
 use crate::topo::{IdMap, Kind, Store, S};
-use crate::xform::{self, Tr};
+use crate::xform;
 use alloc::vec::Vec;
 
 /// Parameters closer than this are one point.
@@ -515,7 +515,7 @@ impl<'r, 'a, 'b> Boundary<'r, 'a, 'b> {
                 }
             }
         }
-        let c = iso_curve(&mut self.rd.st.g, self.s, k, at)?;
+        let c = xform::iso_curve(&mut self.rd.st.g, self.s, k, at)?;
         let p0 = self.rd.st.v[v0.i()].p;
         let mut t0 = lo;
         if dist(eval::curve_pt(&self.rd.st.g, c, t0), p0) > 1e-6 * (1.0 + len(p0)) {
@@ -1038,75 +1038,4 @@ pub(super) fn pole_row(g: &Geo, s: u32, v: f64, up: bool) -> Option<f64> {
         let [a, b, c] = [0.0, 2.0, 4.0].map(|u| eval::point(g, s, u, row));
         dist(a, b) + dist(a, c) < 1e-7 * (1.0 + len(a))
     })
-}
-
-/// 3D iso-parametric curve of surface s at parameter `at` in direction k (k = 0:
-/// u fixed, curve in v; k = 1: v fixed, curve in u). Its parameter equals the free
-/// surface parameter.
-fn iso_curve(g: &mut Geo, s: u32, k: usize, at: f64) -> R<u32> {
-    let sf = g.surfs[s as usize];
-    match (sf, k) {
-        (Surf::Cyl { f, r }, 0) => {
-            let (sn, cs) = sincos(at);
-            let rad = add(scale(f.x, cs), scale(f.y(), sn));
-            g.line(madd(f.o, rad, r), f.z)
-        }
-        (Surf::Cone { f, r, a }, 0) => {
-            let (sn, cs) = sincos(at);
-            let rad = add(scale(f.x, cs), scale(f.y(), sn));
-            let (sa, ca) = sincos(a);
-            g.line(madd(f.o, rad, r), add(scale(rad, sa), scale(f.z, ca)))
-        }
-        (Surf::Sphere { f, r }, 0) | (Surf::Torus { f, r, .. }, 0) => {
-            let big = if let Surf::Torus { big, .. } = sf { big } else { 0.0 };
-            let (sn, cs) = sincos(at);
-            let rad = add(scale(f.x, cs), scale(f.y(), sn));
-            let fr = Frame { o: madd(f.o, rad, big), x: rad, z: cross(rad, f.z) };
-            g.conic(fr, r, r)
-        }
-        (Surf::Torus { f, big, r }, 1) => {
-            let (sn, cs) = sincos(at);
-            g.conic(Frame { o: madd(f.o, f.z, r * sn), x: f.x, z: f.z }, big + r * cs, big + r * cs)
-        }
-        (Surf::Revolution { c, o, a }, 0) => xform::curve(g, c, &Tr::rotate(o, a, at)),
-        (Surf::Extrusion { c, d }, 0) => {
-            let q = eval::curve_pt(g, c, at);
-            g.line(q, d)
-        }
-        (Surf::Nurbs(h), _) => {
-            // exact iso-curve: combine control rows with the basis at `at`
-            let (dirk, other) = (k, 1 - k);
-            let (ko, nk) = if dirk == 0 { h.knots_u() } else { h.knots_v() };
-            let kn: Vec<f64> = g.reals[ko..ko + nk].to_vec();
-            let p = h.deg[dirk] as usize;
-            let nn = h.n[dirk] as usize;
-            let i = eval::span(&kn, nn, p, at);
-            let mut b = [[0.0; eval::MAXP]; 3];
-            eval::basis(&kn, i, p, at, 0, &mut b);
-            let m = h.n[other] as usize;
-            let nv = h.n[1] as usize;
-            let cp = h.cps();
-            let wo = h.weights();
-            let mut pts = Vec::with_capacity(m);
-            let mut ws = Vec::with_capacity(m);
-            for j in 0..m {
-                let mut acc = [0.0; 4];
-                for r in 0..p + 1 {
-                    let ii = i - p + r;
-                    let idx = if dirk == 0 { ii * nv + j } else { j * nv + ii };
-                    let w = if h.rational { g.reals[wo + idx] } else { 1.0 };
-                    for c in 0..3 {
-                        acc[c] += b[0][r] * w * g.reals[cp + 3 * idx + c];
-                    }
-                    acc[3] += b[0][r] * w;
-                }
-                pts.push([acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3]]);
-                ws.push(acc[3]);
-            }
-            let (ko2, nk2) = if other == 0 { h.knots_u() } else { h.knots_v() };
-            let kn2: Vec<f64> = g.reals[ko2..ko2 + nk2].to_vec();
-            g.nurbs_curve(h.deg[other] as u32, &pts, if h.rational { Some(&ws) } else { None }, &kn2)
-        }
-        _ => fail(Code::Unsupported, s, 10.0 + k as f64),
-    }
 }

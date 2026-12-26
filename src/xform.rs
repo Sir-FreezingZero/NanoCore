@@ -10,9 +10,11 @@
 //! so faces stay outward with counter-clockwise loops.
 
 use crate::err::{fail, Code, R, NONE};
+use crate::eval;
 use crate::topo::{IdMap, Kind, Store, S};
 use crate::geom::{Curve, Geo, Surf};
 use crate::math::*;
+use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tr {
@@ -409,4 +411,83 @@ fn pattern(st: &mut Store, s: S, n: usize, tr: &dyn Fn(usize) -> Tr) -> R<S> {
     }
     let r = crate::boolean::boolean(st, crate::boolean::Op::Fuse, &copies, 0.0)?;
     crate::heal::unify(st, r)
+}
+
+/// 3D iso-parametric curve of surface s at parameter `at` in direction k (k = 0:
+/// u fixed, curve in v; k = 1: v fixed, curve in u). Its parameter equals the free
+/// surface parameter.
+pub fn iso_curve(g: &mut Geo, s: u32, k: usize, at: f64) -> R<u32> {
+    let sf = g.surfs[s as usize];
+    match (sf, k) {
+        (Surf::Cyl { f, r }, 0) => {
+            let (sn, cs) = sincos(at);
+            let rad = add(scale(f.x, cs), scale(f.y(), sn));
+            g.line(madd(f.o, rad, r), f.z)
+        }
+        (Surf::Cone { f, r, a }, 0) => {
+            let (sn, cs) = sincos(at);
+            let rad = add(scale(f.x, cs), scale(f.y(), sn));
+            let (sa, ca) = sincos(a);
+            g.line(madd(f.o, rad, r), add(scale(rad, sa), scale(f.z, ca)))
+        }
+        (Surf::Sphere { f, r }, 0) | (Surf::Torus { f, r, .. }, 0) => {
+            let big = if let Surf::Torus { big, .. } = sf { big } else { 0.0 };
+            let (sn, cs) = sincos(at);
+            let rad = add(scale(f.x, cs), scale(f.y(), sn));
+            let fr = Frame { o: madd(f.o, rad, big), x: rad, z: cross(rad, f.z) };
+            g.conic(fr, r, r)
+        }
+        (Surf::Torus { f, big, r }, 1) => {
+            let (sn, cs) = sincos(at);
+            g.conic(Frame { o: madd(f.o, f.z, r * sn), x: f.x, z: f.z }, big + r * cs, big + r * cs)
+        }
+        (Surf::Revolution { c, o, a }, 0) => curve(g, c, &Tr::rotate(o, a, at)),
+        (Surf::Revolution { c, o, a }, 1) => {
+            let p = eval::curve_pt(g, c, at);
+            let foot = madd(o, a, dot(sub(p, o), a));
+            let out = sub(p, foot);
+            let r = len(out);
+            g.conic(Frame { o: foot, x: scale(out, 1.0 / r.max(1e-300)), z: a }, r, r)
+        }
+        (Surf::Extrusion { c, d }, 1) => curve(g, c, &Tr::translate(scale(d, at))),
+        (Surf::Extrusion { c, d }, 0) => {
+            let q = eval::curve_pt(g, c, at);
+            g.line(q, d)
+        }
+        (Surf::Nurbs(h), _) => {
+            // exact iso-curve: combine control rows with the basis at `at`
+            let (dirk, other) = (k, 1 - k);
+            let (ko, nk) = if dirk == 0 { h.knots_u() } else { h.knots_v() };
+            let kn: Vec<f64> = g.reals[ko..ko + nk].to_vec();
+            let p = h.deg[dirk] as usize;
+            let nn = h.n[dirk] as usize;
+            let i = eval::span(&kn, nn, p, at);
+            let mut b = [[0.0; eval::MAXP]; 3];
+            eval::basis(&kn, i, p, at, 0, &mut b);
+            let m = h.n[other] as usize;
+            let nv = h.n[1] as usize;
+            let cp = h.cps();
+            let wo = h.weights();
+            let mut pts = Vec::with_capacity(m);
+            let mut ws = Vec::with_capacity(m);
+            for j in 0..m {
+                let mut acc = [0.0; 4];
+                for r in 0..p + 1 {
+                    let ii = i - p + r;
+                    let idx = if dirk == 0 { ii * nv + j } else { j * nv + ii };
+                    let w = if h.rational { g.reals[wo + idx] } else { 1.0 };
+                    for c in 0..3 {
+                        acc[c] += b[0][r] * w * g.reals[cp + 3 * idx + c];
+                    }
+                    acc[3] += b[0][r] * w;
+                }
+                pts.push([acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3]]);
+                ws.push(acc[3]);
+            }
+            let (ko2, nk2) = if other == 0 { h.knots_u() } else { h.knots_v() };
+            let kn2: Vec<f64> = g.reals[ko2..ko2 + nk2].to_vec();
+            g.nurbs_curve(h.deg[other] as u32, &pts, if h.rational { Some(&ws) } else { None }, &kn2)
+        }
+        _ => fail(Code::Unsupported, s, 10.0 + k as f64),
+    }
 }

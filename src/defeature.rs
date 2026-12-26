@@ -89,9 +89,15 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
             return fail(Code::Unsupported, feat[0].0, 0.0);
         }
         // grown a little first (curved neighbours a quarter turn across the gap), then,
-        // if that closes no cell, all the way round
-        let mut cells = |limited| feature(st, s, &feat, &nbrs, &fedges, tol, size, limited);
-        let (a, c) = cells(true).or_else(|_| cells(false))?;
+        // if that closes no cell, all the way round; free-form neighbours as they are, and
+        // only if neither will do, grown as well
+        let free_form = nbrs.iter().any(|f| !analytic(st, *f));
+        let mut cells = |limited, free| feature(st, s, &feat, &nbrs, &fedges, tol, size, limited, free);
+        let mut found = cells(true, false).or_else(|_| cells(false, false));
+        if found.is_err() && free_form {
+            found = cells(true, true).or_else(|_| cells(false, true));
+        }
+        let (a, c) = found?;
         let mark = st.mark();
         match swap(st, r, &feat, &a, &c, &fedges, tol, size) {
             Ok(x) => {
@@ -211,9 +217,9 @@ fn swap(st: &mut Store, r: S, feat: &[S], adds: &[S], cuts: &[S], fedges: &[u32]
 }
 
 /// The cells of one feature to add and to cut (curved neighbours grown a little across
-/// the gap when `limited`, else all the way round); Unsupported when none closes.
+/// the gap when `limited`, else all the way round; free-form ones only if `free`); Unsupported when none closes.
 #[allow(clippy::too_many_arguments)]
-fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f64, size: f64, limited: bool) -> R<(Vec<S>, Vec<S>)> {
+fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f64, size: f64, limited: bool, free: bool) -> R<(Vec<S>, Vec<S>)> {
     let (mut adds, mut cuts): (Vec<S>, Vec<S>) = (Vec::new(), Vec::new());
     // the box around the feature: its own box widened by its size (the corner a
     // fillet rounded off, a hole's plug, lie within its box)
@@ -237,7 +243,11 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
             continue;
         }
         at_tool.push(1 + tools.len());
-        tools.push(extended(st, a, center, reach, fedges, limited)?);
+        tools.push(match (analytic(st, a), free) {
+            (true, _) => extended(st, a, center, reach, fedges, limited)?,
+            (_, true) => free_patch(st, a, reach).unwrap_or(a),
+            _ => a,
+        });
     }
     let args = [&[bx], &tools[..]].concat();
     // a feature face tangent to a neighbour all along the edges they share (a fillet's
@@ -364,13 +374,18 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
     Ok((adds, cuts))
 }
 
-/// Whether faces a and b lie on one surface: the same surface, or planes through each
-/// other facing the same way.
+/// Whether a face lies on a plane, cylinder, cone, sphere or torus.
+fn analytic(st: &Store, f: S) -> bool {
+    matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Sphere { .. } | Surf::Torus { .. })
+}
+
+/// Whether faces a and b lie on one surface: the same surface, planes through each other facing
+/// the same way, or one cylinder, cone, sphere or torus in two frames.
 fn one_surface(st: &Store, a: S, b: S, tol: f64) -> bool {
-    let (sa, sb) = (&st.g.surfs[st.f[a.i()].s as usize], &st.g.surfs[st.f[b.i()].s as usize]);
-    match (sa, sb) {
+    let (sa, sb) = (st.f[a.i()].s, st.f[b.i()].s);
+    match (&st.g.surfs[sa as usize], &st.g.surfs[sb as usize]) {
         (Surf::Plane { f: p }, Surf::Plane { f: q }) => dot(p.z, q.z) > 1.0 - 1e-12 && abs(dot(sub(q.o, p.o), p.z)) <= tol,
-        _ => sa == sb,
+        (p, q) => sa == sb || st.g.same_surf(sa, sb) || crate::heal::same_domain(p, q, tol),
     }
 }
 
@@ -441,7 +456,7 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bo
                 Surf::Cone { r, a: ang, .. } => up_to_apex(&mut b, r, ang, fi.uvb[2]),
                 _ => {}
             }
-            Some(patch(st, s, b)?)
+            Some(patch_about(st, a, b, c, fedges)?)
         }
         // all the way round (u a whole period), along the length within reach of c (a
         // cone up to its apex); a whole sphere or torus
@@ -464,11 +479,86 @@ fn extended(st: &mut Store, a: S, c: V3, reach: f64, fedges: &[u32], limited: bo
                 Surf::Torus { .. } => (b[2], b[3]) = (fi.uvb[2], fi.uvb[2] + TAU),
                 _ => {}
             }
-            Some(patch(st, s, b)?)
+            Some(patch_about(st, a, b, c, fedges)?)
         }
         _ => None,
     };
     Ok(out.unwrap_or(a))
+}
+
+/// `patch` of the round face a's surface over b, about c. The edges of the gap know where they
+/// are on that surface: one of them perhaps on the seam of b, or a turn on from it (the
+/// surface's u = 0 runs through the gap). Then it is on the same surface turned, its seam on the
+/// far side of c, where they have no place yet.
+fn patch_about(st: &mut Store, a: S, b: [f64; 4], c: V3, fedges: &[u32]) -> R<S> {
+    let s = st.f[a.i()].s;
+    let within = |e: S| {
+        let ed = st.e[e.i()];
+        st.e[e.i()].c == NONE || st.pcurve(e, s).map_or(true, |pc| {
+            pc.iter().filter(|c2| **c2 != NONE).any(|c2| {
+                let u = eval::curve2_pt(&st.g, *c2, 0.5 * (ed.t[0] + ed.t[1]))[0];
+                u > b[0] + 1e-9 && u < b[1] - 1e-9
+            })
+        })
+    };
+    if fedges.iter().map(|e| S::new(Kind::Edge, *e)).all(within) {
+        return patch(st, s, b);
+    }
+    let mut sv = st.g.surfs[s as usize];
+    let (Surf::Cyl { f, .. } | Surf::Cone { f, .. } | Surf::Sphere { f, .. } | Surf::Torus { f, .. }) = &mut sv else { return patch(st, s, b) };
+    let (x, y) = (dot(sub(c, f.o), f.x), dot(sub(c, f.o), f.y()));
+    if x * x + y * y < 1e-6 * dist(c, f.o) * dist(c, f.o) {
+        return patch(st, s, b); // (c on the axis: no side is far)
+    }
+    let by = atan2(y, x) - PI;
+    f.x = add(scale(f.x, cos(by)), scale(f.y(), sin(by)));
+    let turned = st.g.surf(sv)?;
+    // (a whole turn from the new seam, or as much as it was about c)
+    let half = 0.5 * (b[1] - b[0]).min(TAU);
+    patch(st, turned, [PI - half, PI + half, b[2], b[3]])
+}
+
+/// Face a's surface, a free-form one, up to `reach` on from the face on every side, as far as
+/// the surface goes (a face cut from a larger surface: what a groove took out is still there).
+fn free_patch(st: &mut Store, a: S, reach: f64) -> R<S> {
+    let s = st.f[a.i()].s;
+    let fi = boolean::finfo(st, a, 0, 0.0)?;
+    let (mut whole, per) = (eval::surf_range(&st.g, s), eval::periods(&st.g, s));
+    // (what its curve is limited to)
+    match st.g.surfs[s as usize] {
+        Surf::Extrusion { c, .. } => [whole[0], whole[1]] = eval::curve_domain(&st.g, c),
+        Surf::Revolution { c, .. } => [whole[2], whole[3]] = eval::curve_domain(&st.g, c),
+        _ => {}
+    }
+    let mut b = fi.uvb;
+    let e = eval::surf(&st.g, s, 0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]));
+    for (d, speed) in [len(e.su), len(e.sv)].into_iter().enumerate() {
+        let (lo, hi) = (b[2 * d], b[2 * d + 1]);
+        let mut by = reach / speed.max(1e-9);
+        if per[d] > 0.0 {
+            // (not all the way round: its two ends would lie on each other)
+            by = by.min(0.5 * (0.95 * per[d] - (hi - lo))).max(0.0);
+            (b[2 * d], b[2 * d + 1]) = (lo - by, hi + by);
+        } else {
+            (b[2 * d], b[2 * d + 1]) = ((lo - by).max(whole[2 * d]).min(lo), (hi + by).min(whole[2 * d + 1]).max(hi));
+        }
+    }
+    let mut v = [S::NONE; 4];
+    for (k, (x, y)) in [(b[0], b[2]), (b[1], b[2]), (b[1], b[3]), (b[0], b[3])].into_iter().enumerate() {
+        let p = eval::point(&st.g, s, x, y);
+        v[k] = st.vertex(p, 0.0)?;
+    }
+    // its sides, each on the surface's own curve there: (direction fixed, at, from, to, ends)
+    let mut es = Vec::new();
+    for (k, at, t, ends, back) in [(1, b[2], [b[0], b[1]], [v[0], v[1]], false), (0, b[1], [b[2], b[3]], [v[1], v[2]], false), (1, b[3], [b[0], b[1]], [v[3], v[2]], true), (0, b[0], [b[2], b[3]], [v[0], v[3]], true)] {
+        let c = crate::xform::iso_curve(&mut st.g, s, k, at)?;
+        let e = st.edge(c, t[0], t[1], ends[0], ends[1], 0.0)?;
+        let c2 = if k == 1 { st.g.line2([0.0, at], [1.0, 0.0])? } else { st.g.line2([at, 0.0], [0.0, 1.0])? };
+        st.add_pcurve(e, s, [c2, NONE])?;
+        es.push(if back { e.flip() } else { e });
+    }
+    let w = st.wire(&es)?;
+    st.face(s, &[w], 0.0)
 }
 
 /// The (u, v) box b on a cone (radius r at v = 0, half angle ang) ended at the apex, on the side
