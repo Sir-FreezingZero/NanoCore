@@ -17,7 +17,8 @@ struct Tracer<'g> {
     cells: [usize; 2],
     cell: V2,
     tol: f64,
-    /// the longest step
+    /// the 3D box, and the longest step in it
+    b3: Box3,
     longest: f64,
     /// parameters on q of the last point looked at (projections start from there)
     hint: Cell<Option<V2>>,
@@ -142,7 +143,14 @@ impl<'g> Tracer<'g> {
         let size = [b[1] - b[0], b[3] - b[2]];
         let cells = [0, 1].map(|k| (ceil(size[k] / (0.5 * steps[k])) as usize).clamp(8, 64));
         let cell = [0, 1].map(|k| size[k] / cells[k] as f64);
-        Tracer { g, p, q, b, per: eval::periods(g, p), cells, cell, tol, longest, hint: Cell::new(None) }
+        Tracer { g, p, q, b, per: eval::periods(g, p), cells, cell, tol, b3: *b3, longest, hint: Cell::new(None) }
+    }
+
+    /// The longest step from a point: in the 3D box a quarter of its size (a nearly straight
+    /// curve must still leave points inside a box it crosses), away from it never so long that
+    /// the box could be passed over.
+    fn reach(&self, x: V3) -> f64 {
+        self.longest + 0.5 * box_dist(&self.b3, x)
     }
 
     fn at(&self, x: V2) -> Local {
@@ -238,6 +246,11 @@ impl<'g> Tracer<'g> {
             }
         }
         let mut out: Vec<V2> = Vec::new();
+        // (within the tolerance everywhere: one surface, no curve)
+        if grid.iter().all(|f| abs(*f) <= self.tol) {
+            return out;
+        }
+        let nothing = |f: f64| abs(f) <= 1e-2 * self.tol;
         for i in 0..n[0] + 1 {
             for j in 0..n[1] + 1 {
                 for (di, dj) in [(1, 0), (0, 1)] {
@@ -245,7 +258,14 @@ impl<'g> Tracer<'g> {
                         continue;
                     }
                     let f = grid[i * (n[1] + 1) + j];
-                    if f * grid[(i + di) * (n[1] + 1) + j + dj] >= 0.0 {
+                    let next = grid[(i + di) * (n[1] + 1) + j + dj];
+                    if f * next >= 0.0 {
+                        continue;
+                    }
+                    // both next to nothing, and beside them as well: the surfaces run together
+                    // here, and which side p is on is a matter of rounding
+                    let beside = |k: usize, l: usize| [(k + dj, l + di), (k.wrapping_sub(dj), l.wrapping_sub(di))].iter().any(|&(k, l)| k <= n[0] && l <= n[1] && nothing(grid[k * (n[1] + 1) + l]));
+                    if nothing(f) && nothing(next) && (beside(i, j) || beside(i + di, j + dj)) {
                         continue;
                     }
                     let on = |t: f64| place(i as f64 + di as f64 * t, j as f64 + dj as f64 * t);
@@ -384,11 +404,7 @@ impl<'g> Tracer<'g> {
             let there = self.at(y);
             let turn = there.along(way).map_or(f64::NAN, |(u, _)| dot(unit(t, 1e-300).unwrap_or(t), unit(u, 1e-300).unwrap_or(u)));
             if turn > 0.99985 && dist(there.e.p, here.e.p) < 2.0 * *step {
-                if turn > 0.999_99 {
-                    // (no longer than a quarter of the box: a nearly straight curve must
-                    // still leave points inside a box it crosses)
-                    *step = min(*step * 1.5, self.longest);
-                }
+                *step = min(if turn > 0.999_99 { *step * 1.5 } else { *step }, self.reach(there.e.p));
                 return Some(y);
             }
             *step *= 0.5;

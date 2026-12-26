@@ -230,8 +230,9 @@ export class Kernel {
   cone(r1: number, r2: number, h: number, frame?: Frame): Shape;
   sphere(r: number, frame?: Frame): Shape;
   torus(R: number, r: number, frame?: Frame): Shape;
-  /** a planar face gives a solid; a wire or an edge a sheet (shell or face) */
-  extrude(profile: Shape, v: Vec3): Shape;
+  /** a planar face gives a solid; a wire or an edge a sheet (shell or face). For a face of `body`: walls that
+      run along the faces beside it are made on their surfaces, so that a fuse or cut with the body is exact there */
+  extrude(profile: Shape, v: Vec3, body?: Shape): Shape;
   /** an edge or wire projected onto a shape along dir: a compound of wires in order along dir (every side of the shape it meets; empty when it misses) */
   project(shape: Shape, profile: Shape, dir: Vec3): Shape;
   /** profile as for extrude; angle in radians, default a full turn; the axis lies in the profile's plane */
@@ -256,7 +257,8 @@ export class Kernel {
   faceType(f: Shape): SurfaceType;
   surfaceEval(surface: GeomId, u: number, v: number): SurfacePoint;
   curveEval(curve: GeomId, t: number): CurvePoint;
-  massProperties(s: Shape): MassProperties;
+  /** exact; `body`: for a face of a body, what is worked out for it then serves the body's own properties too */
+  massProperties(s: Shape, body?: Shape): MassProperties;
   boundingBox(s: Shape): Box3;
   tessellate(s: Shape, options?: TessellateOptions): Mesh;
   classify(solid: Shape, p: Vec3, tol?: number): 'in' | 'out' | 'on';

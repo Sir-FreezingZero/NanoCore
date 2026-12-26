@@ -17,6 +17,8 @@ use crate::topo::{flipped, Kind, Store, S};
 use crate::xform::{self, Tr};
 use alloc::vec::Vec;
 
+mod along;
+
 /// Small sorted map u32 -> u32 (no hashing: deterministic and compact).
 #[derive(Default)]
 pub struct M(Vec<(u32, u32)>);
@@ -371,6 +373,15 @@ fn far_cap(st: &mut Store, op: u32, prof: S, tr: &Tr, edges: &[S], es: &M) -> R<
 /// bottom cap (shared); top cap, top edges and vertices are Generated from their
 /// profile counterparts; side faces from profile edges; vertical edges from vertices.
 pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
+    extrude_from(st, prof, vec, None)
+}
+
+/// `extrude` of a face of a body: a wall that runs along the face beside it is made on that
+/// face's surface (see `along`).
+pub fn extrude_from(st: &mut Store, prof: S, vec: V3, body: Option<S>) -> R<S> {
+    if let Some(b) = body {
+        st.chk(b, None)?;
+    }
     let solid = profile(st, prof)?;
     let l = len(vec);
     if !(l > st.tol.lin) || !l.is_finite() {
@@ -388,11 +399,22 @@ pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
     let verts = st.explore(prof, Kind::Vertex);
     let edges = st.explore(prof, Kind::Edge);
     let (mut tv, mut ve, mut te) = (M::default(), M::default(), M::default());
+    // (loose profiles: the edges end a little off their vertices, and so do the walls beside
+    // the edges across)
+    let mut off: Vec<(u32, f64)> = Vec::new();
+    for &e in &edges {
+        let ed = st.e[e.i()];
+        for k in 0..2 {
+            off.push((ed.v[k], dist(eval::curve_pt(&st.g, ed.c, ed.t[k]), st.v[ed.v[k] as usize].p)));
+        }
+    }
     for &v in &verts {
+        let loose = off.iter().filter(|x| x.0 == v.idx()).fold(0.0, |m, x| max(m, x.1));
+        let loose = if loose > st.tol.lin { loose * 1.01 } else { 0.0 };
         let p = st.v[v.i()].p;
         let nv = st.vertex(add(p, vec), st.v[v.i()].tol)?;
         let c = st.g.line(p, d)?;
-        let e = st.edge(c, 0.0, l, v, nv, 0.0)?;
+        let e = st.edge(c, 0.0, l, v, nv, loose)?;
         tv.set(v.idx(), nv.idx());
         ve.set(v.idx(), e.idx());
         st.op_gen(op, v, nv)?;
@@ -402,15 +424,31 @@ pub fn extrude(st: &mut Store, prof: S, vec: V3) -> R<S> {
         let ne = far_edge(st, op, e, &tr, &tv)?;
         te.set(e.idx(), ne.idx());
     }
+    // (an edge the profile uses both ways is a slit in it: the solid goes on across it, with no
+    // walls there)
+    let mut slits: Vec<u32> = Vec::new();
+    if solid {
+        let mut seen: Vec<u32> = Vec::new();
+        st.each_use(prof, &mut |e| if seen.contains(&e.idx()) { slits.push(e.idx()) } else { seen.push(e.idx()) });
+    }
+    let beside = body.map_or(M::default(), |b| along::beside(st, b, prof));
     let mut faces = Vec::new();
     if solid {
         faces.push(prof);
         faces.push(far_cap(st, op, prof, &tr, &edges, &te)?);
     }
-    for &e in &edges {
+    for &e in edges.iter().filter(|e| !slits.contains(&e.idx())) {
         let ed = st.e[e.i()];
         let tes = S::new(Kind::Edge, te.get(e.idx()).unwrap());
         let vv = |k: usize| S::new(Kind::Edge, ve.get(ed.v[k]).unwrap());
+        if let Some(f) = beside.get(e.idx()) {
+            let sides = along::Sides { near: e.fwd(), far: tes, across: [vv(0), vv(1)] };
+            if let Some(wall) = along::wall(st, S::new(Kind::Face, f), &sides, vec)? {
+                st.op_gen(op, e, wall)?;
+                faces.push(wall);
+                continue;
+            }
+        }
         // surface, sign of u along t, where u starts on the top edge, the frame of a plane
         let (s, sg, top, frame) = match st.g.curves[ed.c as usize] {
             Curve::Line { o, d: ld } => {

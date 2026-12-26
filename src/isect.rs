@@ -400,6 +400,48 @@ pub fn nsamples(g: &Geo, c: u32, t0: f64, t1: f64) -> usize {
 /// Curve/surface intersection of 3D curve c over [t0, t1] with surface s. Returns the
 /// hits, or None when the curve lies on the surface (all samples within `tol`).
 pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option<Vec<Hit>> {
+    curve_surf_in(g, c, [t0, t1], s, tol, None)
+}
+
+/// Boxes that a B-spline curve stays inside of, one after the other along its range; None for
+/// other curves.
+pub fn piece_boxes(g: &Geo, c: u32, [t0, t1]: [f64; 2]) -> Option<[Box3; 32]> {
+    let Curve::Nurbs(h) = &g.curves[c as usize] else { return None };
+    let mut out = [NO_BOX; 32];
+    let n = out.len() as f64;
+    for (i, b) in out.iter_mut().enumerate() {
+        let at = |i: usize| t0 + (t1 - t0) * i as f64 / n;
+        *b = crate::mass::net_box(g, h, [[at(i), at(i + 1)], [0.0; 2]])?;
+    }
+    Some(out)
+}
+
+/// The part of a curve's range outside of which the curve stays clear of a box.
+fn range_near(g: &Geo, c: u32, [t0, t1]: [f64; 2], b: &Box3) -> Option<[f64; 2]> {
+    const PIECES: usize = 16;
+    let at_point = |p: V3| [p[0], p[1], p[2], p[0], p[1], p[2]];
+    let near = |a: f64, z: f64| {
+        let holds = match &g.curves[c as usize] {
+            Curve::Nurbs(h) => crate::mass::net_box(g, h, [[a, z], [0.0; 2]]),
+            Curve::Line { o, d } => Some(with_box(&at_point(madd(*o, *d, a)), &at_point(madd(*o, *d, z)))),
+            Curve::Conic { .. } => {
+                // (its speed is nowhere more than |C'| + |C''|)
+                let e = eval::curve(g, c, 0.5 * (a + z));
+                let r = 0.5 * (z - a) * (len(e.d1) + len(e.d2));
+                Some(widened(&at_point(e.p), r))
+            }
+        };
+        holds.is_none_or(|x| (0..3).all(|k| x[k] <= b[k + 3] && b[k] <= x[k + 3]))
+    };
+    let at = |i: usize| t0 + (t1 - t0) * i as f64 / PIECES as f64;
+    let first = (0..PIECES).find(|&i| near(at(i), at(i + 1)))?;
+    let last = (first..PIECES).rfind(|&i| near(at(i), at(i + 1)))?;
+    Some([at(first), if last + 1 == PIECES { t1 } else { at(last + 1) }])
+}
+
+/// `curve_surf`, but on a surface without a formula of its own only the hits inside a box are
+/// sure to be found: those of a small face far along a long curve then cost little.
+pub fn curve_surf_in(g: &Geo, c: u32, [t0, t1]: [f64; 2], s: u32, tol: f64, within: Option<&Box3>) -> Option<Vec<Hit>> {
     // a line and a plane: the one crossing, in closed form (the commonest pair by far)
     if let (Curve::Line { o, d }, Surf::Plane { f }) = (&g.curves[c as usize], &g.surfs[s as usize]) {
         let h = |t: f64| dot(sub(madd(*o, *d, t), f.o), f.z);
@@ -423,15 +465,22 @@ pub fn curve_surf(g: &Geo, c: u32, t0: f64, t1: f64, s: u32, tol: f64) -> Option
         }
         return Some(out);
     }
-    let n = nsamples(g, c, t0, t1);
+    let mut near = [t0, t1];
+    if let (Some(b), Surf::Nurbs(_) | Surf::Revolution { .. } | Surf::Offset { .. }) = (within, &g.surfs[s as usize]) {
+        match range_near(g, c, near, &widened(b, 10.0 * tol + 1e-3 * diagonal(b))) {
+            Some(x) => near = x,
+            None => return Some(Vec::new()),
+        }
+    }
     let mut hint = None;
     let on = (0..=8).all(|i| abs(fval(g, s, eval::curve_pt(g, c, t0 + (t1 - t0) * i as f64 / 8.0), &mut hint).0) <= tol);
     if on {
         return None;
     }
+    let n = nsamples(g, c, near[0], near[1]);
     let mut along = DistanceAlong::new(g, s, n);
     let mut h = |t: f64| along.at(t, eval::curve_pt(g, c, t));
-    let rs = roots(&mut h, t0, t1, n, tol);
+    let rs = roots(&mut h, near[0], near[1], n, tol);
     let mut out: Vec<Hit> = Vec::new();
     for (t, tangent) in rs {
         // a sign change of a bounded surface's distance away from the surface itself

@@ -261,11 +261,12 @@ impl Tracer {
         // samples are)
         let jumped = |d: f64| before.is_none() || (d > 10.0 * off && d > self.tol);
         if d > LOOSE * (1.0 + len(p)) {
+            let start = jumped(d); // else as far off as the last sample was, which was looked into
             let mut confirmed = before.is_some();
             if let Some(b) = before.filter(|_| jumped(d)) {
                 (uv, d, confirmed) = self.followed(g, uv, d, b, t, p, &jumped);
             }
-            if let Some([du, dv]) = self.domain.filter(|_| d > LOOSE * (1.0 + len(p))) {
+            if let Some([du, dv]) = self.domain.filter(|_| start && d > LOOSE * (1.0 + len(p))) {
                 // (a quick look in any case: from a point where a side of the surface shrinks
                 // to nothing, whose parameter says little, all can be stuck in one corner)
                 let r = eval::project_surf_n(g, self.s, [du[0], du[1], dv[0], dv[1]], p, if confirmed || !jumped(d) { 12 } else { 1024 });
@@ -410,8 +411,11 @@ fn fitted(st: &mut Store, e: S, tracer: &Tracer, seed: V2) -> R<u32> {
         let least = tracer.off_surface(&st.g, &samples);
         let (c2, off) = through(&mut st.g, tracer.s, tracer.curve, &ts, &uv, 5)?;
         let off = off.max(least);
+        // (a curve that is itself off the surface, as in a file written with little care: where
+        // twice the samples do not even halve the distance, more will not help)
+        let stuck = least > tracer.tol && n >= spans + 8 && best.0.is_some_and(|b| off > 0.5 * b.1);
         best.offer(&mut st.g, c2, off);
-        if off <= tracer.tol.max(1e-7).max(1.5 * least) || n > 2048 {
+        if off <= tracer.tol.max(1e-7).max(1.5 * least) || stuck || n > 2048 {
             break;
         }
         // past a quick try, at least one sample a span

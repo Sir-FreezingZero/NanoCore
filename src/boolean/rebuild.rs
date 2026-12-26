@@ -288,13 +288,32 @@ fn without_slits(mut halves: Vec<Half>, b: [f64; 4]) -> (Vec<Half>, Vec<u32>) {
     let mut pruned = Vec::new();
     let cap = [1e-6 * (b[1] - b[0]).max(1e-9), 1e-6 * (b[3] - b[2]).max(1e-9)];
     let near = |x: V2, y: V2| abs(x[0] - y[0]) <= cap[0] && abs(x[1] - y[1]) <= cap[1];
+    // how many half-edges end at each vertex
+    let mut ends = IdMap::new(halves.len());
+    for v in halves.iter().flat_map(|h| [h.va, h.vb]) {
+        ends.set(v, ends.get(v).unwrap_or(0) + 1);
+    }
     loop {
-        let free = |v: u32| halves.iter().map(|h| (h.va == v) as u32 + (h.vb == v) as u32).sum::<u32>() == 2;
-        let back = |x: &Half, y: &Half| x.e.idx() == y.e.idx() && x.va == y.vb && x.vb == y.va && near(x.a, y.b) && near(x.b, y.a) && (free(x.va) || free(x.vb));
-        let slit = (0..halves.len()).filter(|&i| halves[i].va != halves[i].vb).find_map(|i| (i + 1..halves.len()).find(|&j| back(&halves[i], &halves[j])).map(|j| (i, j)));
-        let Some((i, j)) = slit else { return (halves, pruned) };
-        pruned.push(halves.remove(j).e.idx());
-        halves.remove(i);
+        let before = halves.len();
+        let mut i = 0;
+        while i < halves.len() {
+            let x = &halves[i];
+            let free = [x.va, x.vb].iter().any(|v| ends.get(*v) == Some(2));
+            let back = |y: &Half| x.e.idx() == y.e.idx() && x.va == y.vb && x.vb == y.va && near(x.a, y.b) && near(x.b, y.a);
+            let twin = if free && x.va != x.vb { (i + 1..halves.len()).find(|&j| back(&halves[j])) } else { None };
+            let Some(j) = twin else {
+                i += 1;
+                continue;
+            };
+            for v in [x.va, x.vb] {
+                ends.set(v, ends.get(v).unwrap_or(2) - 2);
+            }
+            pruned.push(halves.remove(j).e.idx());
+            halves.remove(i);
+        }
+        if halves.len() == before {
+            return (halves, pruned);
+        }
     }
 }
 
@@ -508,12 +527,21 @@ pub(crate) fn nested(lines: &[Vec<V2>], tiny: f64) -> Vec<Vec<usize>> {
         if !(areas[i] < -tiny) {
             continue;
         }
-        // a point just on the material side (left) of the hole's longest segment
+        // a point just on the material side (left) of the hole's longest segment, measured in
+        // the hole's own extents (u and v can be an angle and a length)
         let l = &lines[i];
-        let side = |k: usize| d2(l[k], l[(k + 1) % l.len()]);
-        let k = (0..l.len()).fold(0, |b, k| if side(k) >= side(b) { k } else { b });
-        let (p, q) = (l[k], l[(k + 1) % l.len()]);
-        let probe = [0.5 * (p[0] + q[0]) - (q[1] - p[1]) * 1e-4, 0.5 * (p[1] + q[1]) + (q[0] - p[0]) * 1e-4];
+        let size = [0, 1].map(|k| {
+            let (lo, hi) = l.iter().fold((INF, -INF), |r, p| (min(r.0, p[k]), max(r.1, p[k])));
+            hi - lo
+        });
+        let across = |k: usize| {
+            let (p, q) = (l[k], l[(k + 1) % l.len()]);
+            [(q[0] - p[0]) / size[0], (q[1] - p[1]) / size[1]]
+        };
+        let long = |k: usize| d2(across(k), [0.0; 2]);
+        let k = (0..l.len()).fold(0, |b, k| if long(k) >= long(b) { k } else { b });
+        let (p, q, d) = (l[k], l[(k + 1) % l.len()], across(k));
+        let probe = [0.5 * (p[0] + q[0]) - d[1] * 1e-4 * size[0], 0.5 * (p[1] + q[1]) + d[0] * 1e-4 * size[1]];
         let holds = |o: usize| mass::inside_uv(core::slice::from_ref(&lines[o]), probe);
         let mut best: Option<usize> = None;
         for (n, face) in faces.iter().enumerate() {

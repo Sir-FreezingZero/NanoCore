@@ -211,7 +211,7 @@ of users. Viewer code is left out: a web app draws with its own renderer.
 |---|---|---|
 | Everyday (21 features) | All 21: primitives, extrude, revolve, loft, sweep, Booleans, section, split, constant and variable fillets, chamfers, shell, offset, thicken, draft, transforms and patterns, topology building, mass properties, distance and ray queries, validity check, meshing, STEP, sketch offset, sketch fillet and chamfer | none |
 | Regular (14) | 13: unify faces, sewing, curve and surface fitting, intersections, bounding box, history, names/colours/assemblies, undo/redo, STL/glTF/OBJ export, STL import, native files, hidden-line views, repair of damaged imports | IGES |
-| Occasional (5) | projecting wires, dividing faces by curves, filling surfaces; defeaturing (640 of 1,117 test removals; OCCT 556) | text |
+| Occasional (5) | projecting wires, dividing faces by curves, filling surfaces; defeaturing (642 of 1,117 test removals; OCCT 556) | text |
 
 Counting everyday and regular use (35 features), Nano covers 33.5, or 96%; IGES is out
 of scope.
@@ -369,6 +369,22 @@ Openings whose edges lie on a plane, cylinder, sphere, cone or torus get that su
 exactly from Nano (volumes equal to 1e-9 in the tests); OCCT always fits a B-spline.
 Nano's free-form fill needs an opening that is seen whole from one side (no closed bands).
 
+## Working on imported parts
+
+53 STEP files of public projects opened in NanoCAD with either kernel (OCCT as replicad's
+opencascade.js), up to four flat faces each extruded by a twentieth of the part's size, joined
+and cut (26 December 2026; one core, WebAssembly):
+
+| | Nano | OCCT |
+|---|---|---|
+| Opening the files | 32 s | 163 s |
+| The 287 steps both were asked | 35 s | 526 s |
+| Steps refused | 7 | 41 |
+
+On 201 steps both change the volume by the same to 0.2 %; on 38 they do not (not all looked into).
+Natively, every flat face of the parts extruded: 62 of 2,642 steps fail.
+Deleting faces: 3 of 373 took more than 5 s (the worst 69 s), all without a healing.
+
 ## Defeaturing
 
 Each curved face of 124 parts removed on its own (1,117 cases), from OCCT's STEP exports
@@ -383,7 +399,7 @@ for Nano only when the result is valid and none of the removed faces is left in 
 | Only Nano heals | 105 |
 | Neither | 456 |
 
-Nano heals 640 (26 December 2026; the table: 22 December), OCCT 556. Where both heal, the volumes agree to 1e-4 on 472 of 530; the
+Nano heals 642 (26 December 2026; the table: 22 December), OCCT 556. Where both heal, the volumes agree to 1e-4 on 472 of 530; the
 others are mostly corner patches between fillets and two chamfers meeting, whose healed
 shape is not unique.
 

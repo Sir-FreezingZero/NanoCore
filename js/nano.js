@@ -170,13 +170,13 @@ export class Kernel {
   lineEdge(v0, v1) { return this._h(this.x.nk_line_edge(v0, v1)); }
   arc3(v0, mid, v1) { return this._h(this.x.nk_arc3(v0, mid[0], mid[1], mid[2], v1)); }
   planarFace(wires) { return this._h(this.x.nk_planar_face(this._u32(wires))); }
-  extrude(face, v) { return this._h(this.x.nk_extrude(face, v[0], v[1], v[2])); }
+  extrude(face, v, body = NONE) { return this._h(this.x.nk_extrude(face, v[0], v[1], v[2], body)); }
   project(shape, profile, dir) { return this._h(this.x.nk_project(shape, profile, ...dir)); }
   revolve(face, origin, axis, angle = 2 * Math.PI) { return this._h(this.x.nk_revolve(face, ...origin, ...axis, angle)); }
 
   // ---- properties and display
-  massProperties(s) {
-    this._st(this.x.nk_mass(s));
+  massProperties(s, body = s) {
+    this._st(this.x.nk_mass(s, body));
     const o = this._out(17, Float64Array);
     return { area: o[0], volume: o[1], center: o.slice(2, 5), inertia: [o.slice(5, 8), o.slice(8, 11), o.slice(11, 14)], areaCenter: o.slice(14, 17) };
   }

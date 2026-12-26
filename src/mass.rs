@@ -14,7 +14,7 @@ use crate::err::{fail, Code, R, NONE};
 use crate::eval;
 use crate::geom::{Curve, Curve2, Geo, Surf};
 use crate::math::*;
-use crate::topo::{Kind, Store, S};
+use crate::topo::{Kind, Known, Store, S};
 use alloc::vec::Vec;
 
 mod face;
@@ -105,8 +105,7 @@ fn fine_cuts(g: &Geo, h: &crate::geom::Nurbs, d: usize) -> Option<Vec<f64>> {
     let cp = |i: usize, r: usize| -> V3 {
         let j = if d == 0 { i * nv + r } else { r * nv + i };
         let b = h.cps() + j * dim;
-        let w = if h.rational { g.reals[h.weights() + j] } else { 1.0 };
-        [g.reals[b] / w, g.reals[b + 1] / w, if dim > 2 { g.reals[b + 2] / w } else { 0.0 }]
+        [g.reals[b], g.reals[b + 1], if dim > 2 { g.reals[b + 2] } else { 0.0 }]
     };
     fine_runs(&g.reals[o..o + nk], h.deg[d] as usize, h.n[d] as usize, if d == 0 { nv } else { nu }, &cp)
 }
@@ -117,8 +116,7 @@ pub(crate) fn fine_cuts3(g: &Geo, h: &crate::geom::Nurbs) -> Option<Vec<f64>> {
     let dim = h.dim as usize;
     let cp = |i: usize, _: usize| -> V3 {
         let b = h.cps() + i * dim;
-        let w = if h.rational { g.reals[h.weights() + i] } else { 1.0 };
-        [g.reals[b] / w, g.reals[b + 1] / w, g.reals[b + 2] / w]
+        [g.reals[b], g.reals[b + 1], g.reals[b + 2]]
     };
     fine_runs(&g.reals[o..o + nk], h.deg[0] as usize, h.n[0] as usize, 1, &cp)
 }
@@ -270,13 +268,23 @@ pub fn face_uses(st: &Store, root: S) -> Vec<S> {
 }
 
 pub fn props(st: &Store, root: S) -> R<Mass> {
+    props_in(st, root, root)
+}
+
+/// `props` of a part of a body (a face), worked out about the body's reference point: what is
+/// worked out for its faces one by one serves the whole then, and the other way round.
+pub fn props_in(st: &Store, root: S, body: S) -> R<Mass> {
     st.chk(root, None)?;
+    st.chk(body, None)?;
     let faces = face_uses(st, root);
-    // reference point: first vertex (reduces cancellation for models far from the origin)
-    let c0 = st.explore(root, Kind::Vertex).first().map(|v| st.v[v.i()].p).unwrap_or([0.0; 3]);
+    let c0 = reference(st, body)?;
     let mut a: Acc = [0.0; 14];
     for f in faces {
-        face(st, f, c0, &mut a, false)?;
+        let own = known_sums(st, f.fwd(), c0)?;
+        for k in 0..14 {
+            // (turned round, a face counts against the volume, its area the same)
+            a[k] += if f.rev() && (1..11).contains(&k) { -own[k] } else { own[k] };
+        }
     }
     let (area, vol) = (a[0], a[1]);
     let ac = if area != 0.0 { [a[11] / area, a[12] / area, a[13] / area] } else { [0.0; 3] };
@@ -294,6 +302,42 @@ pub fn props(st: &Store, root: S) -> R<Mass> {
         center = add(c0, ac);
     }
     Ok(Mass { area, volume: vol, center, inertia, area_center: add(c0, ac) })
+}
+
+/// The point integrals over a shape are taken about: near it (less cancellation for models far
+/// from the origin), for a body on a coarse grid: after a change to a part of it, the same again.
+fn reference(st: &Store, shape: S) -> R<V3> {
+    if shape.kind() == Kind::Face {
+        return Ok(st.explore(shape, Kind::Vertex).first().map(|v| st.v[v.i()].p).unwrap_or([0.0; 3]));
+    }
+    if let Some((_, c)) = st.known.borrow().about.filter(|x| x.0 == shape) {
+        return Ok(c);
+    }
+    let b = bbox(st, shape)?;
+    let size = diagonal(&b);
+    let mut step = 1.0;
+    while step < 0.25 * size {
+        step *= 2.0;
+    }
+    while step > 0.5 * size && step > 1e-9 {
+        step *= 0.5;
+    }
+    let c = [0, 1, 2].map(|k| step * round(0.5 * (b[k] + b[k + 3]) / step));
+    st.known.borrow_mut().about = Some((shape, c));
+    Ok(c)
+}
+
+/// The integrals over a face about point c0, worked out once.
+fn known_sums(st: &Store, f: S, c0: V3) -> R<Acc> {
+    if let Some((c, a)) = st.known.borrow().sums.get(f.i()).copied().flatten() {
+        if c == c0 {
+            return Ok(a);
+        }
+    }
+    let mut a: Acc = [0.0; 14];
+    face(st, f, c0, &mut a, false)?;
+    Known::note(&mut st.known.borrow_mut().sums, st.f.len(), f.i(), (c0, a));
+    Ok(a)
 }
 
 /// Signed volume only.
@@ -388,21 +432,69 @@ pub fn winding_uv(loops: &[Vec<V2>], p: V2) -> i32 {
 
 // ------------------------------------------------------------------ bounding boxes
 
-fn grow(b: &mut [f64; 6], p: V3) {
+fn grow(b: &mut Box3, p: V3) {
     for k in 0..3 {
         b[k] = min(b[k], p[k]);
         b[k + 3] = max(b[k + 3], p[k]);
     }
 }
 
-/// Extremes of an edge's curve along each axis inside its range.
-pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
+/// The box of the control points that shape a B-spline over a parameter range (one range a
+/// direction): the curve or surface lies inside it. None where a weight is not positive, or the
+/// range goes past the spline's ends.
+pub fn net_box(g: &Geo, h: &crate::geom::Nurbs, range: [[f64; 2]; 2]) -> Option<Box3> {
+    let used = |d: usize| {
+        let (o, nk) = if d == 0 { h.knots_u() } else { h.knots_v() };
+        let (n, p) = (h.n[d] as usize, h.deg[d] as usize);
+        let at = |t: f64| eval::span(&g.reals[o..o + nk], n, p, t);
+        if nk == 0 { 0..1 } else { at(range[d][0]) - p..at(range[d][1]) + 1 }
+    };
+    for d in 0..if h.nk(1) == 0 { 1 } else { 2 } {
+        let own = g.domain(h, d);
+        let slack = 1e-9 * (own[1] - own[0]);
+        if range[d][0] < own[0] - slack || range[d][1] > own[1] + slack {
+            return None;
+        }
+    }
+    let mut b = NO_BOX;
+    for i in used(0) {
+        for j in used(1) {
+            let k = i * h.n[1] as usize + j;
+            let w = if h.rational { g.reals[h.weights() + k] } else { 1.0 };
+            if !(w > 0.0) {
+                return None;
+            }
+            let c = h.cps() + 3 * k;
+            grow(&mut b, [g.reals[c], g.reals[c + 1], g.reals[c + 2]]);
+        }
+    }
+    Some(b)
+}
+
+/// The axes along which something inside box `outer` (None: anywhere) could reach out of box b.
+fn axes_open(b: &Box3, outer: Option<Box3>) -> [bool; 3] {
+    outer.map_or([true; 3], |o| [0, 1, 2].map(|k| o[k] < b[k] || o[k + 3] > b[k + 3]))
+}
+
+/// Grows box b by edge e: its ends, and the extremes of its curve along each axis.
+pub fn edge_box(st: &Store, e: S, b: &mut Box3) {
+    let known = st.known.borrow().edge_boxes.get(e.i()).copied().flatten();
+    let own = known.unwrap_or_else(|| {
+        let own = find_edge_box(st, e);
+        Known::note(&mut st.known.borrow_mut().edge_boxes, st.e.len(), e.i(), own);
+        own
+    });
+    *b = with_box(b, &own);
+}
+
+fn find_edge_box(st: &Store, e: S) -> Box3 {
+    let mut b = NO_BOX;
     let ed = &st.e[e.i()];
     for v in ed.v {
-        grow(b, st.v[v as usize].p);
+        grow(&mut b, st.v[v as usize].p);
     }
     if ed.c == NONE {
-        return;
+        return b;
     }
     let g = &st.g;
     let [t0, t1] = ed.t;
@@ -415,47 +507,65 @@ pub fn edge_box(st: &Store, e: S, b: &mut [f64; 6]) {
                 for j in -4..4 + 1 {
                     let t = base + PI * j as f64;
                     if t > t0 && t < t1 {
-                        grow(b, eval::curve_pt(g, ed.c, t));
+                        grow(&mut b, eval::curve_pt(g, ed.c, t));
                     }
                 }
             }
         }
-        Curve::Nurbs(_) => {
-            let n = 64;
-            for k in 0..3 {
-                let mut prev = eval::curve(g, ed.c, t0).d1[k];
-                for i in 1..n + 1 {
-                    let t = t0 + (t1 - t0) * i as f64 / n as f64;
-                    let d = eval::curve(g, ed.c, t).d1[k];
+        Curve::Nurbs(h) => {
+            let open = axes_open(&b, net_box(g, h, [[t0, t1], [0.0; 2]]));
+            if open == [false; 3] {
+                return b;
+            }
+            const N: usize = 64;
+            let at = |i: usize| t0 + (t1 - t0) * i as f64 / N as f64;
+            let mut prev = eval::curve(g, ed.c, t0).d1;
+            for i in 1..N + 1 {
+                let c = eval::curve(g, ed.c, at(i));
+                for k in (0..3).filter(|&k| open[k]) {
+                    let d = c.d1[k];
                     if d == 0.0 {
                         // a sample on the root itself (a symmetric curve's middle): no sign
                         // change either side of it, but the extreme is here
-                        grow(b, eval::curve_pt(g, ed.c, t));
-                    } else if prev * d < 0.0 {
-                        // bisect + Newton on the derivative's root
-                        let (mut lo, mut hi) = (t - (t1 - t0) / n as f64, t);
+                        grow(&mut b, c.p);
+                    } else if prev[k] * d < 0.0 {
+                        let (mut lo, mut hi) = (at(i - 1), at(i));
                         for _ in 0..60 {
                             let m = 0.5 * (lo + hi);
                             let dm = eval::curve(g, ed.c, m).d1[k];
-                            if (dm < 0.0) == (prev < 0.0) { lo = m } else { hi = m }
+                            if (dm < 0.0) == (prev[k] < 0.0) { lo = m } else { hi = m }
                         }
-                        grow(b, eval::curve_pt(g, ed.c, 0.5 * (lo + hi)));
+                        grow(&mut b, eval::curve_pt(g, ed.c, 0.5 * (lo + hi)));
                     }
                     if d != 0.0 {
-                        prev = d;
+                        prev[k] = d;
                     }
                 }
             }
         }
     }
+    b
 }
 
-/// Interior critical points of each coordinate on curved faces.
-fn face_box(st: &Store, f: S, b: &mut [f64; 6]) -> R<()> {
+/// The box of a face: its boundary's, and the critical points of each coordinate inside it.
+fn face_box(st: &Store, f: S) -> R<Box3> {
+    if let Some(b) = st.known.borrow().face_boxes.get(f.i()).copied().flatten() {
+        return Ok(b);
+    }
+    let b = find_face_box(st, f)?;
+    Known::note(&mut st.known.borrow_mut().face_boxes, st.f.len(), f.i(), b);
+    Ok(b)
+}
+
+fn find_face_box(st: &Store, f: S) -> R<Box3> {
+    let mut b = NO_BOX;
+    for e in st.explore(f, Kind::Edge) {
+        edge_box(st, e, &mut b);
+    }
     let s = st.f[f.i()].s;
     let g = &st.g;
     if matches!(g.surfs[s as usize], Surf::Plane { .. } | Surf::Cyl { .. } | Surf::Cone { .. } | Surf::Extrusion { .. }) {
-        return Ok(()); // ruled: extremes lie on the boundary
+        return Ok(b); // ruled: extremes lie on the boundary
     }
     let loops = uv_loops(st, f, 4)?;
     let mut r = [INF, -INF, INF, -INF];
@@ -464,14 +574,25 @@ fn face_box(st: &Store, f: S, b: &mut [f64; 6]) -> R<()> {
             r = [min(r[0], p[0]), max(r[1], p[0]), min(r[2], p[1]), max(r[3], p[1])];
         }
     }
+    let net = match &g.surfs[s as usize] {
+        Surf::Nurbs(h) => net_box(g, h, [[r[0], r[1]], [r[2], r[3]]]),
+        _ => None,
+    };
     const N: usize = 6;
-    for k in 0..3 {
-        for i in 0..N {
-            for j in 0..N {
-                let (mut u, mut v) = (r[0] + (r[1] - r[0]) * (i as f64 + 0.5) / N as f64, r[2] + (r[3] - r[2]) * (j as f64 + 0.5) / N as f64);
+    let (wu, wv) = (r[1] - r[0], r[3] - r[2]);
+    for i in 0..N {
+        for j in 0..N {
+            let seed = [r[0] + wu * (i as f64 + 0.5) / N as f64, r[2] + wv * (j as f64 + 0.5) / N as f64];
+            let open = axes_open(&b, net);
+            if open == [false; 3] {
+                return Ok(b);
+            }
+            let first = eval::surf(g, s, seed[0], seed[1]);
+            for k in (0..3).filter(|&k| open[k]) {
+                let [mut u, mut v] = seed;
+                let mut e = first;
                 let mut ok = false;
                 for _ in 0..30 {
-                    let e = eval::surf(g, s, u, v);
                     let (gu, gv) = (e.su[k], e.sv[k]);
                     let (a, bb, c) = (e.suu[k], e.suv[k], e.svv[k]);
                     let det = a * c - bb * bb;
@@ -486,20 +607,28 @@ fn face_box(st: &Store, f: S, b: &mut [f64; 6]) -> R<()> {
                         ok = true;
                         break;
                     }
+                    // far off the face: another seed finds what there is
+                    if u < r[0] - wu || u > r[1] + wu || v < r[2] - wv || v > r[3] + wv {
+                        break;
+                    }
+                    e = eval::surf(g, s, u, v);
                 }
                 if ok && u >= r[0] && u <= r[1] && v >= r[2] && v <= r[3] && inside_uv(&loops, [u, v]) {
-                    grow(b, eval::point(g, s, u, v));
+                    grow(&mut b, eval::point(g, s, u, v));
                 }
             }
         }
     }
-    Ok(())
+    Ok(b)
 }
 
 /// Tight axis-aligned box [xmin, ymin, zmin, xmax, ymax, zmax] on exact geometry.
-pub fn bbox(st: &Store, root: S) -> R<[f64; 6]> {
+pub fn bbox(st: &Store, root: S) -> R<Box3> {
     st.chk(root, None)?;
-    let mut b = [INF, INF, INF, -INF, -INF, -INF];
+    if root.kind() == Kind::Face {
+        return face_box(st, root);
+    }
+    let mut b = NO_BOX;
     for v in st.explore(root, Kind::Vertex) {
         grow(&mut b, st.v[v.i()].p);
     }
@@ -507,7 +636,7 @@ pub fn bbox(st: &Store, root: S) -> R<[f64; 6]> {
         edge_box(st, e, &mut b);
     }
     for f in st.explore(root, Kind::Face) {
-        face_box(st, f, &mut b)?;
+        b = with_box(&b, &face_box(st, f)?);
     }
     Ok(b)
 }

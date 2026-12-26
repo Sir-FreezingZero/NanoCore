@@ -26,7 +26,41 @@ impl FInfo {
         if isect::implicit(&st.g, self.s, o).is_some() {
             return isect::line_surf(&st.g, o, d, t0, t1, self.s, tol);
         }
-        self.patches.get_or_init(|| Patches::new(&st.g, self.s, &self.uvb)).line(&st.g, o, d, t0, t1, tol)
+        self.net(&st.g).line(&st.g, o, d, t0, t1, tol)
+    }
+
+    fn net(&self, g: &Geo) -> &Patches {
+        self.patches.get_or_init(|| Patches::new(g, self.s, &self.uvb))
+    }
+
+    /// The parameter box the face's sections within a 3D box are looked for in: its own, a
+    /// little larger, and of a surface that curves both ways only what can come into the 3D
+    /// box. None if nothing of the face does.
+    pub(super) fn search_box(&self, g: &Geo, bounds: &Box3) -> Option<[f64; 4]> {
+        let mut r = self.uvb;
+        for k in 0..2 {
+            let (lo, hi) = (self.uvb[2 * k], self.uvb[2 * k + 1]);
+            let m = 0.02 * (hi - lo) + 1e-9;
+            (r[2 * k], r[2 * k + 1]) = (lo - m, hi + m);
+            if self.per[k] > 0.0 && r[2 * k + 1] - r[2 * k] > self.per[k] {
+                r[2 * k + 1] = r[2 * k] + self.per[k];
+            }
+            // a NURBS is not extrapolated past its domain (the extension is not the surface, and
+            // its distance function clamps there)
+            if let Surf::Nurbs(h) = &g.surfs[self.s as usize] {
+                if h.closed & (1 << k) == 0 {
+                    let d = g.domain(h, k);
+                    (r[2 * k], r[2 * k + 1]) = (r[2 * k].max(d[0]), r[2 * k + 1].min(d[1]));
+                }
+            }
+        }
+        if matches!(g.surfs[self.s as usize], Surf::Nurbs(_) | Surf::Revolution { .. } | Surf::Offset { .. }) {
+            let near = self.net(g).within(bounds)?;
+            for k in 0..2 {
+                (r[2 * k], r[2 * k + 1]) = (max(r[2 * k], near[2 * k]), min(r[2 * k + 1], near[2 * k + 1]));
+            }
+        }
+        Some(r)
     }
 }
 
@@ -39,8 +73,11 @@ pub fn finfo(st: &Store, f: S, owner: u32, tol: f64) -> R<FInfo> {
             uvb = [min(uvb[0], p[0]), max(uvb[1], p[0]), min(uvb[2], p[1]), max(uvb[3], p[1])];
         }
     }
-    let b3 = widened(&mass::bbox(st, f)?, tol + st.f[f.i()].tol);
-    let eb = st.explore(f, Kind::Edge).into_iter().map(|e| (e, widened(&edge_box(st, e), tol + st.e[e.i()].tol))).collect();
+    let edges = st.explore(f, Kind::Edge);
+    // (the box is that of the edges, and the surface runs up to their tolerance beside them)
+    let loose = edges.iter().fold(st.f[f.i()].tol, |t, e| max(t, st.e[e.i()].tol));
+    let b3 = widened(&mass::bbox(st, f)?, tol + loose);
+    let eb = edges.into_iter().map(|e| (e, widened(&edge_box(st, e), tol + st.e[e.i()].tol))).collect();
     Ok(FInfo { f, owner, s, loops, uvb, b3, per: eval::periods(&st.g, s), eb, patches: OnceCell::new() })
 }
 
@@ -57,16 +94,6 @@ pub(super) fn edge_box(st: &Store, e: S) -> Box3 {
     let mut b = NO_BOX;
     mass::edge_box(st, e, &mut b);
     b
-}
-
-/// Distance from p to a box (0 inside).
-fn box_dist(b: &[f64; 6], p: V3) -> f64 {
-    let mut s = 0.0;
-    for k in 0..3 {
-        let e = max(max(b[k] - p[k], p[k] - b[k + 3]), 0.0);
-        s += e * e;
-    }
-    sqrt(s)
 }
 
 pub(super) fn boxes_meet(a: &[f64; 6], b: &[f64; 6]) -> bool {
@@ -222,6 +249,11 @@ fn in_poly(fi: &FInfo, uv: V2) -> bool {
             let mut du = b[k] - l[i][k];
             du -= per * round(du / per);
             b[k] = a[k] + du;
+            // (the last one ends exactly where the first began, whole turns away: rounding must
+            // leave no gap for a point to fall through)
+            if i + 1 == l.len() {
+                b[k] = l[0][k] + per * round((b[k] - l[0][k]) / per);
+            }
             let (lo, hi) = if a[k] < b[k] { (a[k], b[k]) } else { (b[k], a[k]) };
             if hi > lo {
                 // the copy of the point within [lo, hi)

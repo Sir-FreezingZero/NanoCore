@@ -2302,3 +2302,63 @@ a loft from a hexagon to a square pairs its sides differently (0.3%).
   - one bad cell no longer costs all the others (`boolean::closed`).
   Sweep: 640 of 1,117 (637). Still refused: neighbours whose own surface ends at the gap. Several
   free-form grooves removed at once can leave lines where the pieces meet.
+
+## Working on imported parts (26 December 2026)
+
+The user: extruding from and deleting faces of a STEP part is very slow in Nanocore and often
+fails, and Open Cascade does it with ease. True: an extrude on a part of 302 faces took 13 to
+24 s, one on another never ended. 211 real files (public projects, no part of this repository)
+were opened, and extruded from, cut into and rid of faces one by one.
+
+**What was slow**
+- Exact boxes were found again at every question: 16 s of a step. `Store::known` keeps the boxes
+  of edges and faces and the integrals of faces (`topo::Known`); changes and `rollback` forget.
+- A face's integrals were taken about its own point, a body's about another, so they were worked
+  out twice. `mass::props_in(face, body)` takes the body's (JS: `massProperties(face, body)`), a
+  point on a coarse grid, which stays when a part of the body changes.
+- B-splines: basis tables as big as the degree needs (`LOW`), and for integrals the controls are
+  summed up across an iso line once (`eval::Row`).
+- Section tracing crept where faces share no more than a corner; edges were tried against far
+  spline faces along their whole length (`curve_surf_in`, `FInfo::search_box`); every corner was
+  projected on every fitted section (`piece_boxes`: 15.7 s -> 1.2 s on one part).
+- A curve on a surface (pcurve) for an edge lying 5e-4 off its surface, as loose files have, was refined to 2,048
+  samples for a tolerance out of reach, each looked for all over the surface: refining ends when
+  twice the samples do not halve the distance.
+- For every edge near a spline face its ends, and every corner in the band of a grazing hit, were
+  looked for all over the surface: 15 s of a cut of 16 s. `edge_through` asks the box first, and
+  starts at the hit.
+- A failed try of `removeFaces` left its geometry until the end: out of memory once. Rolled back.
+  Chains of slits were pruned one at a time from the start (`without_slits`).
+
+**What failed**
+- Files keep edges and corners to 1e-3 or worse. The Boolean merged two corners of one body
+  nearer than that, and a short edge was gone and its faces open. Vertices and edges of one
+  argument stay apart now, unless they are at one place (a side shrunk to nothing is one).
+  A crossing found beside a corner is the corner (`settle`).
+- A body with a fault the file came with could not be worked on: `closed` counts new faults only.
+- A wall extruded along the edge of a face often runs along the next face, off it by the file's
+  looseness: two faces nearly in each other. `build::extrude_from(…, body)` makes such walls on
+  the neighbour's own surface (`build/along.rs`; JS: `extrude(face, vector, body)`).
+
+**Deleting faces**
+- Two neighbours tangent to each other were traced, extension against face (the removed faces'
+  own tangent contacts were spared already): fragments, right by luck. Spared too: on the block
+  with two crossing bores all six fillets heal (were five), in 0.03 s (were up to 0.9 s).
+- Extended neighbours nearly all cross each other. The side of a gear or a plate full of holes
+  took minutes or did not end, and never healed. `Limit` now: more than 200 surfaces, or 2,500
+  curves between them. Of 2,120 single faces of 105 real parts those that heal need up to 130
+  surfaces and 1,000 curves. A try that can only repeat the one before is left out.
+
+**Results** (native, 26 December)
+- Extruding from every flat face of the real parts, joined and cut: 102 of 2,722 failed or came
+  out wrong, then 62 of 2,642; 0.045 s a step. Not looked into yet: what the 62 have in common (nearly
+  all end in `NotClosed`).
+- Single faces removed: 623 of 2,120 have a healing. Most of the rest are outer faces of the
+  part.
+
+**Lessons**
+- A rule for loose files (corners of one body are never one) broke exact ones, where two corners
+  of a patch are one point. Both cases belong in a rule's test.
+- Changes that only shift a grid can turn a fit of luck: `f22_141` (a fillet on a torus cut by a
+  cone) is refused now. c101_114's chamfer, `c1_201`, `c1_295` and `f22_38`, refused before, work.
+- Rounding puts a quadrature point a hair outside its own interval: `Row` clamps its span.

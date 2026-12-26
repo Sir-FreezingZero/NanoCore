@@ -80,6 +80,12 @@ struct Section {
     bounds: [f64; 6],
 }
 
+/// The most curves faces may divide each other along for `Op::Cells`. Extended surfaces nearly all
+/// cross each other, and the cells they make grow with the cube of their number: the side of a
+/// gear, a plate full of holes. (Of the faces of a hundred real parts those that could be removed
+/// needed up to 1000; past 3000 none could, after minutes.)
+const MOST_CELL_CURVES: usize = 2500;
+
 struct Pipeline<'a> {
     st: &'a mut Store,
     tol: f64,
@@ -87,6 +93,8 @@ struct Pipeline<'a> {
     faces: Tab<FInfo>,
     /// vertex pool: (point, vertex index); `canon` maps original vertices
     pool: Vec<(V3, u32)>,
+    /// how many of those are the arguments' own (they come first)
+    own: usize,
     canon: IdMap,
     /// edge index -> slot in `edges`, `splits` and `epieces`
     eslot: IdMap,
@@ -117,6 +125,8 @@ struct Pipeline<'a> {
     /// only along edges they share, where they are tangent: those edges are their
     /// intersection, imprinted by the edge/face stage)
     skip: Vec<(usize, usize)>,
+    /// more face/face curves than this are refused (`MOST_CELL_CURVES`)
+    most: usize,
 }
 
 impl Pipeline<'_> {
@@ -144,21 +154,29 @@ impl Pipeline<'_> {
 
     pub(super) fn init(&mut self) -> R<()> {
         for (k, &a) in self.args.clone().iter().enumerate() {
+            // (an argument's vertices are looked for among those of the arguments before it:
+            // two of its own are two, or a short edge would vanish and leave its faces open;
+            // but at one point, as where the side of a surface shrinks to nothing, they are one)
+            let others = self.pool.len();
+            let mut taken: Vec<u32> = Vec::new();
             self.faces.extend(finfos(self.st, a, k as u32, self.tol)?);
             for &v in &self.st.explore(a, Kind::Vertex) {
                 let p = self.st.v[v.i()].p;
                 let c = {
                     let mut found = NONE;
-                    for &(q, w) in &self.pool {
-                        if dist(p, q) <= self.tol + self.st.v[w as usize].tol + self.st.v[v.i()].tol {
-                            found = w;
-                            break;
+                    let mut nearest = f64::INFINITY;
+                    for (i, &(q, w)) in self.pool.iter().enumerate() {
+                        let d = dist(p, q);
+                        let reach = if i >= others || taken.contains(&w) { self.st.tol.lin } else { self.tol + self.st.v[w as usize].tol + self.st.v[v.i()].tol };
+                        if d < nearest && d <= reach {
+                            (found, nearest) = (w, d);
                         }
                     }
                     if found == NONE {
                         self.pool.push((p, v.idx()));
                         v.idx()
                     } else {
+                        taken.push(found);
                         let d = dist(p, self.st.v[found as usize].p) + self.st.v[v.i()].tol;
                         crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, found), d * 1.01);
                         found
@@ -174,6 +192,7 @@ impl Pipeline<'_> {
                 }
             }
         }
+        self.own = self.pool.len();
         self.inner = Tab((0..self.faces.len()).map(|_| Vec::new()).collect());
         Ok(())
     }
@@ -266,6 +285,7 @@ pub fn boolean_skip(st: &mut Store, op: Op, args: &[S], fuzzy: f64, skip: &[(usi
         args: args.to_vec(),
         faces: Tab::default(),
         pool: Vec::new(),
+        own: 0,
         canon: IdMap::new(64),
         eslot: IdMap::new(64),
         edges: Tab::default(),
@@ -282,6 +302,7 @@ pub fn boolean_skip(st: &mut Store, op: Op, args: &[S], fuzzy: f64, skip: &[(usi
         torn: false,
         op: record,
         skip: skip.to_vec(),
+        most: if op == Op::Cells { MOST_CELL_CURVES } else { usize::MAX },
     };
     match pipeline.run(op).and_then(|r| closed(st, op, args, r)) {
         Ok(r) => {
@@ -300,13 +321,19 @@ pub fn boolean_skip(st: &mut Store, op: Op, args: &[S], fuzzy: f64, skip: &[(usi
 /// A result whose shells are not closed (free, non-manifold or misoriented edges) is never
 /// handed out: the operation fails cleanly instead. Of cells (they share their faces) each is
 /// taken on its own, and those that are not good are left out: one that touches itself along
-/// an edge is no reason to lose the others.
+/// an edge is no reason to lose the others. (A fault that an argument came with, as files
+/// have, is not the operation's: an edge just as wrong there does not count.)
 fn closed(st: &mut Store, op: Op, args: &[S], result: S) -> R<S> {
     let open = op == Op::Imprint && st.explore(args[0], Kind::Solid).is_empty();
     let fault = |st: &Store, x: S| {
         let report = st.check(x);
         let bad = !cfg!(feature = "debug") && ((report.free_edges > 0 && !open) || report.nonmanifold_edges > 0 || report.bad_orientation > 0);
-        bad.then(|| report.first.unwrap_or(Error::new(Code::NotClosed, x.0, 0.0)))
+        if !bad {
+            return None;
+        }
+        let known: Vec<u32> = args.iter().flat_map(|a| st.wrong_edges(*a)).collect();
+        let new = st.wrong_edges(x).into_iter().find(|e| !known.contains(e))?;
+        Some(report.first.filter(|e| e.entity() == new).unwrap_or(Error::new(Code::NotClosed, S::new(Kind::Edge, new).0, 0.0)))
     };
     if op != Op::Cells {
         return fault(st, result).map_or(Ok(result), Err);

@@ -23,6 +23,9 @@ The list to pick from when looking for the next task. Core = 3D modelling only.
    line and should hand it to the Boolean.
 
 ## Done
+- 26 December 2026: working on imported parts: extruding from, cutting into and deleting faces of
+  real STEP files many times faster, and failing far less (see "Working on imported parts" in
+  NOTES.md).
 - 24 December 2026: in NanoCAD beside Open Cascade, every feature; shells checked against the
   wall's definition; sweeps round corners, lofts of unlike sections.
 - 23 December 2026: real models from public projects (205 files, 2,974 solids): silently wrong

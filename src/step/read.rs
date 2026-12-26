@@ -148,21 +148,29 @@ impl<'a, 'b> Reader<'a, 'b> {
         None
     }
 
+    /// The unit of angles where a file names none: radians, unless a cone's half angle, which
+    /// is less than a right one, says that they are degrees.
+    fn unnamed_angle(&self) -> f64 {
+        let p = self.p;
+        let steep = p.ents.iter().any(|e| p.name(e) == b"CONICAL_SURFACE" && p.args(e).get(3).is_some_and(|x| p.num(x) >= HALF_PI));
+        if steep { PI / 180.0 } else { 1.0 }
+    }
+
     fn set_units(&mut self, ctx: u32) {
-        let (mut l, mut a) = (1.0, 1.0);
+        let (mut l, mut a) = (1.0, None);
         if let Some(e) = self.p.get(ctx) {
             if let Some(g) = self.p.part(e, b"GLOBAL_UNIT_ASSIGNED_CONTEXT") {
                 for u in self.list(&g[0]) {
                     match self.unit(self.p.rf(u), 0) {
                         Some((0, f)) => l = f,
-                        Some((1, f)) => a = f,
+                        Some((1, f)) => a = Some(f),
                         _ => {}
                     }
                 }
             }
         }
         self.len = l;
-        self.ang = a;
+        self.ang = a.unwrap_or_else(|| self.unnamed_angle());
         // GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(x), unit, ..)))
         self.uncert = 0.0;
         if let Some(e) = self.p.get(ctx) {
@@ -1076,6 +1084,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 continue;
             }
             self.st.v[v as usize].p = p;
+            self.st.forget(0, 0);
             self.st.v[v as usize].tol = 0.0;
             for &(_, e, k) in uses {
                 let ed = self.st.e[e as usize];
@@ -1712,6 +1721,7 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     /// Whole-file import: a single shape (solid/shell) or a compound of placed parts.
     pub fn run(&mut self) -> R<S> {
+        self.ang = self.unnamed_angle();
         let p = self.p;
         // representations and their relationships
         let is_rep = |n: &[u8]| n.ends_with(b"SHAPE_REPRESENTATION");

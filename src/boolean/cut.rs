@@ -24,17 +24,21 @@ impl Pipeline<'_> {
     }
 
     /// The registered piece with ends v and midpoint m, if there is one, and whether it runs
-    /// the way of the direction dm there.
-    pub(super) fn piece_lookup(&self, v: [u32; 2], m: V3, dm: V3) -> Option<(u32, bool)> {
+    /// the way of the direction dm there. One of argument `own` only where it is the very same
+    /// place: two edges of one argument are two, however thin the face between them.
+    pub(super) fn piece_lookup(&self, v: [u32; 2], m: V3, dm: V3, own: u32) -> Option<(u32, bool)> {
         let key = key(v);
         let mut i = self.pkeys.partition_point(|x| x.0 < key);
         while i < self.pkeys.len() && self.pkeys[i].0 == key {
             let pid = self.pkeys[i].1;
+            i += 1;
+            let src = self.eslot.get(self.pieces[pid as usize].src);
+            let twin = own != NONE && src.is_some_and(|x| self.edges[x as usize].1 == own);
             let ed = self.st.e[self.pieces[pid as usize].e.i()];
-            if ed.c != NONE && eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], m).1 <= 10.0 * self.tol + ed.tol {
+            let reach = if twin { self.st.tol.lin } else { 10.0 * self.tol + ed.tol };
+            if ed.c != NONE && eval::project_curve(&self.st.g, ed.c, ed.t[0], ed.t[1], m).1 <= reach {
                 return Some((pid, self.same_dir(pid, v, m, dm)));
             }
-            i += 1;
         }
         None
     }
@@ -54,10 +58,35 @@ impl Pipeline<'_> {
         dot(if pe.rev() { scale(d, -1.0) } else { d }, dm) >= 0.0
     }
 
+    /// The arguments' own vertices (the first `own` of the pool) take the place of vertices
+    /// found beside them, nearer than the two are known to: with loose edges a crossing next to
+    /// a corner is the corner, and a piece from one to the other would be no edge at all.
+    fn settle(&mut self, own: usize) {
+        let mut moved = IdMap::new(16);
+        for k in own..self.pool.len() {
+            let (p, v) = self.pool[k];
+            let near = |x: &&(V3, u32)| dist(p, x.0) <= self.st.v[v as usize].tol + self.st.v[x.1 as usize].tol;
+            let nearest = self.pool[..own].iter().filter(near).fold(None, |b: Option<(f64, u32)>, x| {
+                let d = dist(p, x.0);
+                if b.is_some_and(|b| b.0 <= d) { b } else { Some((d, x.1)) }
+            });
+            if let Some((d, w)) = nearest {
+                crate::pcurve::raise_vtol(self.st, S::new(Kind::Vertex, w), d * 1.01);
+                moved.insert(v, w);
+            }
+        }
+        let now = |v: &mut u32| if let Some(w) = moved.get(*v) { *v = w };
+        self.pool.retain(|x| moved.get(x.1).is_none());
+        self.splits.iter_mut().flatten().for_each(|x| now(&mut x.1));
+        self.hits.iter_mut().for_each(|x| now(&mut x.2));
+        self.pending.iter_mut().flat_map(|x| &mut x.crossings).for_each(|x| now(&mut x.1));
+    }
+
     pub(super) fn cut_edges(&mut self) -> R<()> {
+        self.settle(self.own);
         self.epieces = Tab((0..self.edges.len()).map(|_| Vec::new()).collect());
         for slot in 0..self.edges.len() {
-            let (e, _) = self.edges[slot];
+            let (e, own) = self.edges[slot];
             let ed = self.st.e[e.i()];
             let (v0, v1) = (self.cv(ed.v[0]), self.cv(ed.v[1]));
             if ed.c == NONE {
@@ -105,7 +134,7 @@ impl Pipeline<'_> {
                     continue;
                 }
                 let m = eval::curve_pt(&self.st.g, ed.c, 0.5 * (ta + tb));
-                let (pid, same) = match self.piece_lookup([va, vb], m, eval::curve(&self.st.g, ed.c, 0.5 * (ta + tb)).d1) {
+                let (pid, same) = match self.piece_lookup([va, vb], m, eval::curve(&self.st.g, ed.c, 0.5 * (ta + tb)).d1, own) {
                     Some(known) => known,
                     None if unchanged => (self.new_piece(e, [va, vb], e.idx()), true),
                     None => {
@@ -213,8 +242,10 @@ impl Pipeline<'_> {
         let (ba, bb) = (&self.faces[a].b3, &self.faces[b].b3);
         let reach = |v: u32| 10.0 * self.tol + self.st.v[v as usize].tol;
         let near = |p: V3, m: f64| (0..3).all(|k| p[k] >= ba[k].max(bb[k]) - m && p[k] <= ba[k + 3].min(bb[k + 3]) + m);
+        // (so are points away from a spline: outside the boxes of its pieces' control points)
+        let boxes = isect::piece_boxes(&self.st.g, br.c, br.t);
         let on_branch = |p: V3, v: u32| {
-            if !near(p, reach(v)) {
+            if !near(p, reach(v)) || !boxes.as_ref().is_none_or(|b| b.iter().any(|b| box_dist(b, p) <= reach(v))) {
                 return None;
             }
             let (t, d) = eval::project_curve(&self.st.g, br.c, br.t[0], br.t[1], p);
@@ -327,7 +358,7 @@ impl Pipeline<'_> {
         if v[0] == NONE {
             v = [self.vtx(eval::curve_pt(&self.st.g, br.c, t[0]))?; 2];
         }
-        let id = match self.piece_lookup(v, middle.p, middle.d1) {
+        let id = match self.piece_lookup(v, middle.p, middle.d1, NONE) {
             Some((id, _)) => id,
             None => {
                 let [sa, sb] = faces.map(|x| self.faces[x].s);

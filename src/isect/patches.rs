@@ -1,6 +1,7 @@
 //! A free-form surface as a net of small, nearly flat patches, for lines against it: every
 //! patch a line passes near starts one search for a crossing, so none is missed however the
-//! surface winds (a thread has many turns along one line).
+//! surface winds (a thread has many turns along one line). They also tell which part of the
+//! surface can be inside a box.
 
 use super::*;
 
@@ -45,6 +46,21 @@ impl Patches {
             }
         }
         Patches { s, all }
+    }
+
+    /// The (u, v) box of the patches that come into a 3D box, half a patch wider all round
+    /// (it can lie outside the surface's own box by that much). None if none does.
+    pub fn within(&self, b: &Box3) -> Option<[f64; 4]> {
+        let mut out = [f64::INFINITY, -f64::INFINITY, f64::INFINITY, -f64::INFINITY];
+        for p in &self.all {
+            if box_dist(b, p.centre) <= p.radius {
+                for k in 0..2 {
+                    out[2 * k] = min(out[2 * k], p.uv[k] - 2.0 * p.half[k]);
+                    out[2 * k + 1] = max(out[2 * k + 1], p.uv[k] + 2.0 * p.half[k]);
+                }
+            }
+        }
+        (out[0] <= out[1]).then_some(out)
     }
 
     /// Where the line o + t d (d of unit length), t in [t0, t1], crosses or touches the surface.

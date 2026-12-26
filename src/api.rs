@@ -536,8 +536,8 @@ pub extern "C" fn nk_planar_face(n: u32) -> u32 {
     ret(crate::build::planar_face(k(), &w))
 }
 #[no_mangle]
-pub extern "C" fn nk_extrude(face: u32, x: f64, y: f64, z: f64) -> u32 {
-    guarded(|st| crate::build::extrude(st, S(face), [x, y, z]))
+pub extern "C" fn nk_extrude(face: u32, x: f64, y: f64, z: f64, body: u32) -> u32 {
+    guarded(|st| crate::build::extrude_from(st, S(face), [x, y, z], (body != NONE).then_some(S(body))))
 }
 /// Edge or wire projected onto a shape along a direction: a compound of wires.
 #[no_mangle]
@@ -550,8 +550,8 @@ pub extern "C" fn nk_revolve(face: u32, ox: f64, oy: f64, oz: f64, ax: f64, ay: 
 }
 /// Mass properties to buffer: area, volume, centre(3), inertia(9), area centre(3).
 #[no_mangle]
-pub extern "C" fn nk_mass(root: u32) -> u32 {
-    match crate::mass::props(k(), S(root)) {
+pub extern "C" fn nk_mass(root: u32, body: u32) -> u32 {
+    match crate::mass::props_in(k(), S(root), S(body)) {
         Ok(m) => {
             let mut v = alloc::vec![m.area, m.volume];
             v.extend_from_slice(&m.center);

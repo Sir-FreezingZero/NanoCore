@@ -43,10 +43,10 @@ impl Pipeline<'_> {
             }
             let own = edge_box(self.st, e);
             for face in 0..self.faces.len() {
-                if self.faces[face].owner == owner || !boxes_meet(&own, &self.faces[face].b3) {
+                if self.faces[face].owner == owner || !boxes_near(&own, &self.faces[face].b3, ed.tol) {
                     continue;
                 }
-                if let Some(hits) = isect::curve_surf(&self.st.g, ed.c, ed.t[0], ed.t[1], self.faces[face].s, self.tol + ed.tol) {
+                if let Some(hits) = isect::curve_surf_in(&self.st.g, ed.c, ed.t, self.faces[face].s, self.tol + ed.tol, Some(&self.faces[face].b3)) {
                     self.edge_through(slot, face, hits)?;
                     continue;
                 }
@@ -108,6 +108,10 @@ impl Pipeline<'_> {
         // end points on the surface (within tolerance) count as hits
         for k in 0..2 {
             let (t, vd) = (ed.t[k], self.st.v[ed.v[k] as usize]);
+            // (away from the face itself they are none of its)
+            if box_dist(&self.faces[face].b3, vd.p) > reach + vd.tol {
+                continue;
+            }
             let mut hint = None;
             if abs(isect::fval(&self.st.g, s, vd.p, &mut hint).0) <= reach + vd.tol && !hits.iter().any(|x| abs(x.t - t) < 1e-9 * (1.0 + abs(t))) {
                 hits.push(isect::Hit { t, p: vd.p, uv: self.st.g.nearest(s, vd.p, hint).0, tangent: false });
@@ -127,8 +131,12 @@ impl Pipeline<'_> {
             let band = isect::band_curve_surf(&self.st.g, ed.c, h.t, s, h.uv, reach);
             let on_edge = |st: &Store, q: V3| eval::project_curve(&st.g, ed.c, ed.t[0], ed.t[1], q);
             let off = |st: &Store, q: V3, vt: f64| -> Option<f64> {
-                let (a, b) = (on_edge(st, q).1, st.g.nearest(s, q, None).1);
-                (a <= reach + vt && b <= tol + vt).then(|| a.max(b))
+                let a = on_edge(st, q).1;
+                if a > reach + vt {
+                    return None;
+                }
+                let b = st.g.nearest(s, q, Some(h.uv)).1;
+                (b <= tol + vt).then(|| a.max(b))
             };
             let (v, known) = self.vtx_meet(h.p, if band.is_finite() { band } else { reach }, &off)?;
             // (known no better than the edge it is on: another crossing found that near is it)
@@ -162,6 +170,9 @@ impl Pipeline<'_> {
                 let (oa, ob) = (self.faces[a].owner as usize, self.faces[b].owner as usize);
                 if oa != ob && boxes_meet(&self.faces[a].b3, &self.faces[b].b3) && !self.skip.contains(&(oa, ob)) && !self.skip.contains(&(ob, oa)) {
                     self.faces_meet(a, b)?;
+                    if self.pending.len() > self.most {
+                        return fail(Code::Limit, NONE, self.pending.len() as f64);
+                    }
                 }
             }
         }
@@ -188,8 +199,12 @@ impl Pipeline<'_> {
                 bounds[k + 3] = max(bounds[k + 3], p[k] + self.tol);
             }
         }
+        // (what they share is no more than a point: a corner, which the edges found)
+        if diagonal(&bounds) <= 4.0 * self.tol {
+            return Ok(());
+        }
         let (sa, sb) = (fa.s, fb.s);
-        let (ba, bb) = (search_box(&self.st.g, fa), search_box(&self.st.g, fb));
+        let (Some(ba), Some(bb)) = (fa.search_box(&self.st.g, &bounds), fb.search_box(&self.st.g, &bounds)) else { return Ok(()) };
         let Ss::Curves(branches) = isect::surf_surf_at(&mut self.st.g, sa, ba, sb, bb, &bounds, self.tol, &known)? else { return Ok(()) };
         // branches crossing each other (e.g. the two ellipses of equal cylinders)
         let mut crossings: Vec<Vec<(f64, u32)>> = branches.iter().map(|_| Vec::new()).collect();
@@ -236,7 +251,7 @@ impl Pipeline<'_> {
                 if fc.owner == self.faces[a].owner || fc.owner == self.faces[b].owner || !boxes_meet(&bounds, &fc.b3) {
                     continue;
                 }
-                let Some(hits) = isect::curve_surf(&self.st.g, br.c, br.t[0], br.t[1], fc.s, self.tol) else { continue };
+                let Some(hits) = isect::curve_surf_in(&self.st.g, br.c, br.t, fc.s, self.tol, Some(&fc.b3)) else { continue };
                 for h in hits {
                     // strictly inside: on a boundary the edge/face hits already did it
                     if [c, a, b].iter().all(|&x| self.point_in(x, h.p, 10.0 * self.tol) == 1) {
@@ -276,26 +291,4 @@ impl Pipeline<'_> {
             }
         }
     }
-}
-
-/// The parameter box a face's sections are looked for in: its own, a little larger.
-fn search_box(g: &Geo, f: &FInfo) -> [f64; 4] {
-    let mut r = f.uvb;
-    for k in 0..2 {
-        let (lo, hi) = (f.uvb[2 * k], f.uvb[2 * k + 1]);
-        let m = 0.02 * (hi - lo) + 1e-9;
-        (r[2 * k], r[2 * k + 1]) = (lo - m, hi + m);
-        if f.per[k] > 0.0 && r[2 * k + 1] - r[2 * k] > f.per[k] {
-            r[2 * k + 1] = r[2 * k] + f.per[k];
-        }
-        // a NURBS is not extrapolated past its domain (the extension is not the surface, and
-        // its distance function clamps there)
-        if let Surf::Nurbs(h) = &g.surfs[f.s as usize] {
-            if h.closed & (1 << k) == 0 {
-                let d = g.domain(h, k);
-                (r[2 * k], r[2 * k + 1]) = (r[2 * k].max(d[0]), r[2 * k + 1].min(d[1]));
-            }
-        }
-    }
-    r
 }

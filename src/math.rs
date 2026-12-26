@@ -640,6 +640,16 @@ pub fn widened(b: &Box3, by: f64) -> Box3 {
     [b[0] - by, b[1] - by, b[2] - by, b[3] + by, b[4] + by, b[5] + by]
 }
 
+/// Distance from p to a box (0 inside).
+pub fn box_dist(b: &Box3, p: V3) -> f64 {
+    let mut s = 0.0;
+    for k in 0..3 {
+        let e = max(max(b[k] - p[k], p[k] - b[k + 3]), 0.0);
+        s += e * e;
+    }
+    sqrt(s)
+}
+
 /// The box widened to hold another.
 pub fn with_box(b: &Box3, x: &Box3) -> Box3 {
     [min(b[0], x[0]), min(b[1], x[1]), min(b[2], x[2]), max(b[3], x[3]), max(b[4], x[4]), max(b[5], x[5])]

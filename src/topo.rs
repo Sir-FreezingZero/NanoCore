@@ -187,6 +187,31 @@ pub struct Store {
     /// there were at the latest mark
     pub tlog: Vec<(S, f64)>,
     pub marked: core::cell::Cell<[u32; 2]>,
+    /// boxes and integrals worked out so far (see `mass`)
+    pub known: core::cell::RefCell<Known>,
+}
+
+/// What was worked out about edges and faces, by number, None where not known yet. It is of the
+/// exact geometry, which never changes once made, so it holds until the edge or face is taken
+/// away. (An operation leaves most of a body's faces as they are.)
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    pub edge_boxes: Vec<Option<crate::math::Box3>>,
+    pub face_boxes: Vec<Option<crate::math::Box3>>,
+    /// the integrals over a face, and the point they were taken about
+    pub sums: Vec<Option<(V3, crate::mass::Acc)>>,
+    /// the shape last asked about, and the point its integrals are taken about
+    pub about: Option<(S, V3)>,
+}
+
+impl Known {
+    /// Notes x as number i of a list for things of which there are n.
+    pub fn note<T: Clone>(list: &mut Vec<Option<T>>, n: usize, i: usize, x: T) {
+        if list.len() <= i {
+            list.resize(n, None);
+        }
+        list[i] = Some(x);
+    }
 }
 
 /// Everything an `undo` removed, so `redo` can put it back exactly.
@@ -808,7 +833,29 @@ impl Store {
         true
     }
 
+    /// The edges of a shape's shells that `check` counts as free, non-manifold or used the
+    /// same way twice.
+    pub fn wrong_edges(&self, root: S) -> Vec<u32> {
+        let mut out = Vec::new();
+        for sh in self.explore(root, Kind::Shell) {
+            self.edge_faults(sh, &mut |e, _| out.push(e.idx()));
+        }
+        out
+    }
+
     fn check_shell(&self, sh: S, r: &mut Report) {
+        self.edge_faults(sh, &mut |e, uses| {
+            let code = match uses {
+                1 => { r.free_edges += 1; Code::NotClosed }
+                2 => { r.bad_orientation += 1; Code::Orientation }
+                _ => { r.nonmanifold_edges += 1; Code::NotManifold }
+            };
+            r.note(code, e.0, if uses > 2 { uses as f64 } else { 0.0 });
+        });
+    }
+
+    /// Every edge of a shell not used once each way, and how many uses it has.
+    fn edge_faults(&self, sh: S, found: &mut dyn FnMut(S, u32)) {
         // per edge: [forward uses, reverse uses]
         let edges = self.explore(sh, Kind::Edge);
         let mut slot = IdMap::new(edges.len());
@@ -827,24 +874,10 @@ impl Store {
                 continue;
             }
             let [a, b] = uses[i];
-            match a + b {
-                1 => {
-                    r.free_edges += 1;
-                    r.note(Code::NotClosed, e.0, 0.0);
-                }
-                2 => {
-                    if a != 1 {
-                        r.bad_orientation += 1;
-                        r.note(Code::Orientation, e.0, 0.0);
-                    }
-                }
-                // a pinch: two sides of the solid touching along the edge (a hole tangent
-                // to a wall), two uses each way; closed and oriented (OCCT keeps the same)
-                4 if a == 2 => {}
-                _ => {
-                    r.nonmanifold_edges += 1;
-                    r.note(Code::NotManifold, e.0, (a + b) as f64);
-                }
+            // (two uses each way are a pinch: two sides of the solid touching along the edge,
+            // as a hole tangent to a wall makes; closed and oriented, and OCCT keeps the same)
+            if a != b || a > 2 {
+                found(*e, a + b);
             }
         }
     }
@@ -921,6 +954,7 @@ impl Store {
         }
         let t = |i: usize| m.0[i] as usize;
         self.untol(t(17));
+        self.forget(t(1), t(4));
         self.v.truncate(t(0));
         self.e.truncate(t(1));
         self.pc.truncate(t(2));
@@ -939,6 +973,15 @@ impl Store {
         self.bytes.truncate(t(15));
         self.attrs.truncate(t(16));
         Ok(())
+    }
+
+    /// Forget what is known of all edges and faces from these numbers on.
+    pub fn forget(&mut self, edges: usize, faces: usize) {
+        let known = self.known.get_mut();
+        known.edge_boxes.truncate(edges);
+        known.face_boxes.truncate(faces);
+        known.sums.truncate(faces);
+        known.about = None;
     }
 
     /// Give shape s a name.
@@ -978,6 +1021,7 @@ impl Store {
         let t = |i: usize| m.0[i] as usize;
         let tols = self.tlog[t(17)..].iter().map(|x| (x.0, self.tol_of(x.0))).collect();
         self.untol(t(17));
+        self.forget(t(1), t(4));
         let tail = Tail {
             at: m.0,
             v: self.v.split_off(t(0)),

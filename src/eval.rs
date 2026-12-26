@@ -25,6 +25,12 @@ pub struct SD {
 }
 
 pub const MAXP: usize = 26;
+/// Entries of the basis tables for low degrees (to 7, which nearly every spline is): small
+/// ones, as filling the full ones with zeros takes longer than the sums do.
+const LOW: usize = 8;
+fn is_low(h: &Nurbs) -> bool {
+    h.deg.iter().all(|p| (*p as usize) < LOW)
+}
 
 /// Knot span index i with U[i] <= t < U[i+1], clamped to [p, n-1].
 pub fn span(u: &[f64], n: usize, p: usize, t: f64) -> usize {
@@ -58,12 +64,12 @@ fn qdiv(a: f64, b: f64) -> f64 {
 
 /// Non-zero basis functions of span i and their derivatives up to order `nd` (<= 2):
 /// out[k][r] = k-th derivative of N_{i-p+r, p}(t).
-pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; MAXP]; 3]) {
+pub fn basis<const M: usize>(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; M]; 3]) {
     // rows of the Cox-de Boor triangle, rolling: row d holds N_{i-d+m, d}(t), m = 0..=d;
     // only the last three rows are kept (degree p, p-1, p-2 are all the derivatives need)
     // (each N_{j,d-1}/(U_{j+d}-U_j) is shared by its two neighbours of degree d: one
     // division a term)
-    let mut rows = [[0.0f64; MAXP]; 3];
+    let mut rows = [[0.0f64; M]; 3];
     rows[0][0] = 1.0;
     for d in 1..p + 1 {
         let (c, q) = (d % 3, (d - 1) % 3);
@@ -76,7 +82,7 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
         }
         rows[c][d] = saved;
     }
-    let row = |d: usize| -> &[f64; MAXP] { &rows[d % 3] };
+    let row = |d: usize| -> &[f64; M] { &rows[d % 3] };
     // derivatives from the lower-degree rows: N' and N'' by the standard recurrences,
     // with 0/0 = 0 for repeated knots
     for r in 0..p + 1 {
@@ -93,7 +99,7 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
     // a[m] = N_{i-p+m, p-1} / (U[i-p+m+p] - U[i-p+m]) for m = 0..=p (out of range = 0)
     let pf = p as f64;
     let n1 = |m: isize| -> f64 { if m < 0 || m > (p - 1) as isize { 0.0 } else { row(p - 1)[m as usize] } };
-    let mut a1 = [0.0f64; MAXP + 1];
+    let mut a1 = [0.0f64; M];
     for m in 0..p + 1 {
         let j = i + m - p;
         a1[m] = qdiv(n1(m as isize - 1), u[j + p] - u[j]);
@@ -112,7 +118,7 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
             // first derivatives of degree p-1 functions N_{j,p-1}, j = i-p+1 .. i (offset q = 0..p-1)
             let n2 = |m: isize| -> f64 { if m < 0 || m > (p - 2) as isize { 0.0 } else { row(p - 2)[m as usize] } };
             let q1 = (p - 1) as f64;
-            let mut d1 = [0.0f64; MAXP + 1]; // d1[q] = N'_{i-p+1+q, p-1}
+            let mut d1 = [0.0f64; M]; // d1[q] = N'_{i-p+1+q, p-1}
             for q in 0..p {
                 let j = i + 1 + q - p;
                 let x = qdiv(n2(q as isize - 1), u[j + p - 1] - u[j]);
@@ -132,12 +138,15 @@ pub fn basis(u: &[f64], i: usize, p: usize, t: f64, nd: usize, out: &mut [[f64; 
 /// Homogeneous NURBS curve derivatives: returns (point, d1, d2) in `dim` coords.
 /// Point and derivatives up to order `nd` (the rest zero) of a NURBS curve.
 fn nurbs_curve(g: &Geo, h: &Nurbs, t: f64, nd: usize) -> [[f64; 3]; 3] {
+    if is_low(h) { nurbs_curve_with::<LOW>(g, h, t, nd) } else { nurbs_curve_with::<MAXP>(g, h, t, nd) }
+}
+fn nurbs_curve_with<const M: usize>(g: &Geo, h: &Nurbs, t: f64, nd: usize) -> [[f64; 3]; 3] {
     let p = h.deg[0] as usize;
     let n = h.n[0] as usize;
     let (ko, nk) = h.knots_u();
     let u = &g.reals[ko..ko + nk];
     let i = span(u, n, p, t);
-    let mut b = [[0.0; MAXP]; 3];
+    let mut b = [[0.0; M]; 3];
     basis(u, i, p, t, nd, &mut b);
     let dim = h.dim as usize;
     let cp = h.cps();
@@ -233,6 +242,9 @@ pub(crate) fn nurbs_surf(g: &Geo, h: &Nurbs, u: f64, v: f64) -> SD {
 
 /// Point and derivatives up to order `nd` (1 or 2; second derivatives zero for 1).
 fn nurbs_surf_n(g: &Geo, h: &Nurbs, u: f64, v: f64, nd: usize) -> SD {
+    if is_low(h) { nurbs_surf_with::<LOW>(g, h, u, v, nd) } else { nurbs_surf_with::<MAXP>(g, h, u, v, nd) }
+}
+fn nurbs_surf_with<const M: usize>(g: &Geo, h: &Nurbs, u: f64, v: f64, nd: usize) -> SD {
     let (pu, pv) = (h.deg[0] as usize, h.deg[1] as usize);
     let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
     let (ko, nk) = h.knots_u();
@@ -240,8 +252,8 @@ fn nurbs_surf_n(g: &Geo, h: &Nurbs, u: f64, v: f64, nd: usize) -> SD {
     let (ko, nk) = h.knots_v();
     let kv = &g.reals[ko..ko + nk];
     let (iu, iv) = (span(ku, nu, pu, u), span(kv, nv, pv, v));
-    let mut bu = [[0.0; MAXP]; 3];
-    let mut bv = [[0.0; MAXP]; 3];
+    let mut bu = [[0.0; M]; 3];
+    let mut bv = [[0.0; M]; 3];
     basis(ku, iu, pu, u, nd, &mut bu);
     basis(kv, iv, pv, v, nd, &mut bv);
     let cp = h.cps();
@@ -297,36 +309,143 @@ fn rot3(a: V3, w: V3, u: f64) -> [V3; 3] {
 pub fn point(g: &Geo, s: u32, u: f64, v: f64) -> V3 {
     match &g.surfs[s as usize] {
         Surf::Nurbs(h) => {
-            // (a closed one wraps its parameters, as in `surf`)
-            let wrap = |x: f64, d: [f64; 2], on: bool| if on && (x < d[0] || x > d[1]) { d[0] + rem(x - d[0], d[1] - d[0]) } else { x };
-            let (u, v) = if h.closed == 0 { (u, v) } else { (wrap(u, g.domain(h, 0), h.closed & 1 != 0), wrap(v, g.domain(h, 1), h.closed & 2 != 0)) };
-            let (pu, pv) = (h.deg[0] as usize, h.deg[1] as usize);
-            let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
-            let (ko, nk) = h.knots_u();
-            let ku = &g.reals[ko..ko + nk];
-            let (ko, nk) = h.knots_v();
-            let kv = &g.reals[ko..ko + nk];
-            let (iu, iv) = (span(ku, nu, pu, u), span(kv, nv, pv, v));
-            let mut bu = [[0.0; MAXP]; 3];
-            let mut bv = [[0.0; MAXP]; 3];
-            basis(ku, iu, pu, u, 0, &mut bu);
-            basis(kv, iv, pv, v, 0, &mut bv);
-            let (cp, wo) = (h.cps(), h.weights());
-            let mut a = [0.0f64; 4];
-            for r in 0..pu + 1 {
-                for t in 0..pv + 1 {
-                    let k = (iu - pu + r) * nv + iv - pv + t;
-                    let w = if h.rational { g.reals[wo + k] } else { 1.0 };
-                    let b = bu[0][r] * bv[0][t] * w;
-                    a[0] += b * g.reals[cp + 3 * k];
-                    a[1] += b * g.reals[cp + 3 * k + 1];
-                    a[2] += b * g.reals[cp + 3 * k + 2];
-                    a[3] += b;
-                }
-            }
-            scale([a[0], a[1], a[2]], 1.0 / a[3])
+            let [u, v] = wrapped(g, h, [u, v]);
+            if is_low(h) { nurbs_point_with::<LOW>(g, h, u, v) } else { nurbs_point_with::<MAXP>(g, h, u, v) }
         }
         _ => surf(g, s, u, v).p,
+    }
+}
+
+/// Parameters of a B-spline surface in its domain where it is closed (elsewhere as they are).
+fn wrapped(g: &Geo, h: &Nurbs, uv: V2) -> V2 {
+    [0, 1].map(|k| {
+        let [a, b] = g.domain(h, k);
+        if h.closed & (1 << k) != 0 && (uv[k] < a || uv[k] > b) { a + rem(uv[k] - a, b - a) } else { uv[k] }
+    })
+}
+
+fn nurbs_point_with<const M: usize>(g: &Geo, h: &Nurbs, u: f64, v: f64) -> V3 {
+    let (pu, pv) = (h.deg[0] as usize, h.deg[1] as usize);
+    let (nu, nv) = (h.n[0] as usize, h.n[1] as usize);
+    let (ko, nk) = h.knots_u();
+    let ku = &g.reals[ko..ko + nk];
+    let (ko, nk) = h.knots_v();
+    let kv = &g.reals[ko..ko + nk];
+    let (iu, iv) = (span(ku, nu, pu, u), span(kv, nv, pv, v));
+    let mut bu = [[0.0; M]; 3];
+    let mut bv = [[0.0; M]; 3];
+    basis(ku, iu, pu, u, 0, &mut bu);
+    basis(kv, iv, pv, v, 0, &mut bv);
+    let (cp, wo) = (h.cps(), h.weights());
+    let mut a = [0.0f64; 4];
+    for r in 0..pu + 1 {
+        for t in 0..pv + 1 {
+            let k = (iu - pu + r) * nv + iv - pv + t;
+            let w = if h.rational { g.reals[wo + k] } else { 1.0 };
+            let b = bu[0][r] * bv[0][t] * w;
+            a[0] += b * g.reals[cp + 3 * k];
+            a[1] += b * g.reals[cp + 3 * k + 1];
+            a[2] += b * g.reals[cp + 3 * k + 2];
+            a[3] += b;
+        }
+    }
+    scale([a[0], a[1], a[2]], 1.0 / a[3])
+}
+
+/// A B-spline surface along one of its iso lines, for many points on it (`surf1` of each): the
+/// controls are summed up across the line once, and a point then costs the sums along it only.
+pub struct Row<'g> {
+    g: &'g Geo,
+    s: u32,
+    h: Nurbs,
+    /// the parameter that runs (0 u, 1 v), and the other one's value
+    along: usize,
+    at: f64,
+    /// the controls from this one on: homogeneous, and their derivatives across the line
+    first: usize,
+    sums: Vec<[[f64; 4]; 2]>,
+}
+
+impl<'g> Row<'g> {
+    /// The iso line of B-spline surface s where its other parameter is `at`, to be asked for
+    /// within `range`.
+    pub fn new(g: &'g Geo, s: u32, along: usize, at: f64, range: [f64; 2]) -> Option<Row<'g>> {
+        let Surf::Nurbs(h) = g.surfs[s as usize] else { return None };
+        let mut uv = [at; 2];
+        uv[along] = range[0];
+        let at_in = wrapped(g, &h, uv)[1 - along];
+        let knots = |k: usize| {
+            let (o, n) = if k == 0 { h.knots_u() } else { h.knots_v() };
+            &g.reals[o..o + n]
+        };
+        let (n, p) = ([h.n[0] as usize, h.n[1] as usize], [h.deg[0] as usize, h.deg[1] as usize]);
+        // (a range that goes round a closed surface can need any of its controls)
+        let (first, last) = if h.closed != 0 { (0, n[along] - 1) } else {
+            let there = |x: f64| span(knots(along), n[along], p[along], x);
+            (there(range[0]) - p[along], there(range[1]))
+        };
+        let across = 1 - along;
+        let i = span(knots(across), n[across], p[across], at_in);
+        let mut b = [[0.0; MAXP]; 3];
+        basis(knots(across), i, p[across], at_in, 1, &mut b);
+        let sums = (first..last + 1).map(|r| {
+            let mut a = [[0.0; 4]; 2];
+            for t in 0..p[across] + 1 {
+                let c = i - p[across] + t;
+                let k = if along == 0 { r * n[1] + c } else { c * n[1] + r };
+                let w = if h.rational { g.reals[h.weights() + k] } else { 1.0 };
+                let q = &g.reals[h.cps() + 3 * k..];
+                for d in 0..2 {
+                    let x = b[d][t] * w;
+                    for c in 0..3 {
+                        a[d][c] += x * q[c];
+                    }
+                    a[d][3] += x;
+                }
+            }
+            a
+        });
+        Some(Row { g, s, h, along, at, first, sums: sums.collect() })
+    }
+
+    /// `surf1` at x along the line.
+    pub fn at(&self, x: f64) -> SD {
+        let e = if is_low(&self.h) { self.at_with::<LOW>(x) } else { self.at_with::<MAXP>(x) };
+        let scl = len(e.su) + len(e.sv) + len(e.p) * 1e-3 + 1e-300;
+        if len(cross(e.su, e.sv)) > 1e-12 * scl * scl {
+            return e;
+        }
+        let uv = if self.along == 0 { [x, self.at] } else { [self.at, x] };
+        surf(self.g, self.s, uv[0], uv[1])
+    }
+
+    fn at_with<const M: usize>(&self, x: f64) -> SD {
+        let (h, k) = (&self.h, self.along);
+        let mut uv = [self.at; 2];
+        uv[k] = x;
+        let x = wrapped(self.g, h, uv)[k];
+        let (o, nk) = if k == 0 { h.knots_u() } else { h.knots_v() };
+        let (knots, n, p) = (&self.g.reals[o..o + nk], h.n[k] as usize, h.deg[k] as usize);
+        // (rounding can put x a hair outside the range that was asked for)
+        let i = span(knots, n, p, x).clamp(self.first + p, self.first + self.sums.len() - 1);
+        let mut b = [[0.0; M]; 3];
+        basis(knots, i, p, x, 1, &mut b);
+        // the point, and its derivatives along and across, homogeneous
+        let mut a = [[0.0f64; 4]; 3];
+        for r in 0..p + 1 {
+            let [q, d] = &self.sums[i - p + r - self.first];
+            for c in 0..4 {
+                a[0][c] += b[0][r] * q[c];
+                a[1][c] += b[1][r] * q[c];
+                a[2][c] += b[0][r] * d[c];
+            }
+        }
+        let w = 1.0 / a[0][3];
+        let part = |o: usize| [a[o][0], a[o][1], a[o][2]];
+        let point = scale(part(0), w);
+        let slope = |o: usize| scale(madd(part(o), point, -a[o][3]), w);
+        let (su, sv) = if k == 0 { (slope(1), slope(2)) } else { (slope(2), slope(1)) };
+        SD { p: point, su, sv, ..SD::default() }
     }
 }
 
@@ -336,8 +455,7 @@ pub fn point(g: &Geo, s: u32, u: f64, v: f64) -> V3 {
 pub fn surf1(g: &Geo, s: u32, u: f64, v: f64) -> SD {
     match &g.surfs[s as usize] {
         Surf::Nurbs(h) => {
-            let wrap = |x: f64, d: [f64; 2], on: bool| if on && (x < d[0] || x > d[1]) { d[0] + rem(x - d[0], d[1] - d[0]) } else { x };
-            let (uw, vw) = if h.closed == 0 { (u, v) } else { (wrap(u, g.domain(h, 0), h.closed & 1 != 0), wrap(v, g.domain(h, 1), h.closed & 2 != 0)) };
+            let [uw, vw] = wrapped(g, h, [u, v]);
             let e = nurbs_surf_n(g, h, uw, vw, 1);
             let scl = len(e.su) + len(e.sv) + len(e.p) * 1e-3 + 1e-300;
             if len(cross(e.su, e.sv)) > 1e-12 * scl * scl { e } else { surf(g, s, u, v) }
@@ -405,12 +523,8 @@ pub fn surf(g: &Geo, s: u32, u: f64, v: f64) -> SD {
             }
         }
         Surf::Nurbs(h) => {
-            if h.closed == 0 {
-                nurbs_surf(g, h, u, v)
-            } else {
-                let wrap = |x: f64, d: [f64; 2], on: bool| if on && (x < d[0] || x > d[1]) { d[0] + rem(x - d[0], d[1] - d[0]) } else { x };
-                nurbs_surf(g, h, wrap(u, g.domain(h, 0), h.closed & 1 != 0), wrap(v, g.domain(h, 1), h.closed & 2 != 0))
-            }
+            let [u, v] = wrapped(g, h, [u, v]);
+            nurbs_surf(g, h, u, v)
         }
         Surf::Extrusion { c, d } => {
             let k = curve(g, *c, u);

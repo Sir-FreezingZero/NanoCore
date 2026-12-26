@@ -11,7 +11,8 @@
 //!  4. each such cell inside the solid (a boss, a concave fillet's material) is cut away,
 //!     each outside it (a hole, a pocket, the corner a convex fillet rounded off) is added;
 //!  5. faces left on one surface are merged (unify).
-//! A feature whose neighbours do not close around it fails with `Unsupported`.
+//! A feature whose neighbours do not close around it fails with `Unsupported`, one with so many
+//! that dividing the box between them all would take minutes with `Limit`.
 
 use crate::boolean::{self, Op};
 use crate::build;
@@ -22,6 +23,13 @@ use crate::mass;
 use crate::math::*;
 use crate::topo::{holds, ids, Kind, Store, S};
 use alloc::vec::Vec;
+
+/// The most surfaces a feature and its neighbours may have: the faces of a hundred real parts that
+/// could be removed had up to 130 round them (see `boolean::MOST_CELL_CURVES`).
+const MOST_SURFACES: usize = 200;
+
+/// The most free-form neighbours that are grown to heal a gap.
+const MOST_GROWN: usize = 64;
 
 /// Solid `s` without `faces`, healed by its remaining faces.
 pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
@@ -91,11 +99,25 @@ pub fn remove_faces(st: &mut Store, s: S, faces: &[S]) -> R<S> {
         // grown a little first (curved neighbours a quarter turn across the gap), then,
         // if that closes no cell, all the way round; free-form neighbours as they are, and
         // only if neither will do, grown as well
-        let free_form = nbrs.iter().any(|f| !analytic(st, *f));
-        let mut cells = |limited, free| feature(st, s, &feat, &nbrs, &fedges, tol, size, limited, free);
-        let mut found = cells(true, false).or_else(|_| cells(false, false));
-        if found.is_err() && free_form {
-            found = cells(true, true).or_else(|_| cells(false, true));
+        // (a guess, that: for the few round a feature, not for the hundreds of a gear's teeth)
+        let free_form = (1..=MOST_GROWN).contains(&nbrs.iter().filter(|f| !analytic(st, **f)).count());
+        let mut partly_round = false;
+        for &f in &nbrs {
+            partly_round |= analytic(st, f) && !matches!(st.g.surfs[st.f[f.i()].s as usize], Surf::Plane { .. }) && !all_round(st, f)?;
+        }
+        let mut found = fail(Code::Unsupported, feat[0].0, 0.0);
+        for (limited, free) in [(true, false), (false, false), (true, true), (false, true)] {
+            if (limited && !partly_round) || (free && !free_form) {
+                continue; // nothing to limit, or to grow: the same as another try
+            }
+            let mark = st.mark();
+            found = feature(st, s, &feat, &nbrs, &fedges, tol, size, limited, free);
+            if found.is_err() {
+                st.rollback(mark)?; // (nothing of it is needed, and it can be much)
+            }
+            if found.as_ref().map_or_else(|e| e.code() == Code::Limit, |_| true) {
+                break; // (the tries after one that is too big are bigger)
+            }
         }
         let (a, c) = found?;
         let mark = st.mark();
@@ -249,6 +271,9 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
             _ => a,
         });
     }
+    if tools.len() > MOST_SURFACES {
+        return fail(Code::Limit, feat[0].0, tools.len() as f64);
+    }
     let args = [&[bx], &tools[..]].concat();
     // a feature face tangent to a neighbour all along the edges they share (a fillet's
     // border) meets its extension there only: that pair is not traced surface with
@@ -258,6 +283,17 @@ fn feature(st: &mut Store, s: S, feat: &[S], nbrs: &[S], fedges: &[u32], tol: f6
         for (k, &a) in nbrs.iter().enumerate() {
             if tangent_along(st, f, a)? && !skip.contains(&(1 + i, at_tool[k])) {
                 skip.push((1 + i, at_tool[k]));
+            }
+        }
+    }
+    // (nor two neighbours tangent to each other, unless their meeting has a formula)
+    let nedges: Vec<Vec<u32>> = nbrs.iter().map(|&a| ids(&st.explore(a, Kind::Edge))).collect();
+    for i in 0..nbrs.len() {
+        for j in 0..i {
+            let pair = (at_tool[j].min(at_tool[i]), at_tool[j].max(at_tool[i]));
+            let traced = !analytic(st, nbrs[i]) || !analytic(st, nbrs[j]);
+            if traced && pair.0 != pair.1 && nedges[i].iter().any(|e| nedges[j].contains(e)) && !skip.contains(&pair) && tangent_along(st, nbrs[i], nbrs[j])? {
+                skip.push(pair);
             }
         }
     }

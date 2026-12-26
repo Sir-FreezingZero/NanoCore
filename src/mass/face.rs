@@ -204,14 +204,19 @@ impl Region<'_> {
         }
         sort_f(&mut cuts);
         let w = if p[k] < self.from { -w } else { w };
+        let row = eval::Row::new(self.g, self.s, k, p[1 - k], [lo, hi]);
+        let at = |x: f64| match &row {
+            Some(row) => row.at(x),
+            None if k == 0 => eval::surf1(self.g, self.s, x, p[1]),
+            None => eval::surf1(self.g, self.s, p[0], x),
+        };
         for c in cuts.windows(2).filter(|c| c[1] > c[0]) {
             let parts = (ceil((c[1] - c[0]) / self.steps[k]) as usize).clamp(1, if self.fast { 2 } else { 1024 });
             let h = (c[1] - c[0]) / parts as f64;
             for j in 0..parts {
                 let a = c[0] + h * j as f64;
                 gauss_n(a, a + h, self.low, &mut |x, wx| {
-                    let e = if k == 0 { eval::surf1(self.g, self.s, x, p[1]) } else { eval::surf1(self.g, self.s, p[0], x) };
-                    integrand(&e, self.sign, self.origin, wx * w, self.sum);
+                    integrand(&at(x), self.sign, self.origin, wx * w, self.sum);
                 });
             }
         }
