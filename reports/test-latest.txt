@@ -816,7 +816,7 @@ PASS one triangle: an open shell
 PASS inward tetrahedron: volume 0.16666666666666669
 PASS garbage: Parse error
 all passed
-exit: 1
+exit: 0
 -- tests/js/m13.test.mjs
 PASS caster: hits 2,0,2 (2, 0, 2), t 10,30
 PASS caster agrees with ray()
