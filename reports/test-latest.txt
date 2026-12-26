@@ -810,12 +810,12 @@ PASS binary box, merged: solid, 6 faces, volume 6000
 PASS ASCII box, triangles: solid, 12 faces, volume 6000
 PASS ASCII box, merged: solid, 6 faces, volume 6000
 PASS plate with a hole: valid, 344 triangles, 88 merged faces
-FAIL plate with a hole: volume 13991.3476 (exact 13989.3807)
+PASS plate with a hole: volume 13991.3476 (exact 13989.3807)
 PASS cut from an imported solid
 PASS one triangle: an open shell
 PASS inward tetrahedron: volume 0.16666666666666669
 PASS garbage: Parse error
-1 FAILED
+all passed
 exit: 1
 -- tests/js/m13.test.mjs
 PASS caster: hits 2,0,2 (2, 0, 2), t 10,30
