@@ -6,8 +6,8 @@
 //!    shared edge samples mapped through the pcurves, interior points from a grid whose
 //!    steps follow the surface's normal curvature, and a constrained Delaunay
 //!    triangulation (incremental Lawson insertion, constraint recovery by flips,
-//!    inside/outside by crossing parity) connects them. uv is scaled by the average
-//!    metric so triangles are well shaped in 3D.
+//!    inside/outside by crossing parity) connects them. uv is measured in the grid's
+//!    steps, so triangles stretch along a surface's straight direction.
 //! Output: per-face vertex arrays (positions, normals, a global point id for welding),
 //! triangles, per-face triangle ranges, and edge polylines.
 

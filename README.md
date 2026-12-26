@@ -156,7 +156,9 @@ is why narrow features vanish and regions split into separate faces without spec
 Every edge is sampled once, to the requested deflection and angle, so neighbouring faces
 share identical points and meet without cracks. Each face is then triangulated in its own
 parameter space: interior points come from a grid whose spacing follows the surface's
-curvature, and a constrained Delaunay triangulation connects them to the edge samples.
+curvature, and a constrained Delaunay triangulation connects them to the edge samples. It
+measures in steps of that grid, so triangles run along a cylinder or cone from end to end and
+no points are needed inside. Edge samples closer than the edge's own tolerance are left out.
 
 ### Parallel rays (`src/cast.rs`)
 

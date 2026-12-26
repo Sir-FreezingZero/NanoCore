@@ -11,8 +11,7 @@ struct Points {
     p: Vec<V3>,
     /// the boundary's segments, by point
     segments: Vec<[u32; 2]>,
-    /// lengths of the surface's derivatives at its middle: (u, v) times these is about in
-    /// space
+    /// (u, v) times this is what the triangulation measures in
     metric: V2,
 }
 
@@ -55,15 +54,23 @@ impl Mesher<'_> {
             range = [min(range[0], q[0]), max(range[1], q[0]), min(range[2], q[1]), max(range[3], q[1])];
         }
         let steps = face_steps(self.st, s, range, self.fine.defl, self.fine.ang);
-        let middle = eval::surf(g, s, 0.5 * (range[0] + range[1]), 0.5 * (range[2] + range[3]));
-        let metric = [len(middle.su).max(1e-12), len(middle.sv).max(1e-12)];
+        let grid = Grid::new(range, steps);
+        let metric = if grid.count == [1, 1] {
+            // (flat enough: as in space, by the surface's derivatives at its middle)
+            let middle = eval::surf(g, s, 0.5 * (range[0] + range[1]), 0.5 * (range[2] + range[3]));
+            [len(middle.su).max(1e-12), len(middle.sv).max(1e-12)]
+        } else {
+            // in the grid's steps, so triangles are as long each way as the surface's
+            // curvature lets them be: along a cylinder, not across it
+            grid.step.map(|h| 1.0 / h.max(1e-12))
+        };
         let (mut points, moved) = self.boundary_points(boundary, steps, metric);
         // a boundary this fine (a deflection tiny against the part) is refused before the
         // interior grid, whose clearance test runs over every boundary segment
         if points.segments.len() > MAX_FACE_BOUNDARY {
             return fail(Code::Limit, f.0, points.segments.len() as f64);
         }
-        self.fill(s, &Grid::new(range, steps, metric), &mut points);
+        self.fill(s, &grid, &mut points);
         if points.uv.len() > MAX_FACE_POINTS {
             return fail(Code::Limit, f.0, points.uv.len() as f64);
         }
@@ -117,7 +124,7 @@ impl Mesher<'_> {
             return;
         }
         let [mu, mv] = points.metric;
-        let clear = 0.3 * min(grid.step[0] * mu, grid.step[1] * mv);
+        let clear = 0.3;
         let segments: Vec<(V2, V2)> = points.segments.iter().map(|x| (points.uv[x[0] as usize], points.uv[x[1] as usize])).collect();
         let mut near: Vec<Vec<u32>> = alloc::vec![Vec::new(); nv];
         for (k, (a, b)) in segments.iter().enumerate() {
@@ -253,16 +260,7 @@ fn triangulated(points: &mut Points, moved: &[(usize, V2)]) -> R<Vec<[u32; 3]>> 
 }
 
 impl Grid {
-    fn new(range: [f64; 4], mut step: [f64; 2], metric: V2) -> Grid {
-        let [mu, mv] = metric;
-        // a straight direction still gets rows at most 6x the curved direction's step apart
-        // (in space), so no triangle fans across a curved face
-        if step[0].is_finite() {
-            step[1] = step[1].min(6.0 * step[0] * mu / mv);
-        }
-        if step[1].is_finite() {
-            step[0] = step[0].min(6.0 * step[1] * mv / mu);
-        }
+    fn new(range: [f64; 4], step: [f64; 2]) -> Grid {
         let size = [range[1] - range[0], range[3] - range[2]];
         let mut count = [0, 1].map(|k| {
             let n = ceil(size[k] / step[k]);

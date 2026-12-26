@@ -36,8 +36,9 @@ number here can be measured again.
   operation. Building all the parts both kernels built takes 0.45 s against 1.75 s
   (re-run 20 December 2026; OCCT's figures from 19 December). That is with Nano running
   as WebAssembly and OCCT as native machine code.
-- **Watertight meshes:** 117 of 118 meshes are closed (6 open edges in all), against
-  OCCT's 101 (77 open edges), at the same accuracy (median volume error 5.6e-4 and 5.7e-4).
+- **Watertight meshes:** all 118 meshes are closed, with 0.84× OCCT's triangles, against
+  OCCT's 101 (77 open edges), at the same settings (median volume error 7.6e-4 and 5.7e-4; meshes
+  measured again 25 December 2026).
 - **Tight geometry:** Nano's largest edge tolerance on any part is 9.3e-6 (most edges
   are exact); OCCT's reaches 1.3e-2. A STEP round trip keeps the volume to 2.1e-11 at
   worst, against OCCT's 3.2e-6.
@@ -69,8 +70,6 @@ number here can be measured again.
   0.75 ms) and slower on 60 of 118 parts. Where a part carries long fitted curves or the
   offset of a rolling-ball fillet, Nano integrates them exactly, span by span: a shelled
   filleted tee takes 191 ms against OCCT's default 15 ms (exact mode 94 ms).
-- **More triangles:** meshes at the same settings and accuracy have 1.36× OCCT's
-  triangles in total (1.22× at the median).
 - **A few cases are slower:** validity checks on 16 parts, native load on 7, STEP read on
   2 (an imported shelled tee with long fitted curves reads in 0.6 s). Shelling an
   equal-diameter pipe cross, which both kernels fail, takes 4.8 s before Nano reports the
@@ -169,9 +168,9 @@ Measured on the 118 parts both kernels built.
 
 | Measure | OCCT | Nano |
 |---|---|---|
-| Mesh volume error (0.1 mm, 0.5 rad), median / max | 5.7e-4 / 1.1e-2 | 5.6e-4 / 8.4e-3 |
-| Watertight meshes | 101 (77 open edges in all) | 117 (6 open edges) |
-| Triangles, all parts | 90,705 | 123,300 |
+| Mesh volume error (0.1 mm, 0.5 rad), median / max | 5.7e-4 / 1.1e-2 | 7.6e-4 / 1.2e-2 |
+| Watertight meshes | 101 (77 open edges in all) | 118 |
+| Triangles, all parts | 90,705 | 75,976 |
 | Largest edge tolerance, median / max | 1e-7 / 1.3e-2 | 0 (exact) / 9.3e-6 |
 | STEP round trip: valid / volume error, max | 118 / 3.2e-6 | 118 / 2.1e-11 |
 | Same saved bytes after meshing and STEP export | 35 | 118 |
@@ -315,9 +314,6 @@ Kept as future options, not planned (decided 20 December 2026):
   single-file app often cannot get, and threads would cost size and the bit-identical
   results. Where more cores would help (large imports, several drawing views), the app
   can run the kernel in Web Workers. Revisit if users need it.
-- **Meshes with fewer triangles** at the same accuracy (now 1.2-1.4x OCCT's). Meshing is
-  already 3.7x faster and kernel memory small; the cost is GPU load, STL size and app-side
-  memory on very large assemblies. Revisit if those become a problem.
 
 ## Damaged files
 

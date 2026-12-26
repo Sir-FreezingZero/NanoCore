@@ -2269,3 +2269,16 @@ a loft from a hexagon to a square pairs its sides differently (0.3%).
   merged across a seam. Where the faces do not go all the way round, `seam_aside` turns the
   surface about its axis so that the seam falls in the opening, and they become one face, as
   in OCCT. Not done where the outline goes to a pole of a sphere.
+
+- **Millions of triangles on long pipes** (25 December 2026, found by NanoCAD's STEP check): the
+  triangulation measured (u, v) in millimetres, so a straight wall needed rows of points inside
+  or triangles would cut across it: 35,452 triangles for a pipe 1,148 mm long and 1 mm in
+  radius, 5.3 million for a part of 1,018 faces, and out of memory at a finer angle. It measures
+  in the grid's own steps now. The same part: 58,000 triangles, 0.12 s for 6.7 s. On the 118
+  parts of COMPARISON.md 123,298 triangles became 75,976 (OCCT 90,705), and triangles bridging
+  to a boundary stay within 0.6x the deflection (were up to 2.2x).
+- **Hooks at the ends of fitted edges** (same part): what a curve does within its own tolerance
+  was sampled and folded a face's outline over itself: 32 open mesh edges. `thinned` leaves such
+  samples out. Lesson: an edge is not to be sampled finer than it is known.
+- `tests/js/m11.test.mjs`: a polygon hole against a round one is 1.4e-4 apart; the limit of 1e-4
+  only held through the points inside the wall.

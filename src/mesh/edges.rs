@@ -42,9 +42,30 @@ pub(super) fn edge_params(st: &Store, e: S, defl: f64, ang: f64) -> Vec<f64> {
             for w in seeds.windows(2) {
                 refine(g, ed.c, w[0], w[1], defl, ang, 0, &mut out);
             }
-            out
+            let known = ed.v.iter().fold(ed.tol, |t, v| t.max(st.v[*v as usize].tol));
+            thinned(g, ed.c, out, (2.0 * known).clamp(0.02 * defl, 0.25 * defl))
         }
     }
+}
+
+/// The samples without those nearer than `apart` to the one before or to the edge's end. What
+/// a curve does within its own tolerance (a fitted curve's hook at a corner) is not shape, and
+/// sampled it folds the outline of the faces there over itself.
+fn thinned(g: &crate::geom::Geo, c: u32, t: Vec<f64>, apart: f64) -> Vec<f64> {
+    let (first, last) = (t[0], t[t.len() - 1]);
+    let (mut at, end) = (eval::curve_pt(g, c, first), eval::curve_pt(g, c, last));
+    let closed = dist(at, end) <= apart;
+    let mut out = alloc::vec![first];
+    for &x in &t[1..t.len() - 1] {
+        let p = eval::curve_pt(g, c, x);
+        if dist(p, at) > apart && dist(p, end) > apart {
+            out.push(x);
+            at = p;
+        }
+    }
+    out.push(last);
+    // (a closed curve smaller than that keeps its shape)
+    if closed && out.len() < 4 { t } else { out }
 }
 
 fn refine(g: &crate::geom::Geo, c: u32, a: f64, b: f64, defl: f64, ang: f64, depth: u32, out: &mut Vec<f64>) {
