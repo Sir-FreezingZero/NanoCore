@@ -436,7 +436,8 @@ export class Kernel {
   /**
    * Import a STEP file (string, ArrayBuffer or Uint8Array); returns the root shape. Faces
    * whose data are faulty are left out: `facesLeftOut` says how many (the solids they belong
-   * to are open there, and `check` says so).
+   * to are open there, and `check` says so). Faces are joined where they meet (loose faces that
+   * close make solids); a missing face is never made up: that is `repair`.
    */
   importStep(data) {
     this._in(typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data));

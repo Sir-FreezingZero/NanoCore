@@ -67,6 +67,119 @@ pub(crate) fn sound(st: &Store, s: S) -> bool {
     n > 0 && n == st.explore(s, Kind::Face).len()
 }
 
+/// An import with its faces joined where they meet: loose faces that close become solids, and
+/// solids with gaps between their faces are closed. Nothing is made up: faces that do not
+/// close stay as they were read, and so does everything else.
+pub fn joined(st: &mut Store, s: S) -> R<S> {
+    let solids = st.explore(s, Kind::Solid);
+    let mut theirs = IdMap::new(64);
+    let mut out = Vec::new();
+    let mut changed = false;
+    for &x in &solids {
+        let faces = mass::face_uses(st, x);
+        for f in &faces {
+            theirs.insert(f.idx(), 0);
+        }
+        let closed = if st.check(x).free_edges == 0 { None } else { join(st, &faces)? };
+        match closed {
+            Some((new, rest)) if rest.is_empty() => {
+                out.extend(new);
+                changed = true;
+            }
+            _ => out.push(x),
+        }
+    }
+    let loose: Vec<S> = mass::face_uses(st, s).into_iter().filter(|f| theirs.get(f.idx()).is_none()).collect();
+    if !loose.is_empty() {
+        match join(st, &loose)? {
+            Some((new, rest)) => {
+                out.extend(new);
+                out.extend(rest);
+                changed = true;
+            }
+            None => out.extend(loose),
+        }
+    }
+    match (changed, out.len()) {
+        (false, _) => Ok(s),
+        (_, 1) => Ok(out[0]),
+        _ => st.compound(&out),
+    }
+}
+
+/// Faces sewn with growing tolerance until they close: the solids and the faces left over, at
+/// the tolerance that leaves the fewest; None if no solid comes of them.
+fn join(st: &mut Store, faces: &[S]) -> R<Option<(Vec<S>, Vec<S>)>> {
+    let whole = faces.iter().try_fold(NO_BOX, |b, f| mass::bbox(st, *f).map(|c| core::array::from_fn(|k| if k < 3 { min(b[k], c[k]) } else { max(b[k], c[k]) })))?;
+    // (a gap that is large for the part is no gap but a missing face)
+    let most = min(0.05, diagonal(&whole) / 2000.0);
+    let start = st.mark();
+    let mut fewest = faces.len();
+    let mut best = 0.0;
+    let mut t = 1e-5;
+    // which tolerance is best, then that one again: a sewing leaves widened tolerances behind
+    while t <= most && fewest > 0 {
+        if let Ok(r) = sew(st, faces, t) {
+            let left = solids_and_rest(st, r).1.len();
+            if left < fewest {
+                (fewest, best) = (left, t);
+            }
+        }
+        st.rollback(start)?;
+        t *= 10.0;
+    }
+    if best == 0.0 {
+        return Ok(None);
+    }
+    let r = sew(st, faces, best)?;
+    let (solids, rest) = solids_and_rest(st, r);
+    Ok(Some((hollowed(st, solids)?, rest)))
+}
+
+/// Solids made of loose faces, those that lie in the material of another as its hollows: two
+/// parts cannot be in one place.
+fn hollowed(st: &mut Store, solids: Vec<S>) -> R<Vec<S>> {
+    let mut by_size = Vec::new();
+    for x in solids {
+        by_size.push((diagonal(&mass::bbox(st, x)?), x));
+    }
+    sort_by(&mut by_size, |a, b| a.0 > b.0);
+    let mut out: Vec<S> = Vec::new();
+    for (_, x) in by_size {
+        let mut host = None;
+        if let Some(v) = st.explore(x, Kind::Vertex).first() {
+            let p = st.v[v.i()].p;
+            for (i, o) in out.iter().enumerate() {
+                if crate::boolean::classify(st, *o, p, st.tol.lin)? == 1 {
+                    host = Some(i);
+                }
+            }
+        }
+        match host {
+            Some(i) => {
+                let mut shells = st.kids(out[i]).to_vec();
+                shells.extend(crate::topo::flipped(st.kids(x)));
+                out[i] = st.solid(&shells)?;
+            }
+            None => out.push(x),
+        }
+    }
+    Ok(out)
+}
+
+/// The good solids of a shape, and its faces that are in none of them.
+fn solids_and_rest(st: &Store, s: S) -> (Vec<S>, Vec<S>) {
+    let solids: Vec<S> = st.explore(s, Kind::Solid).into_iter().filter(|x| st.check(*x).free_edges == 0).collect();
+    let mut theirs = IdMap::new(64);
+    for x in &solids {
+        for f in st.explore(*x, Kind::Face) {
+            theirs.insert(f.idx(), 0);
+        }
+    }
+    let rest = mass::face_uses(st, s).into_iter().filter(|f| theirs.get(f.idx()).is_none()).collect();
+    (solids, rest)
+}
+
 /// A damaged import made into solids (ShapeFix + sewing): its faces sewn, with growing
 /// tolerance up to `tol`, until they close; flat openings that no sewing closes are capped.
 /// The shape itself when it is sound; the best sewn state when nothing closes it.

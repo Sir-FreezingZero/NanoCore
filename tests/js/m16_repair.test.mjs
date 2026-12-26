@@ -8,7 +8,7 @@ let fails = 0;
 const ok = (c, msg) => { console.log(`${c ? 'PASS' : 'FAIL'} ${msg}`); if (!c) fails++; };
 const k = await init(readFileSync(new URL('../../dist/nano.wasm', import.meta.url)));
 const V = { b03_plate_holes_all_top_edges: 17526.18880347056, e01_box_fillet_all: 23340.849375055404, e10_counterbore: 22727.654975296213, r04_shaft_keyway: 18554.184263143357, l2_ruled_twist: 5360 };
-const needsRepair = ['soup_drift_big', 'face_missing', 'face_missing_curved'];
+const needsRepair = ['face_missing', 'face_missing_curved'];
 for (const [part, kinds] of Object.entries({
   b03_plate_holes_all_top_edges: ['edges_shuffled', 'edge_flags'],
   e01_box_fillet_all: ['shell_flipped', 'faces_flipped', 'vertex_drift', 'soup_drift_big'],

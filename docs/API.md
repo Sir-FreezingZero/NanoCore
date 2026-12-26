@@ -49,7 +49,7 @@ All are non-destructive: the inputs are untouched and a new shape is returned. `
 `intersectCurveSurface(curve, [t0, t1], surface)` → `[{t, point, uv}]` or `'on'` (curve lies on the surface); `intersectSurfaces(s1, s2, {min, max})` → `[{curve, range, closed, tangent}]` within the box (exact lines/circles/ellipses where they exist, fitted B-splines otherwise) or `'coincident'`; `intersectCurves(c1, [a0, a1], c2, [b0, b1])` → `[{t1, t2, distance}]` (overlaps give their end points).
 
 ## STEP (milestone 3)
-`importStep(text | ArrayBuffer | Uint8Array)` → root shape (solid, shell or compound of placed parts); `exportStep(shape, {schema: 'AP214' | 'AP203'})` → STEP text.
+`importStep(text | ArrayBuffer | Uint8Array)` → root shape (solid, shell or compound of placed parts), loose faces joined into solids where they close (`repair` also caps missing faces); `exportStep(shape, {schema: 'AP214' | 'AP203'})` → STEP text.
 
 ## Fillets, chamfers, transforms, healing (milestone 5)
 `fillet(solid, edges, radius)`; `chamfer(solid, edges, d1, d2 = d1, {face})` (d1 measured on `face`, default the edge's first face); `chamferAngle(solid, edges, d, angle, {face})`. Edges continuing a selected edge tangentially are included (as in OCCT). History: each new face is `generated` from its edge, the edge `isDeleted`, trimmed faces `modified`. Unsupported edge configurations raise `Unsupported` (see NOTES.md for the scope).

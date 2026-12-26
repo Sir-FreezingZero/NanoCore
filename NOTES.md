@@ -2282,3 +2282,10 @@ a loft from a hexagon to a square pairs its sides differently (0.3%).
   samples out. Lesson: an edge is not to be sampled finer than it is known.
 - `tests/js/m11.test.mjs`: a polygon hole against a round one is 1.4e-4 apart; the limit of 1e-4
   only held through the points inside the wall.
+
+- **STEP import joins faces** (26 December 2026; it was in NanoCAD's connector): `heal::joined`, at
+  the end of `step::read::import`. Loose faces are sewn with tolerance growing to 0.05 (at most
+  1/2000 of their size) and make solids where they close; a solid in the material of another is
+  its hollow; solids with gaps are closed. Nothing is made up (missing faces: `repair`), and
+  what does not close stays as read. Damaged files valid straight from the import: 1,520 -> 1,889
+  of 2,128; after `repair` 2,108 as before.

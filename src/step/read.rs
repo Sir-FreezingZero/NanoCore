@@ -2165,6 +2165,7 @@ pub fn import_counted(st: &mut Store, src: &[u8]) -> R<(S, u32)> {
         }
     }
     let s = s?;
+    let s = crate::heal::joined(st, s)?;
     crate::pcurve::settle_tol(st, s);
     Ok((s, left_out))
 }
