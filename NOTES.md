@@ -2362,3 +2362,8 @@ were opened, and extruded from, cut into and rid of faces one by one.
 - Changes that only shift a grid can turn a fit of luck: `f22_141` (a fillet on a torus cut by a
   cone) is refused now. c101_114's chamfer, `c1_201`, `c1_295` and `f22_38`, refused before, work.
 - Rounding puts a quadrature point a hair outside its own interval: `Row` clamps its span.
+
+- **Draft of walls that meet smoothly** (26 December 2026; NanoCAD's loft angle): the two halves of
+  a round wall, or a flat wall running into a round one, lean into surfaces that are one or touch,
+  and no crossing was found (circle refused, a slot leaning in too). A straight edge now stays
+  the line between its new ends where both new surfaces hold it (`Resurfacing::straight`).

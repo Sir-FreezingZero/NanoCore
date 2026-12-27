@@ -19,7 +19,7 @@ use crate::lineage::H;
 use crate::mass;
 use crate::math::*;
 use crate::pcurve;
-use crate::topo::{used_pcurve, Kind, Store, S};
+use crate::topo::{used_pcurve, Edge, Kind, Store, S};
 use alloc::vec::Vec;
 
 /// A face's new surface and the distance it moved along its outward normal (0 when the
@@ -695,6 +695,9 @@ impl Resurfacing<'_> {
         let ed = self.st.e[e as usize];
         let (sa, sb) = (self.surface(uses[0].f), self.surface(uses[1].f));
         let ends = ed.v.map(|v| self.vertex_point(v));
+        if let Some(line) = self.straight(&ed, ends, sa, sb)? {
+            return Ok(line);
+        }
         // points of the old edge carried onto both new surfaces
         let carried = |t: f64| solve_point(self.st, &[sa, sb], self.st.point_along(&ed, t), self.ltol);
         let mut points = alloc::vec![ends[0], ends[1], carried(0.5)?];
@@ -732,6 +735,26 @@ impl Resurfacing<'_> {
         let last = self.surface(uses[uses.len() - 1].f);
         let stray = isect::deviation(&self.st.g, c, [t0, t1], sa, last);
         Ok(NewCurve { c, range: [t0, t1], same_pcurves: false, stray })
+    }
+
+    /// A straight edge that stays one: the line between its new ends, if both new surfaces hold
+    /// it. (Where they touch along it, as a flat wall and a round one that lean alike, or are
+    /// one surface, there is no crossing to be found.)
+    fn straight(&mut self, ed: &Edge, ends: [V3; 2], sa: u32, sb: u32) -> R<Option<NewCurve>> {
+        let along = sub(ends[1], ends[0]);
+        let Curve::Line { d, .. } = self.st.g.curves[ed.c as usize] else { return Ok(None) };
+        if dot(along, d) <= self.ltol {
+            return Ok(None);
+        }
+        let mark = self.st.mark();
+        let c = self.st.g.line(ends[0], along)?;
+        let range = [0.0, len(along)];
+        let stray = isect::deviation(&self.st.g, c, range, sa, sb);
+        if stray > self.st.tol.lin {
+            self.st.rollback(mark)?;
+            return Ok(None);
+        }
+        Ok(Some(NewCurve { c, range, same_pcurves: false, stray }))
     }
 
     /// The branch of two surfaces' intersection that passes all the points.

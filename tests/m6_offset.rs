@@ -220,6 +220,39 @@ fn drafts() {
     assert!(fails.is_empty(), "{:?}", fails);
 }
 
+/// Walls that meet smoothly lean together: a circle drawn as two halves, and a slot, whose flat
+/// sides run into its round ends.
+#[test]
+fn draft_of_smooth_walls() {
+    let (r, h) = (8.0, 20.0);
+    for (name, long) in [("circle of two halves", 0.0), ("slot", 30.0)] {
+        let mut st = Store::new();
+        let points: Vec<[f64; 3]> = if long > 0.0 { vec![[0.0, -r, 0.0], [long, -r, 0.0], [long, r, 0.0], [0.0, r, 0.0]] } else { vec![[r, 0.0, 0.0], [-r, 0.0, 0.0]] };
+        let v: Vec<S> = points.iter().map(|p| st.vertex(*p, 0.0).unwrap()).collect();
+        let arc = |st: &mut Store, a: S, m: [f64; 3], b: S| nano_kernel::build::arc3(st, a, m, b).unwrap();
+        let line = |st: &mut Store, a: S, b: S| nano_kernel::build::line_edge(st, a, b).unwrap();
+        let edges = if long > 0.0 {
+            [line(&mut st, v[0], v[1]), arc(&mut st, v[1], [long + r, 0.0, 0.0], v[2]), line(&mut st, v[2], v[3]), arc(&mut st, v[3], [-r, 0.0, 0.0], v[0])].to_vec()
+        } else {
+            [arc(&mut st, v[0], [0.0, r, 0.0], v[1]), arc(&mut st, v[1], [0.0, -r, 0.0], v[0])].to_vec()
+        };
+        let w = st.wire(&edges).unwrap();
+        let f = nano_kernel::build::planar_face(&mut st, &[w]).unwrap();
+        let s = nano_kernel::build::extrude(&mut st, f, [0.0, 0.0, h]).unwrap();
+        let sides = faces_where(&st, s, &|_, n| n[2].abs() < 1e-9);
+        for angle in [12f64, -12.0] {
+            let a = angle.to_radians();
+            let out = draft(&mut st, s, &sides, [0.0, 0.0, 1.0], [0.0; 3], a).unwrap();
+            assert!(st.check(out).ok(), "{name} {angle}");
+            // the outline moves in by t = z tan(a): area A - t L + pi t^2
+            let (area, length, t) = (2.0 * r * long + PI * r * r, 2.0 * long + 2.0 * PI * r, a.tan());
+            let want = area * h - length * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+            let got = mass::volume(&st, out).unwrap();
+            assert!((got - want).abs() < 1e-9 * want, "{name} {angle}: {got} {want}");
+        }
+    }
+}
+
 /// Results exported to STEP for OCCT (tools/occt_check_export.py, tools/occt_m6.py).
 #[test]
 fn export_results_for_occt() {
