@@ -1652,26 +1652,34 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     // ------------------------------------------------------------ names and colours
 
-    /// Surface colour reachable from a style entity (COLOUR_RGB or a pre-defined colour),
-    /// not looking into curve styles.
-    fn colour(&self, id: u32, depth: u32) -> Option<[f32; 4]> {
-        if depth > 12 {
-            return None;
-        }
+    /// Surface colour (COLOUR_RGB or a pre-defined colour) and transparency reachable from a
+    /// style entity, not looking into curve styles. The first colour found counts.
+    fn colour(&self, id: u32) -> Option<[f32; 4]> {
+        let (mut rgb, mut alpha) = (None, 1.0);
+        self.style(id, 0, &mut rgb, &mut alpha);
+        rgb.map(|c| [c[0], c[1], c[2], alpha])
+    }
+    fn style(&self, id: u32, depth: u32, rgb: &mut Option<[f32; 3]>, alpha: &mut f32) {
         let p = self.p;
-        let e = p.get(id)?;
+        let Some(e) = p.get(id) else { return };
         let n = p.name(e);
         let a = p.args(e);
+        if depth > 12 || n == b"CURVE_STYLE" {
+            return;
+        }
+        if n == b"SURFACE_STYLE_TRANSPARENT" && !a.is_empty() {
+            *alpha = (1.0 - p.num(&a[0]) as f32).clamp(0.0, 1.0);
+            return;
+        }
         if n == b"COLOUR_RGB" && a.len() >= 4 {
-            return Some([p.num(&a[1]) as f32, p.num(&a[2]) as f32, p.num(&a[3]) as f32, 1.0]);
+            *rgb = rgb.or(Some([p.num(&a[1]) as f32, p.num(&a[2]) as f32, p.num(&a[3]) as f32]));
+            return;
         }
         if n == b"DRAUGHTING_PRE_DEFINED_COLOUR" {
             const T: [(&[u8], [f32; 3]); 8] = [(b"red", [1.0, 0.0, 0.0]), (b"green", [0.0, 1.0, 0.0]), (b"blue", [0.0, 0.0, 1.0]), (b"yellow", [1.0, 1.0, 0.0]), (b"magenta", [1.0, 0.0, 1.0]), (b"cyan", [0.0, 1.0, 1.0]), (b"black", [0.0; 3]), (b"white", [1.0; 3])];
             let nm = a.first().map(|v| p.text(v)).unwrap_or(b"");
-            return T.iter().find(|t| t.0 == nm).map(|t| [t.1[0], t.1[1], t.1[2], 1.0]);
-        }
-        if n == b"CURVE_STYLE" {
-            return None;
+            *rgb = rgb.or(T.iter().find(|t| t.0 == nm).map(|t| t.1));
+            return;
         }
         fn refs(p: &P21, v: &V, out: &mut Vec<u32>) {
             match v {
@@ -1682,7 +1690,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         let mut rs = Vec::new();
         a.iter().for_each(|v| refs(p, v, &mut rs));
-        rs.into_iter().find_map(|r| self.colour(r, depth + 1))
+        rs.into_iter().for_each(|r| self.style(r, depth + 1, rgb, alpha));
     }
 
     /// Give colours to the shapes created so far for styled items.
@@ -1780,7 +1788,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             if n == b"STYLED_ITEM" || n == b"OVER_RIDING_STYLED_ITEM" {
                 let a = p.args(e);
                 if a.len() >= 3 {
-                    if let Some(c) = p.list(&a[1]).iter().find_map(|v| self.colour(p.rf(v), 0)) {
+                    if let Some(c) = p.list(&a[1]).iter().find_map(|v| self.colour(p.rf(v))) {
                         self.styles.push((p.rf(&a[2]), c, false));
                     }
                 }

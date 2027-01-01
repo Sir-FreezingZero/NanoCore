@@ -706,7 +706,12 @@ pub fn export(st: &Store, root: S, schema: Schema) -> R<Vec<u8>> {
                     let fac = w.emit(E::new("FILL_AREA_STYLE_COLOUR").s("").r(col).done());
                     let fas = w.emit(E::new("FILL_AREA_STYLE").s("").refs(&[fac]).done());
                     let ssfa = w.emit(E::new("SURFACE_STYLE_FILL_AREA").r(fas).done());
-                    let sss = w.emit(E::new("SURFACE_SIDE_STYLE").s("").refs(&[ssfa]).done());
+                    let mut side = Vec::from([ssfa]);
+                    if c[3] < 1.0 {
+                        let clear = w.emit(E::new("SURFACE_STYLE_TRANSPARENT").f(1.0 - c[3] as f64).done());
+                        side.push(w.emit(E::new("SURFACE_STYLE_RENDERING_WITH_PROPERTIES").raw(".NORMAL_SHADING.").r(col).refs(&[clear]).done()));
+                    }
+                    let sss = w.emit(E::new("SURFACE_SIDE_STYLE").s("").refs(&side).done());
                     let ssu = w.emit(E::new("SURFACE_STYLE_USAGE").raw(".BOTH.").r(sss).done());
                     let psa = w.emit(E::new("PRESENTATION_STYLE_ASSIGNMENT").refs(&[ssu]).done());
                     cols.push((c, psa));

@@ -349,7 +349,8 @@ export class Kernel {
   setName(s: Shape, name: string): void;
   name(s: Shape): string | null;
   /** components in 0..1 */
-  setColor(s: Shape, rgba: [number, number, number] | [number, number, number, number]): void;
+  /** null: no colour any more */
+  setColor(s: Shape, rgba: [number, number, number] | [number, number, number, number] | null): void;
   color(s: Shape): number[] | null;
 
   // ---- files

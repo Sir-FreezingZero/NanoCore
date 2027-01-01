@@ -992,10 +992,10 @@ impl Store {
         self.attrs.push(Attr { s: s.fwd().0, kind: 0, name: r, rgba: [0.0; 4] });
         Ok(())
     }
-    /// Give shape s a colour (RGBA in [0, 1]).
+    /// Give shape s a colour (RGBA in [0, 1]), or all NaN: none any more.
     pub fn set_color(&mut self, s: S, rgba: [f32; 4]) -> R<()> {
         self.chk(s, None)?;
-        if rgba.iter().any(|x| !(*x >= 0.0 && *x <= 1.0)) {
+        if rgba.iter().any(|x| !(*x >= 0.0 && *x <= 1.0)) && !rgba.iter().all(|x| x.is_nan()) {
             return fail(Code::InvalidArg, s.0, 0.0);
         }
         self.attrs.push(Attr { s: s.fwd().0, kind: 1, name: Rng::default(), rgba });
@@ -1008,7 +1008,7 @@ impl Store {
         self.attr(s, 0).map(|a| &self.bytes[a.name.off as usize..(a.name.off + a.name.n) as usize])
     }
     pub fn color(&self, s: S) -> Option<[f32; 4]> {
-        self.attr(s, 1).map(|a| a.rgba)
+        self.attr(s, 1).map(|a| a.rgba).filter(|c| !c[0].is_nan())
     }
 
     /// Undo back to mark m, keeping what it removes so `redo` can restore it.

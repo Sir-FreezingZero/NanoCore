@@ -146,3 +146,18 @@ fn export_names_colours_assemblies() {
     std::fs::write(format!("{dir}/values.json"), format!("{{{}}}", expect.join(", "))).unwrap();
     assert!(ok);
 }
+
+/// Colours and transparency come back from a file as they were written, and a colour can be taken off.
+#[test]
+fn colour_and_transparency() {
+    let mut st = Store::new();
+    let a = make_box(&mut st, Frame::new([0.0; 3], [0.0, 0.0, 1.0], None).unwrap(), 1.0, 2.0, 3.0).unwrap();
+    st.set_color(a, [1.0, 0.5, 0.0, 0.25]).unwrap();
+    let text = export(&st, a, Schema::Ap214).unwrap();
+    let b = import(&mut st, &text).unwrap();
+    let c = st.color(b).unwrap();
+    assert!((c[0] - 1.0).abs() < 1e-6 && (c[1] - 0.5).abs() < 1e-6 && c[2] == 0.0 && (c[3] - 0.25).abs() < 1e-6, "{c:?}");
+    st.set_color(b, [f32::NAN; 4]).unwrap();
+    assert!(st.color(b).is_none());
+    assert!(st.set_color(b, [2.0, 0.0, 0.0, 1.0]).is_err());
+}

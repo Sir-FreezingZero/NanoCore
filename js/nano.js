@@ -428,7 +428,7 @@ export class Kernel {
   /** A shape's name, or null. */
   name(s) { const n = this.x.nk_attr(1, s) >>> 0; return n === NONE ? null : new TextDecoder().decode(this._blob(n)); }
   /** Colour a shape: [r, g, b] or [r, g, b, a], components in 0..1. */
-  setColor(s, [r, g, b, a = 1]) { this._f64([r, g, b, a]); this._st(this.x.nk_attr(2, s)); }
+  setColor(s, rgba) { const [r, g, b, a = 1] = rgba ?? [NaN, NaN, NaN, NaN]; this._f64([r, g, b, a]); this._st(this.x.nk_attr(2, s)); }
   /** A shape's colour [r, g, b, a], or null. */
   color(s) { return (this.x.nk_attr(3, s) >>> 0) === NONE ? null : this._out(4, Float64Array); }
 
